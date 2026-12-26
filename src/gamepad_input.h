@@ -499,10 +499,14 @@ public:
         // 1. Check optional file-drop synthetic command (throttled for zero overhead when absent)
         pollInjectFile(nowMs);
 
-        // 2. Expire synthetic state automatically so it can NEVER stick
+        // 2. Expire synthetic state automatically so it can NEVER stick.
+        // Emit one neutral release frame on expiry so release-edge gestures (like LB+RB tap)
+        // fire cleanly even when no physical controller is attached.
+        bool syntheticJustExpired = false;
         if (syntheticActive_ && nowMs >= syntheticExpireMs_) {
-            syntheticActive_ = false;
-            syntheticGp_     = {};
+            syntheticActive_     = false;
+            syntheticGp_         = {};
+            syntheticJustExpired = true;
         }
 
         PadGamepad gp{};
@@ -511,6 +515,10 @@ public:
 
         if (syntheticActive_) {
             gp          = syntheticGp_;
+            hasInput    = true;
+            isSynthetic = true;
+        } else if (syntheticJustExpired) {
+            gp          = {};
             hasInput    = true;
             isSynthetic = true;
         } else {
