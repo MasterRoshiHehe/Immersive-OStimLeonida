@@ -14,7 +14,7 @@
 
 ---
 
-**OStimGTA** is a native plugin for **Grand Theft Auto VI (Xbox Series build `1.0.2.1` under VODKA / Larp / VIctory / Darner, plus Linux PengVIn)** that brings the **OStim Standalone** animation framework into GTA VI — complete with real-time character animations, natural body contact, soft-tissue & procedural physics, physiology effects, PhotoMode & Studio Lighting, Living World systems, expressive faces, 3D audio, staged undressing & anatomy customization, saved actors, Cinematic Director / POV / FreeCam, and a full 12-language in-game UI.
+**OStimGTA** is a native plugin for **Grand Theft Auto VI (Xbox Series build `1.0.2.1` under VODKA / Larp / VIctory / Darner, plus Linux PengVIn)** that brings the **OStim Standalone** animation framework into GTA VI — complete with real-time character animations, natural body contact, soft-tissue & procedural physics, physiology effects, PhotoMode & Studio Lighting, expressive faces, 3D audio, staged undressing & anatomy customization, saved actors, Cinematic Director / POV / FreeCam, and a full 12-language in-game UI.
 
 > [!IMPORTANT]
 > **18+ Adult-Only Modification.** Minors, animals, and dead NPCs are automatically excluded from all scenes.  
@@ -24,13 +24,12 @@
 
 ## Features
 
-- **1P, 2P & 3P+ Scenes with Universal Pack Importer:** Supports the base OStimNG scene library plus any OStim Standalone animation pack added via GitHub link, Nexus Mods directory, or local `.zip` / `.7z` archive — with transitions, speed tiers, Auto-Mode, pullout/climax, and furniture/vehicle detection.
+- **1P, 2P & 3P+ Scenes with Universal Pack Importer:** Supports the base OStimNG scene library plus any OStim Standalone animation pack added via GitHub link, Nexus Mods directory, or local `.zip` / `.7z` archive — with transitions, speed tiers, Auto-Mode, pullout/climax, and furniture detection.
 - **Natural Contact & Whole-Scene Positioning (`/`):** Automatic alignment for kissing, oral, handjobs (including two-handed), and penetration; planted feet with leg collision avoidance; fingertip surface alignment; whole-scene Move & Position Editor (shift all actors together or fine-tune any single actor in 6-DOF); and strand-hair baldness & floor collision fixes.
 - **Physiology Engine (`OCum`, `OSweat` / `OBlush`, `OInflation`) & Staged Undressing (VSU):** Verified GTA VI 1.0.2.1 PTFX climax effects & looped skin drips, sweat/blush buildup, inflation, water-wash cleanup, and underwear-aware staged undressing with layered redressing.
 - **PPA (Procedural Penis Animations) & 3D Body Physics:** Real-time 3D spring-damper inertia and relative gravity for breasts, glutes, belly, scrotum, and 6-segment shaft spline flex — with arousal-driven erection, afterglow softening, live thrust-impact coupling into partner soft tissue, procedural breathing, and orgasm body tremors.
 - **Expressive Faces, Orgasm Overhaul & Auto-Eye Contact:** 3-phase climax expression arcs (onset surge → spasm peak with optional eye-roll → release & `Afterglow`), organic facial asymmetry, stamina-driven breathing, automatic partner eye-contact tracking, edging (`96%`), phase-preserving climax slow-motion, and directional 3D audio.
 - **PhotoMode (`J`) & Studio Lighting (`U` / `Shift+U`):** Instant Freeze-Frame, frame-by-frame stepping, camera Dutch-angle roll, Depth of Field (DoF), live facial expression override, automatic scene-aware AutoLight, and custom movable studio lights.
-- **Living World Systems:** **ONights** (autonomous background NPC scenes), **OCrime** (witness/police reactions), **Aftercare**, **Romance**, **Archive** (history & stats), **OEquip** (props), and **Vehicle scenes**.
 - **Appearance, 37-Channel Body Morphs & Saved Characters (1:1):** Built-in undressing/redressing, 36 native body morphs + direct bone-level Breast Lift (`±200%`), "Don't get dirty" auto-cleaning (**no `BodyDetails.asi` required**), full **VicePeds (`F3`)** compatibility, and 1:1 NPC saving/spawning.
 - **Cinematic Camera Director, First-Person POV & FreeCam (`C` / `'`):** 6 scene-aware shot archetypes with automatic Orgasm Hero Close-Up cuts, wall-collision pullback, handheld sway, eye-attached First-Person POV with horizon stabilization, FreeFly/Orbit FreeCam, mouse-wheel zoom, and AFK idle camera suppression.
 - **Smart Scene Search (`K`) & Blind Hide-UI Navigation (`H`):** Multi-word search in any order, stage/pack/category filters (`R`), inline sequence expansion (`X`), Cast Presets, Compact UI mode, and full UI hiding (`H`) with blind `↑/↓` + `Enter` scene transitions.
@@ -98,7 +97,6 @@ Menu navigation: Arrow keys, `Enter` — confirm, `Backspace` / `Esc` — back /
 ### Latest Updates (`main` / post-v5.0.0)
 - **Block 1 — Physiology Engine & VSU Staged Undressing:** Added `OCum` (verified GTA VI 1.0.2.1 PTFX hashes, looped climax bursts & persistent skin drips), `OSweat`, `OBlush`, `OInflation`, water-wash cleanup, and underwear-aware VSU staged undressing with layered redressing & anatomy cleanup.
 - **Block 2 — PhotoMode & Studio Lighting:** Added Freeze-Frame (`J`), frame stepping, camera roll, Depth of Field (DoF), live facial override, AutoLight (`U`), and Custom Studio Lights (`Shift+U`).
-- **Block 5 — Living World Systems:** Added `ONights` (autonomous background NPC scenes), `OCrime`, `Aftercare`, `Romance`, `Archive`, `OEquip`, and `Vehicle scenes`.
 - **VISE & Linux PengVIn Support:** Added full **VISE** support (`plugins\` detection, `.vise-hot` shadow-copy normalization, installer auto-detection) and fixed native Linux **PengVIn** (`libostimgta.so`) build.
 - **Whole-Scene Move & Position (`/`), POV & Erection Fixes:** Added All-Actors whole-scene shifting, fixed POV input lag with IAT-resilient mouse/wheel fallback, fixed `-0.000 m / -0.0 deg` display noise, fixed erection gate for externally undressed male peds, and fixed manual/AutoMode pullout climax triggering.
 - **Installer v5.0.0.1:** Rebuilt `OStimGTA_Installer.exe` without PyInstaller/UPX (native stub + signed PSF Python) for cleaner antivirus compatibility.

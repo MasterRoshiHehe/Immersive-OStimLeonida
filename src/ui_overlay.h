@@ -80,7 +80,6 @@ enum class UiPanel : uint8_t {
     APPEARANCE_MENU,
     BODY_MORPH_MENU,
     ACTORS_MENU,
-    LIVING_WORLD_MENU,
     PHOTO_STUDIO_MENU,
 };
 
@@ -138,7 +137,6 @@ enum class SettingsTab : uint8_t {
     AUTOMODE,
     AUDIO_FACIAL,
     CAMERA_HUD,
-    LIVING_WORLD,
     COUNT,
 };
 
@@ -152,7 +150,6 @@ inline const char* settingsTabLabel(SettingsTab t) {
         case SettingsTab::AUTOMODE:     return tr(Str::TabAutoMode);
         case SettingsTab::AUDIO_FACIAL: return tr(Str::TabAudioFacial);
         case SettingsTab::CAMERA_HUD:   return tr(Str::TabCameraHud);
-        case SettingsTab::LIVING_WORLD: return (ostim::i18n::getLang() == ostim::i18n::Lang::RU) ? "Мир" : "World";
         default:                        return tr(Str::TabGeneral);
     }
 }
@@ -369,57 +366,6 @@ struct UiViewState {
     };
     std::vector<CastPresetSummary> castPresets;
 
-    // Block 5: Living World state (Multi-Thread, Social/Crime, Aftercare, Romance/Economy, Archive, OEquip)
-    struct BgThreadView {
-        int         index          = 0;
-        std::string sceneName;
-        std::string furnitureLabel;
-        int         actorCount     = 2;
-        float       distMeters     = 0.0f;
-    };
-    struct DiaryRowView {
-        std::string timestamp;
-        std::string partners;
-        std::string sceneName;
-        std::string furnitureType;
-        int         durationSec    = 0;
-        int         climaxes       = 0;
-    };
-
-    std::vector<BgThreadView> bgThreads;
-    bool                      socialIsPublic        = false;
-    int                       socialWatching        = 0;
-    int                       socialFilming         = 0;
-    int                       socialFleeing         = 0;
-    int                       socialWantedStars     = 0;
-    bool                      aftercareActive       = false;
-    std::string               aftercareModeLabel;
-    float                     aftercareRemainingSec = 0.0f;
-
-    int                       walletCash            = 2500;
-    int                       totalEarned           = 0;
-    int                       totalSpent            = 0;
-    int                       contractsCompleted    = 0;
-    int                       nearestNpcAffinity    = 0;
-    std::string               nearestNpcTier;
-    int                       nearestNpcEncounters  = 0;
-    int                       nearestNpcHirePrice   = 250;
-    int                       nearestNpcEscortPay   = 320;
-    std::string               activeContractLabel;
-
-    int                       archiveTotalScenes    = 0;
-    int                       archiveTotalClimaxes  = 0;
-    int                       archiveTotalMinutes   = 0;
-    int                       archiveShotsCaptured  = 0;
-    std::string               archiveFavScene;
-    std::string               archiveFavFurniture;
-    std::string               archiveFavPartner;
-    std::vector<DiaryRowView> archiveRecentDiary;
-
-    std::string               equippedPropsSummary;
-    uint32_t                  actorStraponMask      = 0;
-    bool                      sceneOnVehicle        = false;
-
     // Transient status banner (e.g. "Скелет сохранён в skeleton_dump.json")
     std::string statusBanner;
     ULONGLONG   statusBannerUntilMs = 0;
@@ -483,22 +429,6 @@ enum class UiCommandType : uint8_t {
     APPLY_CAST_PRESET,          // intValue = castPresetIdx
     RENAME_CAST_PRESET,         // intValue = castPresetIdx, strArg = new name
     DELETE_CAST_PRESET,         // intValue = castPresetIdx
-    // Block 5: Living World Commands
-    SPAWN_BG_SCENE,             // spawn autonomous 2P background NPC scene nearby
-    JOIN_BG_SCENE,              // intValue = bgThreadIndex (join on the fly)
-    STOP_BG_SCENE,              // intValue = bgThreadIndex
-    STOP_ALL_BG_SCENES,
-    TOGGLE_PRIVATE_MODE,
-    ROMANCE_FLIRT,
-    ROMANCE_GIFT,
-    ROMANCE_INVITE,             // intValue = ServiceLocationPref (0=ground, 1=bed, 2=vehicle)
-    SERVICE_HIRE_NPC,           // intValue = ServiceLocationPref
-    SERVICE_WORK_ESCORT,        // intValue = ServiceLocationPref
-    TOGGLE_ACTOR_STRAPON,       // intValue = actorSlot
-    EQUIP_SCENE_PROP,           // intValue = ScenePropKind (1..5), intValue2 = actorSlot
-    CLEAR_SCENE_PROPS,
-    TAKE_ARCHIVE_SCREENSHOT,
-    SKIP_AFTERCARE,
     // Block 2: PhotoMode & Studio Lighting commands
     TOGGLE_PHOTOMODE,           // instant Freeze-Frame PhotoMode toggle
     PHOTO_STEP_FRAME,           // floatArg = deltaSec (±0.05s) while frozen
@@ -1006,10 +936,6 @@ public:
         const bool isActorsPrev      = isActorsPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
         const bool isActorsNext      = isActorsPanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
 
-        const bool isLivingPanel     = (panel_ == UiPanel::LIVING_WORLD_MENU);
-        const bool isLivingPrev      = isLivingPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
-        const bool isLivingNext      = isLivingPanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
-
         const bool isPhotoPanel      = (panel_ == UiPanel::PHOTO_STUDIO_MENU);
         const bool isPhotoPrev       = isPhotoPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
         const bool isPhotoNext       = isPhotoPanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
@@ -1024,7 +950,7 @@ public:
         if (!isNavUp && !isNavDown && !isNavLeft && !isNavRight && !isSelect && !isBack &&
             !isPackPrev && !isPackNext && !isPageUp && !isPageDown && !isJumpHome && !isJumpEnd &&
             !isTabPrev && !isTabNext && !isAppPrev && !isAppNext && !isActorsPrev && !isActorsNext &&
-            !isLivingPrev && !isLivingNext && !isPhotoPrev && !isPhotoNext) {
+            !isPhotoPrev && !isPhotoNext) {
             return false;
         }
 
@@ -1034,8 +960,7 @@ public:
             } else if (panel_ == UiPanel::ALIGN_MENU || panel_ == UiPanel::SEARCH_MENU ||
                        panel_ == UiPanel::FURNITURE_MENU || panel_ == UiPanel::SETTINGS_MENU ||
                        panel_ == UiPanel::KEYBINDS_MENU || panel_ == UiPanel::APPEARANCE_MENU ||
-                       panel_ == UiPanel::ACTORS_MENU || panel_ == UiPanel::LIVING_WORLD_MENU ||
-                       panel_ == UiPanel::PHOTO_STUDIO_MENU) {
+                       panel_ == UiPanel::ACTORS_MENU || panel_ == UiPanel::PHOTO_STUDIO_MENU) {
                 setPanelLocked(view_.sceneActive ? UiPanel::SCENE_MENU : UiPanel::START_MENU);
             } else {
                 panel_ = (view_.sceneActive && view_.hudVisible) ? UiPanel::HUD_ONLY : UiPanel::NONE;
@@ -1079,10 +1004,6 @@ public:
             case UiPanel::ACTORS_MENU:
                 handleActorsMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
                                             isActorsPrev, isActorsNext, shiftDown);
-                break;
-            case UiPanel::LIVING_WORLD_MENU:
-                handleLivingWorldMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
-                                                 isLivingPrev, isLivingNext);
                 break;
             case UiPanel::PHOTO_STUDIO_MENU:
                 handlePhotoStudioMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
@@ -1142,8 +1063,6 @@ public:
         bool        renaming     = false;
         bool        renamingCast = false;
         bool        sceneCompact = false;
-        int         livingTab    = 0;
-        int         serviceLoc   = 0;
         int         photoTab     = 0;
         int         photoActor   = 0;
         int         customLight  = 0;
@@ -1181,8 +1100,6 @@ public:
             renaming      = renamingSaved_;
             renamingCast  = renamingCastPreset_;
             sceneCompact  = sceneMenuCompact_;
-            livingTab     = livingWorldTab_;
-            serviceLoc    = serviceLocPref_;
             photoTab      = photoStudioTab_;
             photoActor    = photoActorIdx_;
             customLight   = photoLightSlot_;
@@ -1254,9 +1171,6 @@ public:
                 drawActorsMenu(st, cursor, scroll, actorsTarget, savedIdx, castPresetIdx,
                                renaming, renamingCast, renameBuf, nowMs);
                 break;
-            case UiPanel::LIVING_WORLD_MENU:
-                drawLivingWorldMenu(st, cursor, scroll, livingTab, serviceLoc);
-                break;
             case UiPanel::PHOTO_STUDIO_MENU:
                 drawPhotoStudioMenu(st, cursor, scroll, photoTab, photoActor, customLight);
                 break;
@@ -1276,13 +1190,13 @@ private:
     static constexpr float kAlignPosSteps[kAlignStepCount] = {0.005f, 0.01f, 0.05f, 0.10f, 0.25f, 0.50f};
     static constexpr float kAlignRotSteps[kAlignStepCount] = {1.0f,   5.0f,  15.0f, 30.0f, 45.0f, 90.0f};
     static constexpr float kAlignSclSteps[kAlignStepCount] = {0.005f, 0.01f, 0.02f, 0.05f, 0.05f, 0.10f};
-    static constexpr int   kSceneQuickActionCount = 17;
+    static constexpr int   kSceneQuickActionCount = 16;
     static constexpr int   kSearchQueryCap        = 64;
     static constexpr int   kSearchQueryMaxLen     = kSearchQueryCap - 1;
     static constexpr int   kRenameBufCap          = 48;
     static constexpr int   kRenameBufMaxLen       = kRenameBufCap - 1;
 
-    // ---- Categorized OStim MCM-style Settings Descriptors (7 tabs) ----
+    // ---- Categorized OStim MCM-style Settings Descriptors (6 tabs) ----
     enum class SettingKind : uint8_t {
         Bool = 0,
         Language,     // Auto (GTA) + 12 languages, live-applied & saved immediately
@@ -1295,9 +1209,6 @@ private:
         FloatDeg,     // e.g. 55°
         FloatRate,    // e.g. 0.35/s
         FloatRawPct,  // 0..100 stored as %, shown as %
-        IntCount,     // e.g. 1..3
-        IntDollars,   // e.g. $200
-        AftercareEnum,// 0..4 AftercareMode
     };
 
     struct SettingItemDesc {
@@ -1308,11 +1219,7 @@ private:
         float                minVal;
         float                maxVal;
         float                step;
-        int   OStimConfig::* iField     = nullptr;
-        const char*          customRu   = nullptr;
-        const char*          customEn   = nullptr;
-        const char*          customDescRu = nullptr;
-        const char*          customDescEn = nullptr;
+        int   OStimConfig::* iField = nullptr;
     };
 
     static const SettingItemDesc* settingsTabItems(SettingsTab tab, int& outCount) {
@@ -1405,65 +1312,6 @@ private:
             {Str::SetMatchBarColor,    SettingKind::Bool,        &OStimConfig::matchBarColorToGender,   nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetShowKeyHints,     SettingKind::Bool,        &OStimConfig::showKeyHints,            nullptr, 0.0f, 0.0f, 0.0f},
         };
-        static const SettingItemDesc kLivingWorld[] = {
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableBgNpcScenes,     nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Фоновые сцены NPC (ONights)", "Autonomous NPC Scenes",
-             "NPC сами начинают фоновые сцены рядом в городе, клубах и отелях.", "NPCs autonomously start background scenes nearby."},
-            {Str::SetLanguage, SettingKind::IntCount,      nullptr, nullptr, 1.0f, 3.0f, 1.0f, &OStimConfig::bgNpcMaxThreads,
-             "Макс. фоновых потоков", "Max Background Threads",
-             "Сколько параллельных пар NPC могут быть активны одновременно (1..3).", "Max concurrent background NPC couples (1..3)."},
-            {Str::SetLanguage, SettingKind::FloatSec,      nullptr, &OStimConfig::bgNpcSpawnIntervalSec, 10.0f, 300.0f, 5.0f, nullptr,
-             "Интервал фоновых сцен", "BG Scene Check Interval",
-             "Как часто проверяется запуск новой фоновой сцены NPC.", "Seconds between autonomous NPC scene checks."},
-            {Str::SetLanguage, SettingKind::FloatMeters,   nullptr, &OStimConfig::bgNpcSearchRadius, 8.0f, 45.0f, 2.0f, nullptr,
-             "Радиус поиска NPC (фон)", "BG NPC Search Radius",
-             "Радиус поиска пар NPC для фоновых сцен вокруг игрока.", "Radius to search for background NPC pairs."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableSocialReactions, nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Реакции прохожих (OCrime)", "Bystander Reactions",
-             "Прохожие смотрят, снимают на телефон, уходят или вызывают полицию.", "Bystanders watch, film on phones, leave, or call police."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::privateMode,           nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Приватный режим (без свидетелей)", "Private Mode (Ignore NPCs)",
-             "Отключает реакции прохожих и полицию в любых локациях.", "Disables bystander reactions and police reports everywhere."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enablePoliceCrime,     nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Розыск и штрафы полиции", "Police Wanted & Fines",
-             "Жалобы свидетелей в людных местах дают звезду розыска и штраф.", "Witness reports in public grant wanted stars and fines."},
-            {Str::SetLanguage, SettingKind::IntDollars,    nullptr, nullptr, 0.0f, 2000.0f, 50.0f, &OStimConfig::publicFineAmount,
-             "Штраф за обществ. место", "Public Indecency Fine",
-             "Сумма штрафа при жалобе свидетелей в общественном месте.", "Cash fine deducted on public indecency report."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableAftercare,       nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Пост-сцена (Aftercare)", "Post-Scene Aftercare",
-             "Плавный переход в объятия/отдых при завершении сцены (2-й End пропускает).", "Smooth cuddle/rest transition on scene end (2nd End skips)."},
-            {Str::SetLanguage, SettingKind::AftercareEnum, nullptr, nullptr, 0.0f, 4.0f, 1.0f, &OStimConfig::aftercareMode,
-             "Режим пост-сцены", "Aftercare Mode",
-             "Авто, Объятия, Сон/Отдых, Перекур/Релакс или Плавное одевание.", "Auto, Cuddle, Rest/Sleep, Smoke/Relax, or Gentle Redress."},
-            {Str::SetLanguage, SettingKind::FloatSec,      nullptr, &OStimConfig::aftercareDurationSec, 2.5f, 30.0f, 1.0f, nullptr,
-             "Длительность Aftercare", "Aftercare Duration",
-             "Сколько секунд длится спокойный отдых перед выходом из сцены.", "Duration of post-scene aftercare before actor release."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableRomanceSystem,   nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Романтика и отношения", "Romance & Affinity",
-             "Постоянная шкала отношений с каждым NPC, флирт, подарки и память.", "Persistent per-NPC affinity, lovers, flirts, and memory."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableEconomyServices, nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Экономика и эскорт", "Escort & Hire Economy",
-             "Возможность нанимать NPC за деньги или зарабатывать самому.", "Hire NPCs for cash or earn cash as escort."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enablePrivateArchive,  nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Личный архив и дневник", "Private Archive & Diary",
-             "Ведёт статистику сцен, любимых поз, партнёров и журнал встреч.", "Tracks lifetime stats, favorite poses, and encounter diary."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::archiveAutoScreenshot, nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Авто-скриншот на память", "Auto Memory Screenshot",
-             "Сохраняет скриншот в archive_shots/ при оргазме.", "Captures memory screenshot in archive_shots/ on climax."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableAutoStrapon,     nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Авто-страпон (F+F / OEquip)", "Auto-Equip Strapon (F+F)",
-             "Автоматически экипирует страпон женскому актёру в активной роли.", "Auto-equips strapon for female actors in penetrating roles."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableSceneProps,      nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Пропы и аксессуары по тегам", "Tag-Driven Scene Props",
-             "Прикрепляет игрушки/наручники/сигареты по тегам сцены и убирает в конце.", "Attaches toys/cuffs/props by scene tags with clean removal."},
-            {Str::SetLanguage, SettingKind::Bool,          &OStimConfig::enableVehicleRocking,  nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-             "Раскачивание подвески авто", "Vehicle Suspension Rocking",
-             "Ритмичное покачивание машины в такт скорости сцены и оргазма.", "Rhythmic vehicle rocking synced to scene speed & climax."},
-            {Str::SetLanguage, SettingKind::FloatMult,     nullptr, &OStimConfig::vehicleRockingStrength, 0.0f, 2.0f, 0.1f, nullptr,
-             "Сила раскачивания авто", "Vehicle Rocking Strength",
-             "Множитель амплитуды раскачивания подвески автомобиля.", "Amplitude multiplier for vehicle suspension rocking."},
-        };
 
         switch (tab) {
             case SettingsTab::GENERAL:      outCount = static_cast<int>(sizeof(kGeneral) / sizeof(kGeneral[0]));           return kGeneral;
@@ -1472,7 +1320,6 @@ private:
             case SettingsTab::AUTOMODE:     outCount = static_cast<int>(sizeof(kAutoMode) / sizeof(kAutoMode[0]));         return kAutoMode;
             case SettingsTab::AUDIO_FACIAL: outCount = static_cast<int>(sizeof(kAudioFacial) / sizeof(kAudioFacial[0]));   return kAudioFacial;
             case SettingsTab::CAMERA_HUD:   outCount = static_cast<int>(sizeof(kCameraHud) / sizeof(kCameraHud[0]));       return kCameraHud;
-            case SettingsTab::LIVING_WORLD: outCount = static_cast<int>(sizeof(kLivingWorld) / sizeof(kLivingWorld[0]));   return kLivingWorld;
             default:                        outCount = static_cast<int>(sizeof(kGeneral) / sizeof(kGeneral[0]));           return kGeneral;
         }
     }
@@ -1953,7 +1800,7 @@ private:
 
     // ---- Input Handlers (called with stateMtx_ held) ----
     void handleStartMenuInputLocked(bool up, bool down, bool left, bool right, bool select) {
-        constexpr int kCount = 12;
+        constexpr int kCount = 11;
         stepCursor(cursor_, scroll_, kCount, up, down);
 
         if (cursor_ == 0) {  // Cast Preset selector & quick-start (at the very top)
@@ -1998,15 +1845,12 @@ private:
                 setPanelLocked(UiPanel::ACTORS_MENU);
                 break;
             case 8:
-                setPanelLocked(UiPanel::LIVING_WORLD_MENU);
-                break;
-            case 9:
                 setPanelLocked(UiPanel::SETTINGS_MENU);
                 break;
-            case 10:
+            case 9:
                 setPanelLocked(UiPanel::KEYBINDS_MENU);
                 break;
-            case 11:
+            case 10:
                 pushCommand({UiCommandType::DUMP_SKELETON});
                 break;
             default:
@@ -2110,10 +1954,9 @@ private:
                 setPanelLocked(UiPanel::FURNITURE_MENU);
                 break;
             case 12: pushCommand({UiCommandType::TOGGLE_AUTOMODE}); break;
-            case 13: setPanelLocked(UiPanel::LIVING_WORLD_MENU); break;
-            case 14: setPanelLocked(UiPanel::SETTINGS_MENU); break;
-            case 15: setPanelLocked(UiPanel::KEYBINDS_MENU); break;
-            case 16:
+            case 13: setPanelLocked(UiPanel::SETTINGS_MENU); break;
+            case 14: setPanelLocked(UiPanel::KEYBINDS_MENU); break;
+            case 15:
                 pushCommand({UiCommandType::END_SCENE});
                 panel_ = UiPanel::NONE;
                 updateHighlightedActorLocked();
@@ -2643,20 +2486,6 @@ private:
             c.*(desc.iField) = (curVal + d + 3) % 3;
         } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
             c.*(desc.bField) = !(c.*(desc.bField));
-        } else if ((desc.kind == SettingKind::IntCount || desc.kind == SettingKind::IntDollars ||
-                    desc.kind == SettingKind::AftercareEnum) && desc.iField != nullptr) {
-            const int d = (dir != 0) ? dir : +1;
-            const int stepI = std::max(1, static_cast<int>(std::lround(desc.step)));
-            const int loI   = static_cast<int>(std::lround(desc.minVal));
-            const int hiI   = static_cast<int>(std::lround(desc.maxVal));
-            int curI = c.*(desc.iField);
-            if (desc.kind == SettingKind::AftercareEnum) {
-                const int range = hiI - loI + 1;
-                curI = loI + (((curI - loI + d) % range + range) % range);
-            } else {
-                curI = std::clamp(curI + stepI * d, loI, hiI);
-            }
-            c.*(desc.iField) = curI;
         } else if (desc.fField != nullptr) {
             const int d = (dir != 0) ? dir : +1;
             const float nextVal = std::clamp(c.*(desc.fField) + desc.step * static_cast<float>(d),
@@ -2672,117 +2501,6 @@ private:
         cmd.type          = UiCommandType::APPLY_SETTINGS;
         cmd.configPayload = c;
         pushCommand(std::move(cmd));
-    }
-
-    // ---- LIVING_WORLD_MENU (Block 5: 4 Tabs — World/ONights, Romance/Escort, Archive, OEquip/Vehicle) ----
-    void handleLivingWorldMenuInputLocked(bool up, bool down, bool left, bool right, bool select,
-                                          bool tabPrev, bool tabNext) {
-        constexpr int kNumTabs = 4;
-        if (tabPrev || tabNext) {
-            livingWorldTab_ = (livingWorldTab_ + (tabNext ? 1 : -1) + kNumTabs) % kNumTabs;
-            cursor_ = 0;
-            scroll_ = 0;
-            return;
-        }
-
-        if (livingWorldTab_ == 0) {
-            // Tab 0: World / ONights + Social Privacy
-            // Rows: 0=Auto BG Toggle, 1=Spawn BG Now, 2=Private Mode Toggle, 3=Stop All BG, 4..N=Active BG Threads
-            const int bgCnt = static_cast<int>(view_.bgThreads.size());
-            const int total = 4 + bgCnt;
-            stepCursor(cursor_, scroll_, total, up, down);
-            if (cursor_ == 0 && (select || left || right)) {
-                view_.settings.enableBgNpcScenes = !view_.settings.enableBgNpcScenes;
-                UiCommand cmd{};
-                cmd.type = UiCommandType::APPLY_SETTINGS;
-                cmd.configPayload = view_.settings;
-                pushCommand(std::move(cmd));
-            } else if (cursor_ == 1 && select) {
-                pushCommand({UiCommandType::SPAWN_BG_SCENE});
-            } else if (cursor_ == 2 && (select || left || right)) {
-                pushCommand({UiCommandType::TOGGLE_PRIVATE_MODE});
-            } else if (cursor_ == 3 && select) {
-                pushCommand({UiCommandType::STOP_ALL_BG_SCENES});
-            } else if (cursor_ >= 4 && cursor_ < total) {
-                const int bgIdx = view_.bgThreads[static_cast<size_t>(cursor_ - 4)].index;
-                if (select) {
-                    UiCommand cmd{};
-                    cmd.type     = UiCommandType::JOIN_BG_SCENE;
-                    cmd.intValue = bgIdx;
-                    pushCommand(std::move(cmd));
-                } else if (left || right) {
-                    UiCommand cmd{};
-                    cmd.type     = UiCommandType::STOP_BG_SCENE;
-                    cmd.intValue = bgIdx;
-                    pushCommand(std::move(cmd));
-                }
-            }
-        } else if (livingWorldTab_ == 1) {
-            // Tab 1: Romance & Escort Economy
-            // Rows: 0=Flirt, 1=Gift ($120), 2=Romantic Invite, 3=Location Pref (L/R), 4=Hire NPC, 5=Work as Escort
-            constexpr int total = 6;
-            stepCursor(cursor_, scroll_, total, up, down);
-            if (cursor_ == 3 && (left || right || select)) {
-                const int d = left ? -1 : +1;
-                serviceLocPref_ = (serviceLocPref_ + d + 3) % 3;
-                return;
-            }
-            if (!select) return;
-            if (cursor_ == 0) {
-                pushCommand({UiCommandType::ROMANCE_FLIRT});
-            } else if (cursor_ == 1) {
-                pushCommand({UiCommandType::ROMANCE_GIFT});
-            } else if (cursor_ == 2) {
-                UiCommand cmd{};
-                cmd.type     = UiCommandType::ROMANCE_INVITE;
-                cmd.intValue = serviceLocPref_;
-                pushCommand(std::move(cmd));
-            } else if (cursor_ == 4) {
-                UiCommand cmd{};
-                cmd.type     = UiCommandType::SERVICE_HIRE_NPC;
-                cmd.intValue = serviceLocPref_;
-                pushCommand(std::move(cmd));
-            } else if (cursor_ == 5) {
-                UiCommand cmd{};
-                cmd.type     = UiCommandType::SERVICE_WORK_ESCORT;
-                cmd.intValue = serviceLocPref_;
-                pushCommand(std::move(cmd));
-            }
-        } else if (livingWorldTab_ == 2) {
-            // Tab 2: Private Archive & Diary
-            // Row 0 = Take Memory Screenshot, Rows 1..N = Diary entries (scrollable view)
-            const int total = 1 + static_cast<int>(view_.archiveRecentDiary.size());
-            stepCursor(cursor_, scroll_, total, up, down);
-            if (cursor_ == 0 && select) {
-                pushCommand({UiCommandType::TAKE_ARCHIVE_SCREENSHOT});
-            }
-        } else {
-            // Tab 3: OEquip / Props, Vehicle Rocking & Aftercare
-            // Rows: 0=Toggle Strapon A1, 1=Toggle Strapon A2, 2=Equip Toy, 3=Equip Blindfold,
-            //       4=Equip Handcuffs, 5=Equip Cigarette, 6=Clear All Props, 7=Toggle Vehicle Rocking, 8=Skip Aftercare
-            constexpr int total = 9;
-            stepCursor(cursor_, scroll_, total, up, down);
-            if (cursor_ == 7 && (select || left || right)) {
-                view_.settings.enableVehicleRocking = !view_.settings.enableVehicleRocking;
-                UiCommand cmd{};
-                cmd.type          = UiCommandType::APPLY_SETTINGS;
-                cmd.configPayload = view_.settings;
-                pushCommand(std::move(cmd));
-                return;
-            }
-            if (!select) return;
-            switch (cursor_) {
-                case 0: { UiCommand c{}; c.type = UiCommandType::TOGGLE_ACTOR_STRAPON; c.intValue = 0; pushCommand(std::move(c)); break; }
-                case 1: { UiCommand c{}; c.type = UiCommandType::TOGGLE_ACTOR_STRAPON; c.intValue = 1; pushCommand(std::move(c)); break; }
-                case 2: { UiCommand c{}; c.type = UiCommandType::EQUIP_SCENE_PROP; c.intValue = 1; c.intValue2 = 0; pushCommand(std::move(c)); break; }
-                case 3: { UiCommand c{}; c.type = UiCommandType::EQUIP_SCENE_PROP; c.intValue = 2; c.intValue2 = 0; pushCommand(std::move(c)); break; }
-                case 4: { UiCommand c{}; c.type = UiCommandType::EQUIP_SCENE_PROP; c.intValue = 3; c.intValue2 = 0; pushCommand(std::move(c)); break; }
-                case 5: { UiCommand c{}; c.type = UiCommandType::EQUIP_SCENE_PROP; c.intValue = 4; c.intValue2 = 0; pushCommand(std::move(c)); break; }
-                case 6: pushCommand({UiCommandType::CLEAR_SCENE_PROPS}); break;
-                case 8: pushCommand({UiCommandType::SKIP_AFTERCARE}); break;
-                default: break;
-            }
-        }
     }
 
     // ---- APPEARANCE_MENU Helpers & Input Handler ----
@@ -3820,23 +3538,6 @@ private:
                               k.pullout.c_str());
             }
         }
-        if (st.aftercareActive) {
-            const size_t curLen = std::strlen(ctxStrip);
-            if (curLen + 1 < sizeof(ctxStrip)) {
-                std::snprintf(ctxStrip + curLen, sizeof(ctxStrip) - curLen,
-                              ru ? "   |   Aftercare: %s (%.0fs) [%s] Пропуск"
-                                 : "   |   Aftercare: %s (%.0fs) [%s] Skip",
-                              st.aftercareModeLabel.c_str(), st.aftercareRemainingSec, k.endScene.c_str());
-            }
-        } else if (st.socialIsPublic && (st.socialWatching > 0 || st.socialFilming > 0 || st.socialFleeing > 0)) {
-            const size_t curLen = std::strlen(ctxStrip);
-            if (curLen + 1 < sizeof(ctxStrip)) {
-                std::snprintf(ctxStrip + curLen, sizeof(ctxStrip) - curLen,
-                              ru ? "   |   Свидетели: %d см / %d съёмка / %d бегут"
-                                 : "   |   Bystanders: %d watch / %d film / %d flee",
-                              st.socialWatching, st.socialFilming, st.socialFleeing);
-            }
-        }
 
         const float ctxPad   = iconWidthForHeight(0.024f) * 1.8f;
         const float ctxTextW = static_cast<float>(utf8Codepoints(ctxStrip)) * iconWidthForHeight(0.0110f) * 0.72f;
@@ -3914,9 +3615,9 @@ private:
         constexpr float y = 0.045f;
         const float w = panelWidth(0.340f);
         constexpr float headerH = 0.056f;
-        constexpr float rowH    = 0.034f;
+        constexpr float rowH    = 0.036f;
         constexpr float footerH = 0.030f;
-        constexpr int   kRows   = 12;
+        constexpr int   kRows   = 11;
         constexpr float h       = headerH + kRows * rowH + footerH + 0.012f;
 
         drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
@@ -3973,9 +3674,6 @@ private:
             std::snprintf(castHint, sizeof(castHint), "%s", ru ? "Нет пресетов" : "No presets");
         }
 
-        char worldHint[64];
-        std::snprintf(worldHint, sizeof(worldHint), "$%d • %zu BG ▸", st.walletCash, st.bgThreads.size());
-
         struct StartRow {
             const char* title;
             const char* rightBadge;
@@ -3991,7 +3689,6 @@ private:
             {tr(Str::StartFurniture),    furnHint,    col::kAccentAmber, "OStim/positional/squatting_f"},
             {tr(Str::StartAppearance),   "▸",         col::kAccentPink,  ""},
             {tr(Str::StartSavedChars),   savedHint,   col::kAccentPink,  ""},
-            {ru ? "Живой мир и геймплей" : "Living World", worldHint, col::kAccentGreen, ""},
             {tr(Str::StartSettings),     "INI",       col::kTextSecondary, ""},
             {tr(Str::StartKeybinds),     "KEY",       col::kAccentTeal, ""},
             {tr(Str::StartDumpSkeleton), "DEBUG",     col::kAccentTeal, ""},
@@ -4216,24 +3913,17 @@ private:
                                        : (std::string(tr(Str::Off)) + " (" + k.autoMode + ")");
                         rightCol = st.autoModeActive ? col::kAccentGreen : col::kTextDim;
                         break;
-                    case 13: {
-                        const bool isRu = (i18n::getLang() == i18n::Lang::RU);
-                        label = isRu ? "Живой мир / Пропы / Архив" : "Living World / Props / Archive";
-                        rightTxt = st.settings.privateMode ? (isRu ? "ПРИВАТ ▸" : "PRIVATE ▸") : "▸";
-                        rightCol = col::kAccentGreen;
-                        break;
-                    }
-                    case 14:
+                    case 13:
                         label = tr(Str::StartSettings);
                         rightTxt = "INI ▸";
                         rightCol = col::kTextSecondary;
                         break;
-                    case 15:
+                    case 14:
                         label = tr(Str::StartKeybinds);
                         rightTxt = "KEY ▸";
                         rightCol = col::kAccentTeal;
                         break;
-                    case 16:
+                    case 15:
                         label = tr(Str::SceneEnd);
                         rightTxt = "(" + k.endScene + ")";
                         rightCol = col::kAccentRed;
@@ -4747,16 +4437,9 @@ private:
 
         const int visible = std::min(totalRows, kMaxVisibleRows);
         const float listH = static_cast<float>(visible) * rowH + 0.010f;
-        const bool isRu = (i18n::getLang() == i18n::Lang::RU);
-        const char* curDesc = nullptr;
-        if (cursor >= 0 && cursor < itemCount) {
-            const SettingItemDesc& cd = items[cursor];
-            if (cd.customDescRu && cd.customDescEn) {
-                curDesc = isRu ? cd.customDescRu : cd.customDescEn;
-            } else {
-                curDesc = i18n::settingDesc(cd.labelId);
-            }
-        }
+        const char* curDesc = (cursor >= 0 && cursor < itemCount)
+                                  ? i18n::settingDesc(items[cursor].labelId)
+                                  : nullptr;
         const float descH = (curDesc != nullptr) ? 0.030f : 0.0f;
         const float h     = headerH + tabsH + listH + descH + footerH;
 
@@ -4769,7 +4452,7 @@ private:
                       settingsTabLabel(tab), itemCount);
         drawPanelHeader(x, y, w, headerH, tr(Str::SettingsTitle), sub, col::kAccentTeal);
 
-        // 7-Tab Bar matching SEARCH_MENU visual style
+        // 6-Tab Bar matching SEARCH_MENU visual style
         const float ty = y + headerH + 0.004f;
         constexpr int nTabs = static_cast<int>(SettingsTab::COUNT);
         const float tabW = (w - 0.016f) / static_cast<float>(nTabs);
@@ -4782,7 +4465,7 @@ private:
             if (active) {
                 drawRect(tx + 0.001f, ty + tabsH - 0.0085f, tabW - 0.002f, 0.0025f, col::kAccentTeal);
             }
-            drawText(settingsTabLabel(stTab), tx + tabW * 0.5f, ty + 0.0045f, 0.0102f,
+            drawText(settingsTabLabel(stTab), tx + tabW * 0.5f, ty + 0.0045f, 0.0108f,
                      active ? col::kTextPrimary : col::kTextSecondary, 1);
         }
 
@@ -4836,17 +4519,6 @@ private:
                 const bool bv = c.*(desc.bField);
                 std::snprintf(val, sizeof(val), "%s", boolTxt(bv));
                 vc = boolCol(bv);
-            } else if (desc.kind == SettingKind::IntCount && desc.iField != nullptr) {
-                std::snprintf(val, sizeof(val), "◄ %d ►", c.*(desc.iField));
-            } else if (desc.kind == SettingKind::IntDollars && desc.iField != nullptr) {
-                std::snprintf(val, sizeof(val), "◄ $%d ►", c.*(desc.iField));
-                vc = col::kAccentAmber;
-            } else if (desc.kind == SettingKind::AftercareEnum && desc.iField != nullptr) {
-                const int m = std::clamp(c.*(desc.iField), 0, 4);
-                static const char* kEnModes[5] = {"Auto", "Cuddle", "Sleep", "Smoke", "Redress"};
-                static const char* kRuModes[5] = {"Авто", "Объятия", "Сон", "Перекур", "Одевание"};
-                std::snprintf(val, sizeof(val), "◄ %s ►", isRu ? kRuModes[m] : kEnModes[m]);
-                vc = col::kAccentPink;
             } else if (desc.fField != nullptr) {
                 const float fv = c.*(desc.fField);
                 switch (desc.kind) {
@@ -4880,10 +4552,7 @@ private:
                 }
             }
 
-            const char* lblTxt = (desc.customRu && desc.customEn)
-                                     ? (isRu ? desc.customRu : desc.customEn)
-                                     : tr(desc.labelId);
-            drawText(lblTxt, x + 0.014f, ry + 0.008f, 0.0136f,
+            drawText(tr(desc.labelId), x + 0.014f, ry + 0.008f, 0.0136f,
                      sel ? col::kTextPrimary : col::kTextSecondary, 0);
             drawText(val, x + w - 0.016f, ry + 0.0085f, 0.0130f, vc, 2);
         }
@@ -5712,197 +5381,6 @@ private:
         drawText("▼", ax, ay, 0.0155f, accent, 1);
     }
 
-    // 11. LIVING_WORLD_MENU (Block 5: Multi-Thread, Social/Privacy, Romance/Escort, Archive, OEquip/Vehicle)
-    void drawLivingWorldMenu(const UiViewState& st, int cursor, int scroll, int tab, int serviceLoc) {
-        const bool ru = (i18n::getLang() == i18n::Lang::RU);
-        const float x = panelWidth(0.018f);
-        constexpr float y = 0.045f;
-        const float w = panelWidth(0.385f);
-        constexpr float headerH = 0.056f;
-        constexpr float tabsH   = 0.030f;
-        constexpr float infoH   = 0.052f;
-        constexpr float rowH    = 0.034f;
-        constexpr float footerH = 0.030f;
-
-        struct LwRow {
-            std::string left;
-            std::string right;
-            uint32_t    rightCol = col::kAccentTeal;
-        };
-        std::vector<LwRow> rows;
-        std::string infoLine1, infoLine2;
-
-        if (tab == 0) {
-            char b1[128], b2[128];
-            std::snprintf(b1, sizeof(b1), ru ? "Фоновые пары: %zu/%d   |   Приватность: %s"
-                                             : "BG Couples: %zu/%d   |   Privacy: %s",
-                          st.bgThreads.size(), st.settings.bgNpcMaxThreads,
-                          st.settings.privateMode ? (ru ? "ВКЛ" : "ON") : (st.socialIsPublic ? (ru ? "ПУБЛИЧНО" : "PUBLIC") : (ru ? "ВНУТРИ" : "INDOOR")));
-            std::snprintf(b2, sizeof(b2), ru ? "Свидетели: %d см, %d съёмка, %d бегут   |   Розыск: %d*"
-                                             : "Witnesses: %d watch, %d film, %d flee   |   Wanted: %d*",
-                          st.socialWatching, st.socialFilming, st.socialFleeing, st.socialWantedStars);
-            infoLine1 = b1;
-            infoLine2 = b2;
-
-            rows.push_back({ru ? "Авто-сцены NPC (ONights)" : "Autonomous NPC Scenes (ONights)",
-                            st.settings.enableBgNpcScenes ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"),
-                            st.settings.enableBgNpcScenes ? col::kAccentGreen : col::kTextDim});
-            rows.push_back({ru ? "Запустить фоновую сцену NPC рядом" : "Spawn Nearby Background NPC Scene", "[Enter]", col::kAccentPink});
-            rows.push_back({ru ? "Приватный режим (игнор прохожих)" : "Private Mode (Ignore Bystanders)",
-                            st.settings.privateMode ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"),
-                            st.settings.privateMode ? col::kAccentGreen : col::kAccentAmber});
-            rows.push_back({ru ? "Остановить все фоновые сцены" : "Stop All Background Scenes",
-                            std::to_string(st.bgThreads.size()), col::kAccentRed});
-            for (const auto& bg : st.bgThreads) {
-                char lbuf[96], rbuf[64];
-                std::snprintf(lbuf, sizeof(lbuf), "#%d: %s (%dP, %.0fm)",
-                              bg.index + 1, truncateUtf8(bg.sceneName.empty() ? "Scene" : bg.sceneName, 20).c_str(),
-                              bg.actorCount, bg.distMeters);
-                std::snprintf(rbuf, sizeof(rbuf), "%s", ru ? "Enter Войти / ◄► Стоп" : "Enter Join / ◄► Stop");
-                rows.push_back({lbuf, rbuf, col::kAccentPurple});
-            }
-        } else if (tab == 1) {
-            char b1[128], b2[128];
-            if (st.hasNearestNpc) {
-                std::snprintf(b1, sizeof(b1), "%s  •  %s (%d)  •  %d %s",
-                              truncateUtf8(st.nearestNpcName.empty() ? "NPC" : st.nearestNpcName, 18).c_str(),
-                              st.nearestNpcTier.empty() ? "Stranger" : st.nearestNpcTier.c_str(),
-                              st.nearestNpcAffinity, st.nearestNpcEncounters, ru ? "встр." : "enc.");
-            } else {
-                std::snprintf(b1, sizeof(b1), "%s", ru ? "Подойдите ближе к взрослому NPC" : "Move closer to an adult NPC");
-            }
-            std::snprintf(b2, sizeof(b2), ru ? "Кошелёк: $%d   |   Заработано: $%d   |   Контракт: %s"
-                                             : "Wallet: $%d   |   Earned: $%d   |   Contract: %s",
-                          st.walletCash, st.totalEarned,
-                          st.activeContractLabel.empty() ? "-" : st.activeContractLabel.c_str());
-            infoLine1 = b1;
-            infoLine2 = b2;
-
-            static const char* kLocEn[3] = {"Current Spot", "Nearest Bed", "Nearest Vehicle"};
-            static const char* kLocRu[3] = {"Текущее место", "Ближ. кровать", "Ближ. авто"};
-            const int loc = std::clamp(serviceLoc, 0, 2);
-
-            rows.push_back({ru ? "Флиртовать с ближайшим NPC" : "Flirt with Nearest NPC", "+12", col::kAccentPink});
-            rows.push_back({ru ? "Подарить подарок NPC" : "Give Gift to Nearest NPC", "-$120 / +22", col::kAccentAmber});
-            rows.push_back({ru ? "Пригласить (OStim On Demand)" : "Romantic Invite (On Demand)",
-                            st.nearestNpcAffinity >= 25 ? (ru ? "Готов ▸" : "Ready ▸") : (ru ? "Нужно 25+" : "Need 25+"),
-                            st.nearestNpcAffinity >= 25 ? col::kAccentGreen : col::kTextDim});
-            rows.push_back({ru ? "Локация для встречи" : "Preferred Location",
-                            std::string("◄ ") + (ru ? kLocRu[loc] : kLocEn[loc]) + " ►", col::kAccentBlue});
-            char hireBuf[32], workBuf[32];
-            std::snprintf(hireBuf, sizeof(hireBuf), "-$%d", st.nearestNpcHirePrice);
-            std::snprintf(workBuf, sizeof(workBuf), "+$%d+", st.nearestNpcEscortPay);
-            rows.push_back({ru ? "Нанять NPC (OProstitution)" : "Hire NPC for Cash", hireBuf, col::kAccentAmber});
-            rows.push_back({ru ? "Заработать эскортом" : "Work as Escort for Cash", workBuf, col::kAccentGreen});
-        } else if (tab == 2) {
-            char b1[128], b2[128];
-            std::snprintf(b1, sizeof(b1), ru ? "Сцен: %d  •  Оргазмов: %d  •  Время: %d мин  •  Фото: %d"
-                                             : "Scenes: %d  •  Climaxes: %d  •  Time: %d min  •  Shots: %d",
-                          st.archiveTotalScenes, st.archiveTotalClimaxes, st.archiveTotalMinutes, st.archiveShotsCaptured);
-            std::snprintf(b2, sizeof(b2), ru ? "Топ: %s  |  Мебель: %s  |  Партнёр: %s"
-                                             : "Fav: %s  |  Furn: %s  |  Partner: %s",
-                          truncateUtf8(st.archiveFavScene.empty() ? "-" : st.archiveFavScene, 14).c_str(),
-                          st.archiveFavFurniture.empty() ? "-" : st.archiveFavFurniture.c_str(),
-                          truncateUtf8(st.archiveFavPartner.empty() ? "-" : st.archiveFavPartner, 12).c_str());
-            infoLine1 = b1;
-            infoLine2 = b2;
-
-            rows.push_back({ru ? "Сделать скриншот на память сейчас" : "Capture Memory Screenshot Now", "[Enter]", col::kAccentPink});
-            for (const auto& d : st.archiveRecentDiary) {
-                char lbuf[96], rbuf[64];
-                std::snprintf(lbuf, sizeof(lbuf), "%s — %s",
-                              truncateUtf8(d.partners, 16).c_str(),
-                              truncateUtf8(d.sceneName, 18).c_str());
-                std::snprintf(rbuf, sizeof(rbuf), "%s (%ds, %d★)", d.furnitureType.c_str(), d.durationSec, d.climaxes);
-                rows.push_back({lbuf, rbuf, col::kTextSecondary});
-            }
-        } else {
-            char b1[128], b2[128];
-            std::snprintf(b1, sizeof(b1), ru ? "Экипировано (OEquip): %s" : "Equipped (OEquip): %s",
-                          truncateUtf8(st.equippedPropsSummary.empty() ? "None" : st.equippedPropsSummary, 34).c_str());
-            std::snprintf(b2, sizeof(b2), ru ? "Авто-сцена: %s   |   Aftercare: %s"
-                                             : "Vehicle Scene: %s   |   Aftercare: %s",
-                          st.sceneOnVehicle ? (ru ? "ДА" : "YES") : (ru ? "НЕТ" : "NO"),
-                          st.aftercareActive ? st.aftercareModeLabel.c_str() : "-");
-            infoLine1 = b1;
-            infoLine2 = b2;
-
-            const bool s1 = (st.actorStraponMask & 1u) != 0;
-            const bool s2 = (st.actorStraponMask & 2u) != 0;
-            rows.push_back({ru ? "Страпон — Актёр 1" : "Toggle Strapon — Actor 1", s1 ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"), s1 ? col::kAccentPink : col::kTextDim});
-            rows.push_back({ru ? "Страпон — Актёр 2" : "Toggle Strapon — Actor 2", s2 ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"), s2 ? col::kAccentPink : col::kTextDim});
-            rows.push_back({ru ? "Выдать проп: Игрушка (Toy)" : "Equip Prop: Toy / Vibrator", "[Enter]", col::kAccentPurple});
-            rows.push_back({ru ? "Выдать проп: Повязка на глаза" : "Equip Prop: Blindfold", "[Enter]", col::kAccentPurple});
-            rows.push_back({ru ? "Выдать проп: Наручники" : "Equip Prop: Handcuffs", "[Enter]", col::kAccentPurple});
-            rows.push_back({ru ? "Выдать проп: Сигарета" : "Equip Prop: Cigarette", "[Enter]", col::kAccentAmber});
-            rows.push_back({ru ? "Снять все пропы и страпоны" : "Clear All Scene Props", "[Enter]", col::kAccentRed});
-            rows.push_back({ru ? "Раскачивание подвески авто" : "Vehicle Suspension Rocking",
-                            st.settings.enableVehicleRocking ? (ru ? "ВКЛ" : "ON") : (ru ? "ВЫКЛ" : "OFF"),
-                            st.settings.enableVehicleRocking ? col::kAccentGreen : col::kTextDim});
-            rows.push_back({ru ? "Пропустить активный Aftercare" : "Skip Active Aftercare",
-                            st.aftercareActive ? (ru ? "АКТИВЕН" : "ACTIVE") : "-",
-                            st.aftercareActive ? col::kAccentAmber : col::kTextDim});
-        }
-
-        const int totalRows = static_cast<int>(rows.size());
-        clampScroll(cursor, scroll, std::max(1, totalRows));
-        const int visible = std::min(std::max(1, totalRows), kMaxVisibleRows);
-        const float listH = static_cast<float>(visible) * rowH + 0.010f;
-        const float h     = headerH + tabsH + infoH + listH + footerH;
-
-        drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
-        drawPanelHeader(x, y, w, headerH,
-                        ru ? "Живой мир (Блок 5)" : "Living World (Block 5)",
-                        ru ? "ONights • OCrime • Aftercare • Романтика • Архив • OEquip • Авто"
-                           : "ONights • OCrime • Aftercare • Romance • Archive • OEquip • Vehicles",
-                        col::kAccentGreen);
-
-        static const char* kTabsEn[4] = {"World", "Romance", "Archive", "OEquip"};
-        static const char* kTabsRu[4] = {"Мир/NPC", "Романтика", "Архив", "Пропы"};
-        const float ty = y + headerH + 0.004f;
-        const float tabW = (w - 0.016f) / 4.0f;
-        for (int t = 0; t < 4; ++t) {
-            const bool active = (t == tab);
-            const float tx = x + 0.008f + static_cast<float>(t) * tabW;
-            drawRect(tx + 0.001f, ty, tabW - 0.002f, tabsH - 0.006f,
-                     active ? 0x22C55E44u : col::kTabInactiveBg);
-            if (active) {
-                drawRect(tx + 0.001f, ty + tabsH - 0.0085f, tabW - 0.002f, 0.0025f, col::kAccentGreen);
-            }
-            drawText(ru ? kTabsRu[t] : kTabsEn[t], tx + tabW * 0.5f, ty + 0.0045f, 0.0114f,
-                     active ? col::kTextPrimary : col::kTextSecondary, 1);
-        }
-
-        // Info summary card
-        const float iy = y + headerH + tabsH + 0.003f;
-        drawRect(x + 0.008f, iy, w - 0.016f, infoH - 0.004f, 0x111827CCu);
-        drawText(infoLine1.c_str(), x + 0.014f, iy + 0.006f, 0.0118f, col::kTextPrimary, 0);
-        drawText(infoLine2.c_str(), x + 0.014f, iy + 0.025f, 0.0110f, col::kTextSecondary, 0);
-
-        const float listY = iy + infoH + 0.002f;
-        for (int vi = 0; vi < visible && (scroll + vi) < totalRows; ++vi) {
-            const int idx = scroll + vi;
-            const float ry = listY + static_cast<float>(vi) * rowH;
-            const bool sel = (idx == cursor);
-            if (sel) {
-                drawRect(x + 0.006f, ry + 0.0015f, w - 0.016f, rowH - 0.003f, 0x22C55E30u);
-                drawRect(x + 0.006f, ry + 0.0015f, 0.0032f, rowH - 0.003f, col::kAccentGreen);
-            }
-            drawText(rows[static_cast<size_t>(idx)].left.c_str(), x + 0.014f, ry + 0.008f, 0.0130f,
-                     sel ? col::kTextPrimary : col::kTextSecondary, 0);
-            drawText(rows[static_cast<size_t>(idx)].right.c_str(), x + w - 0.014f, ry + 0.0085f, 0.0118f,
-                     rows[static_cast<size_t>(idx)].rightCol, 2);
-        }
-
-        drawScrollbar(x + w - 0.006f, listY, listH - 0.010f, scroll, visible, totalRows);
-
-        const float fy = y + h - footerH;
-        drawRect(x, fy, w, footerH, col::kFooterBg);
-        drawText(ru ? "Q/E Вкладка   Enter Действие   ◄► Выбор   Esc Назад"
-                    : "Q/E Tab   Enter Action   ◄► Adjust   Esc Back",
-                 x + 0.010f, fy + 0.007f, 0.0115f, col::kTextDim, 0);
-    }
-
     static const char* lightPresetLabel(int p, bool ru) {
         switch (p) {
             case 1: return ru ? "Тёплый закат (3200K)" : "Warm Sunset (3200K)";
@@ -6204,8 +5682,6 @@ private:
     int                   searchCursor_   = 0;
     int                   searchScroll_   = 0;
     SettingsTab           settingsTab_           = SettingsTab::GENERAL;
-    int                   livingWorldTab_        = 0;
-    int                   serviceLocPref_        = 0;
     int                   rebindCapture_         = -1; // >=0: capturing a new key for keybindRows()[idx]
     int                   appTargetIdx_          = 0;
     int                   selectedPresetIdx_     = 0;

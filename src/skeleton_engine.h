@@ -1720,8 +1720,6 @@ inline bool evalHelperRuleDelta(int ri, const float drvLog[][3], const bool drvO
 
 struct ActorPoseSlot {
     bool      active           = false;
-    uint8_t   threadGroupId    = 0;      // 0 = player main thread, 1..3 = concurrent background NPC threads
-    bool      straponActive    = false;  // OEquip strapon equipped (F+F / pegging)
     uintptr_t skelObj          = 0;
     int       posedSlots       = 0;
     int       totalBones       = 0;
@@ -5525,8 +5523,8 @@ inline bool isGeoOralGiver(int actorIdx) {
     return (t > 0.0) && ((math::qpcSeconds() - t) < 0.35);
 }
 
-// Lock-free query of minimum world-space body skin Z across active scene actors in threadGroupId (fresh within 0.25s).
-inline bool querySceneMinBodyZ(float& outMinZ, uint8_t threadGroupId = 0) {
+// Lock-free query of minimum world-space body skin Z across all active scene actors (fresh within 0.25s).
+inline bool querySceneMinBodyZ(float& outMinZ) {
     const ActivePoseState* st = g_liveState.load(std::memory_order_acquire);
     if (!st || st->actorCount <= 0) return false;
     const int nAct = std::min(st->actorCount, kMaxActors);
@@ -5536,7 +5534,7 @@ inline bool querySceneMinBodyZ(float& outMinZ, uint8_t threadGroupId = 0) {
     int   validCnt = 0;
     for (int i = 0; i < nAct; ++i) {
         const ActorPoseSlot& a = st->actors[i];
-        if (!a.active || a.skelObj < 0x10000 || a.threadGroupId != threadGroupId) continue;
+        if (!a.active || a.skelObj < 0x10000) continue;
         const ActorContactCache& cc = g_actorContactCache[i];
         float  mz = 1e9f;
         double ts = 0.0;
@@ -6585,7 +6583,7 @@ inline void applyPoseToActor(const ActivePoseState* state,
                                          uint8_t& hasM, uint8_t& hasFwd, uint8_t& hasLP, uint8_t& hasRP,
                                          float* outUp = nullptr, uint8_t* hasUp = nullptr) -> bool {
                         const ActorPoseSlot& p = state->actors[pi];
-                        if (!p.active || p.skelObj < 0x10000 || p.threadGroupId != actor.threadGroupId) return false;
+                        if (!p.active || p.skelObj < 0x10000) return false;
                         const ActorContactCache& cc = g_actorContactCache[pi];
                         double mSec = 0.0;
                         for (int att = 0; att < 2; ++att) {
@@ -7287,17 +7285,14 @@ public:
                       float speed,
                       bool looping,
                       bool crossfade,
-                      const contacts::Track* contactTrack = nullptr,
-                      uint8_t threadGroupId = 0) {
+                      const contacts::Track* contactTrack = nullptr) {
         if (!isReady() || !ped.valid() || !clip || !clip->valid()) return false;
         if (actorSlot < 0 || actorSlot >= kMaxActors) return false;
 
         // Find existing entry for this ped (if roles swapped, move cleanly)
         int idx = findByPed(ped);
         if (idx < 0) {
-            // For background threads (group > 0), always search any free slot so group 0 slots aren't collided
-            idx = (threadGroupId == 0) ? actorSlot : findFreeSlot();
-            if (idx < 0) return false;
+            idx = actorSlot;
             if (slots_[idx].occupied && !(slots_[idx].ped == ped)) {
                 idx = findFreeSlot();
                 if (idx < 0) return false;
@@ -7328,7 +7323,6 @@ public:
         const float savedSceneYawRad   = samePed ? ma.pose.sceneLocalYawRad : 0.0f;
         const int   savedSosBend       = samePed ? ma.pose.penis.sosBend : 0;
         const bool  savedIsMale        = samePed ? ma.pose.penis.isMale : false;
-        const bool  savedStrapon       = samePed ? ma.pose.straponActive : false;
         const contacts::Track* const oldTrack     = samePed ? ma.pose.contactTrack : nullptr;
         const int8_t                 oldSceneSlot = samePed ? ma.pose.sceneSlot : int8_t{-1};
 
@@ -7356,7 +7350,6 @@ public:
                 ma.pose.sceneLocalYawRad = savedSceneYawRad;
                 ma.pose.penis.sosBend    = savedSosBend;
                 ma.pose.penis.isMale     = savedIsMale;
-                ma.pose.straponActive    = savedStrapon;
             }
         }
 
@@ -7365,7 +7358,6 @@ public:
         ma.clip                = clip;
         ma.prevClip            = (crossfade && prevClip) ? prevClip : nullptr;
         ma.pose.active         = true;
-        ma.pose.threadGroupId  = threadGroupId;
         ma.pose.clip           = ma.clip.get();
         ma.pose.prevClip       = ma.prevClip ? ma.prevClip.get() : nullptr;
         ma.pose.anchorQpcSec   = nowSec;
@@ -7567,8 +7559,6 @@ public:
                 const bool               useEntityRootPos = ma.pose.useEntityRootPos;
                 const int                sosBend          = ma.pose.penis.sosBend;
                 const bool               isMale           = ma.pose.penis.isMale;
-                const uint8_t            threadGroupId    = ma.pose.threadGroupId;
-                const bool               straponActive    = ma.pose.straponActive;
                 const contacts::Track*   track            = ma.pose.contactTrack;
                 const contacts::Track*   prevTrack        = ma.pose.prevContactTrack;
                 const int8_t             sceneSlot        = ma.pose.sceneSlot;
@@ -7600,8 +7590,6 @@ public:
                 scratchPose_.useEntityRootPos = useEntityRootPos;
                 scratchPose_.penis.sosBend    = sosBend;
                 scratchPose_.penis.isMale     = isMale;
-                scratchPose_.threadGroupId    = threadGroupId;
-                scratchPose_.straponActive    = straponActive;
                 scratchPose_.contactTrack     = track;
                 scratchPose_.prevContactTrack = prevTrack;
                 scratchPose_.sceneSlot        = sceneSlot;
@@ -7763,14 +7751,13 @@ public:
         return false;
     }
 
-    // Phase-preserving playback speed modulation (scoped to a single threadGroupId so Multi-Thread never bleeds)
-    void setThreadActorsSpeed(uint8_t threadGroupId, float newSpeed) {
+    // Phase-preserving playback speed modulation (used by Climax Slow-Motion time-dilation)
+    void setAllActorsSpeed(float newSpeed) {
         const float sp = std::clamp(newSpeed, 0.1f, 4.0f);
         const double nowSec = math::qpcSeconds();
         bool changed = false;
         for (int i = 0; i < kMaxActors; ++i) {
             if (!slots_[i].occupied || !slots_[i].pose.active || !slots_[i].pose.clip) continue;
-            if (slots_[i].pose.threadGroupId != threadGroupId) continue;
             if (std::fabs(slots_[i].pose.speed - sp) < 0.008f) continue;
             slots_[i].pose.anchorClipTime = evalActorClipTime(slots_[i].pose, nowSec);
             slots_[i].pose.anchorQpcSec   = nowSec;
@@ -7778,34 +7765,6 @@ public:
             changed = true;
         }
         if (changed) publishAll();
-    }
-
-    void setAllActorsSpeed(float newSpeed) {
-        setThreadActorsSpeed(0, newSpeed);
-    }
-
-    void setActorStraponActive(Ped ped, bool active) {
-        const int idx = findByPed(ped);
-        if (idx < 0 || !slots_[idx].occupied) return;
-        if (slots_[idx].pose.straponActive == active) return;
-        slots_[idx].pose.straponActive = active;
-        publishAll();
-    }
-
-    void clearThreadActors(uint8_t threadGroupId) {
-        bool removed = false;
-        for (int i = 0; i < kMaxActors; ++i) {
-            if (slots_[i].occupied && slots_[i].pose.threadGroupId == threadGroupId) {
-                slots_[i].reset();
-                ostim::ppa::resetActor(i);
-                removed = true;
-            }
-        }
-        if (removed) {
-            publishAll();
-            clearFrameSyncAll();
-            resetSoftDamperAll();
-        }
     }
 
     // PhotoMode Freeze-Frame: freezes or resumes skeleton clip evaluation on exact sub-frame
@@ -7847,7 +7806,6 @@ public:
         }
         if (changed) publishAll();
     }
-
     void updateHairFloors(const Ped* peds, const hair::Floor* floors, int count) {
         if (!peds || !floors || count <= 0) {
             hair::clearTargets();
@@ -7987,11 +7945,8 @@ private:
         for (int i = 0; i < outIdx; ++i) {
             int8_t& ti = state->actors[i].facial.penisTargetIdx;
             ti = -1;
-            const uint8_t grpI = state->actors[i].threadGroupId;
             for (int j = 0; j < outIdx && outTarget[i].valid(); ++j) {
-                if (j != i && state->actors[j].threadGroupId == grpI && outPed[j] == outTarget[i]) {
-                    ti = static_cast<int8_t>(j);
-                }
+                if (j != i && outPed[j] == outTarget[i]) ti = static_cast<int8_t>(j);
             }
         }
         state->actorCount = outIdx;
