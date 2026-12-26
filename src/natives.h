@@ -183,6 +183,12 @@ constexpr uint64_t SET_PED_HEAD_OVERLAY_VI               = swapInvertHash(0x48F4
 constexpr uint64_t SET_PED_HEAD_OVERLAY_COLOR_VI         = swapInvertHash(0x497BF74A7B9CB952ull);
 constexpr uint64_t GET_PED_BONE_INDEX                    = 0x41A551CEC0BD72F7ull;  // GTA V 0x3F428D08BE5AAE31
 
+// ---- PAD / Control Suppression (used when OStim UI or FreeCam is active with gamepad) ----
+constexpr uint64_t DISABLE_ALL_CONTROL_ACTIONS_VI        = swapInvertHash(0x5F4B6931816E599Bull);
+constexpr uint64_t DISABLE_ALL_CONTROL_ACTIONS_V         = 0x5F4B6931816E599Bull;
+constexpr uint64_t DISABLE_CONTROL_ACTION_VI             = swapInvertHash(0xFE99B66D079CF6BCull);
+constexpr uint64_t DISABLE_CONTROL_ACTION_V              = 0xFE99B66D079CF6BCull;
+
 }  // namespace nid
 
 // ============================================================================
@@ -1096,6 +1102,23 @@ inline bool getCurrentLanguageSafe(uint32_t& outVal) {
 inline int getPedBoneIndex(Ped ped, int boneId) {
     if (!ped.valid() || !nativeExists(nid::GET_PED_BONE_INDEX)) return -1;
     return vh::invoke<int>(nid::GET_PED_BONE_INDEX, ped, boneId);
+}
+
+// ---- PAD / Control Suppression (guarded by nativeExists; strictly scriptMain fiber only!) ----
+inline bool disableAllControlActions(int padIndex = 0) {
+    static const uint64_t h = phys_nat_detail::resolveOne(nid::DISABLE_ALL_CONTROL_ACTIONS_VI,
+                                                          nid::DISABLE_ALL_CONTROL_ACTIONS_V);
+    if (!h) return false;
+    vh::invoke<void>(h, padIndex);
+    return true;
+}
+
+inline bool disableControlAction(int padIndex, int control, bool disableRelated = true) {
+    static const uint64_t h = phys_nat_detail::resolveOne(nid::DISABLE_CONTROL_ACTION_VI,
+                                                          nid::DISABLE_CONTROL_ACTION_V);
+    if (!h) return false;
+    vh::invoke<void>(h, padIndex, control, disableRelated ? TRUE : FALSE);
+    return true;
 }
 
 }  // namespace nat

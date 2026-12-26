@@ -30,6 +30,7 @@
 #include <string>
 
 #include "appearance_config.h"
+#include "gamepad_input.h"
 
 namespace ostim {
 
@@ -167,6 +168,13 @@ struct OStimConfig {
     bool  matchBarColorToGender = false;
     bool  showKeyHints          = true;
 
+    // ---- Gamepad / Controller ----
+    bool  gamepadEnabled          = true;   // Enable dynamic XInput / ViceHook controller support
+    int   gamepadMenuChord        = 0;      // 0=LB+RB, 1=LB+D-Pad Down, 2=LB+View, 3=L3+R3
+    float gamepadStickSensitivity = 1.0f;   // 0.25 .. 3.0 (FreeCam & POV right-stick sensitivity)
+    float gamepadDeadzone         = 1.0f;   // 0.25 .. 2.0 (multiplier on XInput default stick deadzone)
+    bool  gamepadInvertY          = false;  // Invert Right Stick Y axis for FreeCam / POV look
+
     // ---- Compatibility (debug / unknown game builds; not touched by resetGameplayDefaults) ----
     bool  allowSignatureResolve = false;  // run on an unknown game build if all core addresses are found
     bool  dumpSignatureBytes    = false;  // known build only: write OStimGTA_signature_bytes.txt once
@@ -279,6 +287,12 @@ struct OStimConfig {
         showExcitementBars          = def.showExcitementBars;
         matchBarColorToGender       = def.matchBarColorToGender;
         showKeyHints                = def.showKeyHints;
+
+        gamepadEnabled              = def.gamepadEnabled;
+        gamepadMenuChord            = def.gamepadMenuChord;
+        gamepadStickSensitivity     = def.gamepadStickSensitivity;
+        gamepadDeadzone             = def.gamepadDeadzone;
+        gamepadInvertY              = def.gamepadInvertY;
     }
 
     // ---- Paths ----
@@ -769,6 +783,12 @@ struct OStimConfig {
                 if      (key == "SHOWEXCITEMENTBARS")    showExcitementBars    = parseBool(val, showExcitementBars);
                 else if (key == "MATCHBARCOLORTOGENDER") matchBarColorToGender = parseBool(val, matchBarColorToGender);
                 else if (key == "SHOWKEYHINTS")          showKeyHints          = parseBool(val, showKeyHints);
+            } else if (section == "GAMEPAD") {
+                if      (key == "GAMEPADENABLED")          gamepadEnabled          = parseBool(val, gamepadEnabled);
+                else if (key == "GAMEPADMENUCHORD")        gamepadMenuChord        = gamepad::parseMenuChord(val, gamepadMenuChord);
+                else if (key == "GAMEPADSTICKSENSITIVITY") gamepadStickSensitivity = parseFloat(val, gamepadStickSensitivity, 0.25f, 3.0f);
+                else if (key == "GAMEPADDEADZONE")         gamepadDeadzone         = parseFloat(val, gamepadDeadzone, 0.25f, 2.0f);
+                else if (key == "GAMEPADINVERTY")          gamepadInvertY          = parseBool(val, gamepadInvertY);
             } else if (section == "COMPATIBILITY") {
                 if      (key == "ALLOWSIGNATURERESOLVE") allowSignatureResolve = parseBool(val, allowSignatureResolve);
                 else if (key == "DUMPSIGNATUREBYTES")    dumpSignatureBytes    = parseBool(val, dumpSignatureBytes);
@@ -977,6 +997,16 @@ struct OStimConfig {
         f << "showExcitementBars="    << bstr(showExcitementBars)    << "\n";
         f << "matchBarColorToGender=" << bstr(matchBarColorToGender) << "\n";
         f << "showKeyHints="          << bstr(showKeyHints)          << "\n\n";
+
+        f << "[Gamepad]\n";
+        f << "gamepadEnabled="          << bstr(gamepadEnabled) << "\n";
+        f << "gamepadMenuChord="        << gamepad::menuChordIniToken(gamepadMenuChord)
+          << " ; LB+RB | LB+DPAD_DOWN | LB+BACK | L3+R3\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(gamepadStickSensitivity, 0.25f, 3.0f));
+        f << "gamepadStickSensitivity=" << fbuf << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(gamepadDeadzone, 0.25f, 2.0f));
+        f << "gamepadDeadzone="         << fbuf << "\n";
+        f << "gamepadInvertY="          << bstr(gamepadInvertY) << "\n\n";
 
         f << "[Compatibility]\n";
         f << "allowSignatureResolve=" << bstr(allowSignatureResolve) << " ; RISKY: run on an unknown game build if all core addresses are found\n";
