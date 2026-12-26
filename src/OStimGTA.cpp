@@ -68,6 +68,7 @@
 #include "facial_expressions.h"
 #include "audio_engine.h"
 #include "ui_overlay.h"
+#include "external_api.h"
 
 namespace {
 
@@ -4257,6 +4258,8 @@ static void refreshDetectedLanguageFromGame() {
 // ============================================================================
 //  Fiber 1: Core Game Logic, Native Calls & Simulation (scriptMain)
 // ============================================================================
+#include "external_api_engine.inc"
+
 static void scriptMain() {
     g_gameDir = dirOfModule(GetModuleHandleW(nullptr));
     g_dllDir  = normalizePluginDir(dirOfModule(g_module));
@@ -4415,6 +4418,7 @@ static void scriptMain() {
     }
 
     publishUiViewState();
+    extapi_engine::onLoaded();
 
     double    lastTickSec    = skel::math::qpcSeconds();
     ULONGLONG lastNpcScanMs  = 0;
@@ -4552,6 +4556,7 @@ static void scriptMain() {
 
         // ---- 3. Drain UI Commands FIRST (prevents overwriting fresh settings) ----
         processUiCommands();
+        extapi_engine::processCommands();
 
         // ---- 4. Tick active OStim scene simulation + dynamic skeleton rebind + AFK cam guard ----
         if (g_thread.isActive()) {
@@ -4579,6 +4584,8 @@ static void scriptMain() {
                 }
             }
         }
+
+        extapi_engine::publish(nowMs);
 
 #ifdef OSTIM_DIAG
         tickDiag(nowMs);
@@ -5019,6 +5026,15 @@ static void uiScriptMain() {
 // ============================================================================
 //  Entry Points (Windows DllMain / PengVIn Native Linux attach & detach)
 // ============================================================================
+// External integration API (sdk/ostim_external_api.h). Null when this build doesn't have the wanted version.
+#if defined(_WIN32)
+extern "C" __declspec(dllexport) const OStimExternalApi* OSTIM_API_CALL OStimGTA_GetExternalApi(uint32_t wantedVersion) {
+#else
+extern "C" __attribute__((visibility("default"))) const OStimExternalApi* OStimGTA_GetExternalApi(uint32_t wantedVersion) {
+#endif
+    return wantedVersion == OSTIM_EXTERNAL_API_VERSION ? ostim::extapi::table() : nullptr;
+}
+
 #ifdef OSTIM_PENGVIN
 extern "C" void ostim_pengvin_attach(void* modHandle) {
     HMODULE hModule = static_cast<HMODULE>(modHandle);
@@ -5032,6 +5048,7 @@ extern "C" void ostim_pengvin_attach(void* modHandle) {
 extern "C" void ostim_pengvin_detach(void* modHandle, bool processTerminating) {
     HMODULE hModule = static_cast<HMODULE>(modHandle);
     g_stopping.store(true, std::memory_order_release);
+    if (!processTerminating) ostim::extapi::hub().shutdown();
     SetEnvironmentVariableA("__OSTIMGTA_MENU_OPEN", "0");
     SetEnvironmentVariableA("__OSTIMGTA_SCENE_ACTIVE", "0");
     ostim::cloth::shutdown(ostim::skel::g_base, processTerminating);
@@ -5058,6 +5075,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
     } else if (reason == DLL_PROCESS_DETACH) {
         const bool processTerminating = (lpReserved != nullptr);
         g_stopping.store(true, std::memory_order_release);
+        if (!processTerminating) ostim::extapi::hub().shutdown();
 
         // Atomically detach persistent trampoline callbacks & wait for inFlight == 0
         SetEnvironmentVariableA("__OSTIMGTA_MENU_OPEN", "0");

@@ -286,6 +286,7 @@ public:
     AutoModeStage autoStage() const { return autoStage_; }
     int speedIndex() const { return speedIdx_; }
     int speedCount() const { return currentNode_ ? std::max(1, static_cast<int>(currentNode_->speeds.size())) : 1; }
+    float sceneElapsedSec() const { return sceneElapsedSec_; }
     float climaxDurationSec() const { return climaxDurationSec_; }
     float afterglowDurationSec() const { return 7.5f; }
     bool  edgingEnabled() const { return enableEdging_; }
@@ -458,6 +459,7 @@ public:
         }
 
         active_              = true;
+        sceneElapsedSec_     = 0.0f;
         resetRolePermutations();
         autoMode_            = false;
         autoStage_           = AutoModeStage::None;
@@ -548,6 +550,7 @@ public:
 
         active_             = false;
         paused_             = false;
+        sceneElapsedSec_    = 0.0f;
         currentNode_        = nullptr;
         rolePermIndex_      = 0;
         autoFloorLiftZ_     = 0.0f;
@@ -573,6 +576,7 @@ public:
         if (!active_ || !currentNode_ || !graph_) return;
         dtSec = std::clamp(dtSec, 0.0f, 0.25f);
         if (dtSec <= 0.0f) return;
+        sceneElapsedSec_ += dtSec;
 
         // 1. Validate actors are still alive and valid
         for (const ThreadActorState& a : actors_) {
@@ -1479,6 +1483,7 @@ private:
     int                           speedIdx_         = 0;
     float                         phaseSec_         = 0.0f;
     float                         sceneDurationSec_ = 2.0f;
+    float                         sceneElapsedSec_  = 0.0f;
     std::string                   activeSoundKind_  = "none";
 
     bool                          autoMode_                    = false;
