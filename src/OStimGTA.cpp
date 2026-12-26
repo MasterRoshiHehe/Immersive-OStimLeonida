@@ -4979,9 +4979,9 @@ static void scriptMain() {
         // ---- 6. Keep keyboard filter mode synchronized ----
         syncKbFilterMode();
 
-        // ---- 7. Maintain MetaPed donor pins if anatomy assets were streamed ----
+        // ---- 7. Maintain MetaPed donor pins & active-scene undress enforcement ----
         tickDonorPins();
-        tickUndressDiag();  // TEMPORARY DIAGNOSTICS
+        tickUndressEnforcement(g_thread.isActive());
 
         // ---- 8. Refresh nearby NPC distance & count while START_MENU is open ----
         if (!g_thread.isActive() && g_ui.currentPanel() == ui::UiPanel::START_MENU &&
