@@ -22,6 +22,7 @@ tools/*.bak_*
 tools/pair4d_studio/
 tools/metaped_head/
 tools/vodka_mcp/
+tools/ocum_testbench/
 install_mod.ps1
 set_redress.ps1
 RESEARCH_NOTES.md

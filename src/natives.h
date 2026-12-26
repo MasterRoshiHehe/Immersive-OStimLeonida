@@ -83,6 +83,9 @@ constexpr uint64_t GET_GAMEPLAY_CAM_FOV                  = 0x311391AF095691A5ull
 constexpr uint64_t GET_FINAL_RENDERED_CAM_COORD          = 0x13D4BE90ACAD1FDAull;
 constexpr uint64_t GET_FINAL_RENDERED_CAM_ROT            = 0x7A22D9359FD97A42ull;
 constexpr uint64_t GET_FINAL_RENDERED_CAM_FOV            = 0xE1AF7095FB508868ull;
+constexpr uint64_t GET_FINAL_RENDERED_CAM_NEAR_CLIP      = 0x5C1AA3DF0CD60C71ull;
+constexpr uint64_t GET_FINAL_RENDERED_CAM_FAR_CLIP       = 0x8F2AF5909D142522ull;
+constexpr uint64_t GET_SCREEN_ASPECT_RATIO               = 0xF9F0FE6C20641BA6ull;
 constexpr uint64_t SET_FOCUS_POS_AND_VEL                 = 0x99BABF1DDA091077ull;
 constexpr uint64_t CLEAR_FOCUS                           = 0x1B6C104179335083ull;
 constexpr uint64_t IS_CINEMATIC_CAM_RENDERING            = 0xCE552407408387F8ull;
@@ -144,8 +147,11 @@ constexpr uint64_t swapInvertHash(uint64_t gtavHash) {
 }
 
 // Sweat & Wetness (OSweat / Wet Function)
+// Verified vi-natives GTA VI 1.0.2.1: SET_PED_SWEAT takes 0.0..1.0 (NOT GTA V's 0..100!)
+// and _CLEAR_PED_SWEAT (0xEBD9415696ACCF5C) zeroes the ped sweat component (+0x374) cleanly.
 constexpr uint64_t SET_PED_SWEAT_VI                      = swapInvertHash(0x27B0405F59637D1Full);
 constexpr uint64_t SET_PED_SWEAT_V                       = 0x27B0405F59637D1Full;
+constexpr uint64_t CLEAR_PED_SWEAT_VI                    = 0xEBD9415696ACCF5Cull;
 constexpr uint64_t SET_PED_WETNESS_HEIGHT_VI             = swapInvertHash(0x44CB6447D2571AA0ull);
 constexpr uint64_t SET_PED_WETNESS_HEIGHT_V              = 0x44CB6447D2571AA0ull;
 constexpr uint64_t SET_PED_WETNESS_THIS_FRAME_VI         = swapInvertHash(0xB5485E4907B53019ull);
@@ -531,6 +537,39 @@ inline Vector3 getFinalRenderedCamRot(int rotOrder = 2) {
 inline float getFinalRenderedCamFov() {
     return vh::invoke<float>(nid::GET_FINAL_RENDERED_CAM_FOV);
 }
+inline float getFinalRenderedCamNearClip(float fallback = 0.15f) {
+    static bool s_faulted = false;
+    if (s_faulted || !nativeExists(nid::GET_FINAL_RENDERED_CAM_NEAR_CLIP)) return fallback;
+    __try {
+        const float v = vh::invoke<float>(nid::GET_FINAL_RENDERED_CAM_NEAR_CLIP);
+        return (std::isfinite(v) && v >= 0.005f && v <= 5.0f) ? v : fallback;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s_faulted = true;
+        return fallback;
+    }
+}
+inline float getFinalRenderedCamFarClip(float fallback = 10000.0f) {
+    static bool s_faulted = false;
+    if (s_faulted || !nativeExists(nid::GET_FINAL_RENDERED_CAM_FAR_CLIP)) return fallback;
+    __try {
+        const float v = vh::invoke<float>(nid::GET_FINAL_RENDERED_CAM_FAR_CLIP);
+        return (std::isfinite(v) && v >= 50.0f && v <= 100000.0f) ? v : fallback;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s_faulted = true;
+        return fallback;
+    }
+}
+inline float getScreenAspectRatio(float fallback = 16.0f / 9.0f) {
+    static bool s_faulted = false;
+    if (s_faulted || !nativeExists(nid::GET_SCREEN_ASPECT_RATIO)) return fallback;
+    __try {
+        const float v = vh::invoke<float>(nid::GET_SCREEN_ASPECT_RATIO);
+        return (std::isfinite(v) && v >= 0.5f && v <= 5.0f) ? v : fallback;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s_faulted = true;
+        return fallback;
+    }
+}
 inline void setFocusPosAndVel(Vector3 pos, Vector3 vel = {}) {
     vh::invoke<void>(nid::SET_FOCUS_POS_AND_VEL, pos, vel);
 }
@@ -839,12 +878,23 @@ inline PhysiologyNativeSupport queryPhysiologyNativeSupport() {
     return s;
 }
 
-inline bool setPedSweat(Ped ped, float sweat0to100) {
+// GTA VI 1.0.2.1 SET_PED_SWEAT uses 0.0..1.0 (NOT GTA V's 0..100; values >1 overdrive RAGE9's water-drip sheet!).
+inline bool setPedSweat(Ped ped, float sweat0to1) {
     if (!ped.valid()) return false;
     static const uint64_t h = phys_nat_detail::resolveOne(nid::SET_PED_SWEAT_VI, nid::SET_PED_SWEAT_V);
     if (!h) return false;
-    vh::invoke<void>(h, ped, std::clamp(sweat0to100, 0.0f, 100.0f));
+    vh::invoke<void>(h, ped, std::clamp(sweat0to1, 0.0f, 1.0f));
     return true;
+}
+
+inline bool clearPedSweat(Ped ped) {
+    if (!ped.valid()) return false;
+    static const uint64_t h = phys_nat_detail::resolveOne(nid::CLEAR_PED_SWEAT_VI);
+    if (h) {
+        vh::invoke<void>(h, ped);
+        return true;
+    }
+    return setPedSweat(ped, 0.0f);
 }
 
 inline bool setPedWetnessHeight(Ped ped, float height) {
@@ -1096,6 +1146,17 @@ inline bool getCurrentLanguageSafe(uint32_t& outVal) {
 inline int getPedBoneIndex(Ped ped, int boneId) {
     if (!ped.valid() || !nativeExists(nid::GET_PED_BONE_INDEX)) return -1;
     return vh::invoke<int>(nid::GET_PED_BONE_INDEX, ped, boneId);
+}
+
+inline int getInteriorFromEntity(Entity e) {
+    if (!e.valid() || !nativeExists(nid::GET_INTERIOR_FROM_ENTITY)) return 0;
+    return vh::invoke<int>(nid::GET_INTERIOR_FROM_ENTITY, e);
+}
+
+inline int getClockHours() {
+    if (!nativeExists(nid::GET_CLOCK_HOURS)) return 21;  // fallback evening hour
+    const int h = vh::invoke<int>(nid::GET_CLOCK_HOURS);
+    return (h >= 0 && h <= 23) ? h : 21;
 }
 
 }  // namespace nat

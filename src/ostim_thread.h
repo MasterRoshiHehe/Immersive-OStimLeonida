@@ -798,15 +798,25 @@ public:
             }
         }
 
-        // 2. Search current navigations for pullout / masturbate / cum
-        for (size_t i = 0; i < currentNode_->navigations.size(); ++i) {
-            const NavOption& nav = currentNode_->navigations[i];
-            const std::string dLow = strutil::toLower(nav.destination + " " + nav.description);
-            if (dLow.find("pullout") != std::string::npos ||
-                dLow.find("jerk") != std::string::npos ||
-                dLow.find("cum") != std::string::npos ||
-                dLow.find("masturbat") != std::string::npos) {
-                if (navigateOption(i)) return true;
+        // 2. Search current navigations for pullout / masturbate / cum — ONLY if current node is NOT already an external/facial/jerk scene!
+        const std::string curLow = strutil::toLower(currentNode_->id + " " + currentNode_->displayName);
+        const bool alreadyExternal =
+            curLow.find("pullout") != std::string::npos ||
+            curLow.find("pull_out") != std::string::npos ||
+            curLow.find("jerk") != std::string::npos ||
+            curLow.find("facial") != std::string::npos ||
+            curLow.find("cumon") != std::string::npos ||
+            curLow.find("masturbat") != std::string::npos;
+        if (!alreadyExternal) {
+            for (size_t i = 0; i < currentNode_->navigations.size(); ++i) {
+                const NavOption& nav = currentNode_->navigations[i];
+                const std::string dLow = strutil::toLower(nav.destination + " " + nav.description);
+                if (dLow.find("pullout") != std::string::npos ||
+                    dLow.find("jerk") != std::string::npos ||
+                    dLow.find("cum") != std::string::npos ||
+                    dLow.find("masturbat") != std::string::npos) {
+                    if (navigateOption(i)) return true;
+                }
             }
         }
 

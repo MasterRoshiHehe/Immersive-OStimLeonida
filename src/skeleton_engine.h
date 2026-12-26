@@ -1715,6 +1715,44 @@ inline bool evalHelperRuleDelta(int ri, const float drvLog[][3], const bool drvO
     outT[0] = o[3] - o0[3];
     outT[1] = o[4] - o0[4];
     outT[2] = o[5] - o0[5];
+
+    // Prevent extreme lumbar flexion (e.g. Forcefull / butterfly Missionary where SKEL_Spine0 bends +41 deg)
+    // from firing the quadratic regression's +5.5..+8.1 cm outward belly spike below the ribcage!
+    // A smooth tanh cap preserves natural subtle abdominal fullness at normal bends (0..15 deg) while
+    // eliminating pyramid tenting on nude and clothed abdomens during deep supine flexion.
+    if (R.bone) {
+        if (R.bone[0] == 'b' && R.bone[3] == 's' && std::strcmp(R.bone, "bm_stomach") == 0) {
+            constexpr float kMaxStomachOutY = 0.010f;  // +1.0 cm max outward belly push
+            if (outT[1] > 1e-5f) {
+                const float cappedY = kMaxStomachOutY * std::tanh(outT[1] / kMaxStomachOutY);
+                const float scale   = cappedY / outT[1];
+                outT[0] *= scale;
+                outT[1]  = cappedY;
+                outT[2] *= scale;
+                const float idQ[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                float qScaled[4];
+                qmath::slerp(idQ, outQ, scale, qScaled);
+                std::memcpy(outQ, qScaled, 16);
+            }
+        } else if (R.bone[0] == 'g' && R.bone[1] == 'm' && R.bone[2] == '_' &&
+                   (std::strcmp(R.bone, "gm_l01_c_spine1_cf") == 0 ||
+                    std::strcmp(R.bone, "gm_u01_c_spine0_cf") == 0 ||
+                    std::strcmp(R.bone, "gm_u01_c_spine1_cf") == 0 ||
+                    std::strcmp(R.bone, "gm_u01_c_spine3_cf") == 0)) {
+            constexpr float kMaxGmFrontOutY = 0.014f;  // +1.4 cm max garment front belly push
+            if (outT[1] > 1e-5f) {
+                const float cappedY = kMaxGmFrontOutY * std::tanh(outT[1] / kMaxGmFrontOutY);
+                const float scale   = cappedY / outT[1];
+                outT[0] *= scale;
+                outT[1]  = cappedY;
+                outT[2] *= scale;
+                const float idQ[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                float qScaled[4];
+                qmath::slerp(idQ, outQ, scale, qScaled);
+                std::memcpy(outQ, qScaled, 16);
+            }
+        }
+    }
     return true;
 }
 
@@ -1877,11 +1915,15 @@ struct ActorPoseSlot {
     FacialControlState facial{};
     PenisRig           penis{};
     ContactRigCache    contactRig{};
-    // Hip frame used as the receiver side of the penetration aim
-    int16_t   aimHipBoneIdx[2]    = {-1, -1};                  // SKEL_L_Thigh, SKEL_R_Thigh
+    // Hip & limb frames used for penetration aim and 80+ FPS OCum zone tracking
+    int16_t   aimHipBoneIdx[2]     = {-1, -1};                  // SKEL_L_Thigh, SKEL_R_Thigh
+    int16_t   thighKneeBoneIdx[2]  = {-1, -1};                  // SKEL_L_Calf, SKEL_R_Calf (exact medial inner-thigh basis!)
     float     aimPelvBindToChar[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // SKEL_Pelvis world rot * this = character axes
     float     headBindToChar[4]    = {0.0f, 0.0f, 0.0f, 1.0f}; // SKEL_Head world rot * this = character axes (R,F,U) in world
     float     torsoBindToChar[4]   = {0.0f, 0.0f, 0.0f, 1.0f}; // Upper-chest world rot * this = character axes (R,F,U) in world
+    float     lThighBindToChar[4]  = {0.0f, 0.0f, 0.0f, 1.0f}; // SKEL_L_Thigh world rot * this = character axes (R,F,U) in world
+    float     rThighBindToChar[4]  = {0.0f, 0.0f, 0.0f, 1.0f}; // SKEL_R_Thigh world rot * this = character axes (R,F,U) in world
+    bool      hasThighBindRot      = false;
 
     // Soft-tissue & garment-morph bones (SEC_*, BM_*, MH_*, RB_*, GM_* — excluding penis/scrotum):
     //   - SEC_*/BM_*/MH_*/RB_* (isGarment=0): hold this ped's captured morphed rest rot+trans (+ zero-intercept
@@ -2974,14 +3016,26 @@ inline bool bindActorSkeleton(Ped ped, ActorPoseSlot& outSlot, CalibratedBasis* 
     outSlot.penis.isMale   = nat::isPedMale(ped);
     measureErectShaft(outSlot.penis);
 
-    // 6b. Hip & head frames (rig-agnostic bind-to-character rotation deltas)
+    // 6b. Hip, thigh & head frames (rig-agnostic bind-to-character rotation deltas)
     if (const int iPelv = findBone("skel_pelvis"); iPelv >= 0) {
-        outSlot.aimHipBoneIdx[0] = static_cast<int16_t>(findBone("skel_l_thigh"));
-        outSlot.aimHipBoneIdx[1] = static_cast<int16_t>(findBone("skel_r_thigh"));
+        outSlot.aimHipBoneIdx[0]    = static_cast<int16_t>(findBone("skel_l_thigh"));
+        outSlot.aimHipBoneIdx[1]    = static_cast<int16_t>(findBone("skel_r_thigh"));
+        outSlot.thighKneeBoneIdx[0] = static_cast<int16_t>(findBone("skel_l_calf"));
+        outSlot.thighKneeBoneIdx[1] = static_cast<int16_t>(findBone("skel_r_calf"));
         float qBindInv[4];
         math::qconj(allBones[iPelv].bindObjRot, qBindInv);
         math::qmul(qBindInv, basis.qBasis, outSlot.aimPelvBindToChar);
         qmath::normalize(outSlot.aimPelvBindToChar);
+        if (outSlot.aimHipBoneIdx[0] >= 0 && outSlot.aimHipBoneIdx[1] >= 0) {
+            float qInvL[4], qInvR[4];
+            math::qconj(allBones[outSlot.aimHipBoneIdx[0]].bindObjRot, qInvL);
+            math::qmul(qInvL, basis.qBasis, outSlot.lThighBindToChar);
+            qmath::normalize(outSlot.lThighBindToChar);
+            math::qconj(allBones[outSlot.aimHipBoneIdx[1]].bindObjRot, qInvR);
+            math::qmul(qInvR, basis.qBasis, outSlot.rThighBindToChar);
+            qmath::normalize(outSlot.rThighBindToChar);
+            outSlot.hasThighBindRot = true;
+        }
     }
     if (outSlot.headBoneIdx >= 0) {
         float qBindInv[4];
@@ -5517,6 +5571,92 @@ inline ActorContactCache      g_actorContactCache[kMaxActors];
 inline std::atomic<double>    g_geoOralGiverSec[kMaxActors];
 inline std::atomic<uintptr_t> g_povHideHeadSkelObj{0};  // Active First-Person POV actor's crSkeleton (collapses SKEL_Head scale post-pose)
 
+// Lock-free 80+ FPS seqlock cache of 3D bone-locked OCum zone transforms (13 anatomical zones) + live lip-bone mouth aperture.
+// Zone indices: 0=Face, 1=Chest, 2=Belly, 3=Back, 4=LeftThigh(medial), 5=Pelvis(pubis), 6=Neck, 7=LeftShoulder,
+//               8=RightShoulder, 9=Hair, 10=RightThigh(medial), 11=Vulva(introitus), 12=Perineum(gluteal bridge).
+// Published directly inside the post-update skeleton hook and consumed in D3D12 hookPresent() for 0-frame lag!
+static constexpr int kOcumZoneCount = 13;
+struct alignas(64) OcumZonePoseSnapshot {
+    std::atomic<uint32_t> seq{0};
+    double   updatedSec      = 0.0;
+    uint16_t validMask       = 0;       // bit z set if zone z (0..12) is valid
+    float    pos[kOcumZoneCount][3]   = {};
+    float    fwd[kOcumZoneCount][3]   = {};
+    float    right[kOcumZoneCount][3] = {};
+    float    up[kOcumZoneCount][3]    = {};
+    float    faceFwdDist     = 0.072f;  // exact measured SKEL_Head -> lip-surface forward distance (meters)
+    float    mouthOpen01     = 0.0f;
+    float    mouthLocalU     = 0.0f;
+    float    mouthLocalV     = -0.34f;
+    float    mouthHalfW      = 0.0f;
+    float    mouthHalfH      = 0.0f;
+    float    mouthWorldPos[3]= {};      // exact live 3D midpoint of upper/lower lip bones
+    float    mouthOpenRadM   = 0.0f;    // open-mouth rejection radius in meters (0 when closed)
+};
+// 2-slot ring buffer synchronized directly to RAGE9's g_updateBufferIndex / g_renderBufferIndex
+// so Render-Thread OCum draws read the exact same-frame skeleton pose that rendered gSceneDepth!
+inline OcumZonePoseSnapshot  g_ocumZoneCache[kMaxActors][2];
+inline std::atomic<uint32_t> g_ocumZoneWriteIdx[kMaxActors]{};
+inline std::atomic<bool>     g_ocumZoneCacheActive{false};
+inline std::atomic<uintptr_t> g_ocumUpdateBufIdxAddr{0};
+
+inline bool readLiveOcumZonePose(int actorIdx, int zoneIdx,
+                                 float outPos[3], float outFwd[3], float outRight[3], float outUp[3],
+                                 float& outFaceFwdDist,
+                                 float& outMouthOpen01, float& outMouthLocalU, float& outMouthLocalV,
+                                 float& outMouthHalfW, float& outMouthHalfH,
+                                 float outMouthWorldPos[3] = nullptr, float* outMouthOpenRadM = nullptr,
+                                 int preferBufSlot = -1) {
+    if (actorIdx < 0 || actorIdx >= kMaxActors || zoneIdx < 0 || zoneIdx >= kOcumZoneCount) return false;
+    const uint32_t wIdx = g_ocumZoneWriteIdx[actorIdx].load(std::memory_order_acquire);
+    const double nowS = math::qpcSeconds();
+    uint32_t slot = 0u;
+    if (preferBufSlot >= 0) {
+        slot = static_cast<uint32_t>(preferBufSlot) & 1u;
+        const auto& prefSnap = g_ocumZoneCache[actorIdx][slot];
+        if (prefSnap.seq.load(std::memory_order_acquire) == 0u || (nowS - prefSnap.updatedSec) > 0.35) {
+            slot ^= 1u;
+        }
+    } else {
+        // Fallback heuristic when RAGE9 buffer index is unavailable
+        slot = wIdx & 1u;
+        if (wIdx > 0u) {
+            const double latestTs = g_ocumZoneCache[actorIdx][slot].updatedSec;
+            if ((nowS - latestTs) < 0.0055) {
+                const uint32_t prevSlot = (wIdx - 1u) & 1u;
+                if ((nowS - g_ocumZoneCache[actorIdx][prevSlot].updatedSec) < 0.08) {
+                    slot = prevSlot;
+                }
+            }
+        }
+    }
+    const OcumZonePoseSnapshot& snap = g_ocumZoneCache[actorIdx][slot];
+    for (int att = 0; att < 3; ++att) {
+        const uint32_t s0 = snap.seq.load(std::memory_order_acquire);
+        if (s0 == 0u || (s0 & 1u) != 0u) continue;
+        const uint16_t mask = snap.validMask;
+        if ((mask & static_cast<uint16_t>(1u << zoneIdx)) == 0u) return false;
+        const double ts = snap.updatedSec;
+        std::memcpy(outPos,   snap.pos[zoneIdx],   12);
+        std::memcpy(outFwd,   snap.fwd[zoneIdx],   12);
+        std::memcpy(outRight, snap.right[zoneIdx], 12);
+        std::memcpy(outUp,    snap.up[zoneIdx],    12);
+        outFaceFwdDist = snap.faceFwdDist;
+        outMouthOpen01 = snap.mouthOpen01;
+        outMouthLocalU = snap.mouthLocalU;
+        outMouthLocalV = snap.mouthLocalV;
+        outMouthHalfW  = snap.mouthHalfW;
+        outMouthHalfH  = snap.mouthHalfH;
+        if (outMouthWorldPos) std::memcpy(outMouthWorldPos, snap.mouthWorldPos, 12);
+        if (outMouthOpenRadM) *outMouthOpenRadM = snap.mouthOpenRadM;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (snap.seq.load(std::memory_order_acquire) == s0) {
+            return (nowS - ts) < 0.35;
+        }
+    }
+    return false;
+}
+
 inline bool isGeoOralGiver(int actorIdx) {
     if (actorIdx < 0 || actorIdx >= kMaxActors) return false;
     const double t = g_geoOralGiverSec[actorIdx].load(std::memory_order_acquire);
@@ -6508,13 +6648,310 @@ inline void applyPoseToActor(const ActivePoseState* state,
                     tel.tipDir[0] = d[0];
                     tel.tipDir[1] = d[1];
                     tel.tipDir[2] = d[2];
+                    // Offset from glans bone center to actual urethra opening at tip of glans (+1.4 cm along axis)
+                    tel.tipPos[0] = tipW[0] + d[0] * 0.014f;
+                    tel.tipPos[1] = tipW[1] + d[1] * 0.014f;
+                    tel.tipPos[2] = tipW[2] + d[2] * 0.014f;
                 }
             }
-            tel.valid = std::isfinite(tipW[0] + tipW[1] + tipW[2]);
+            tel.valid = std::isfinite(tel.tipPos[0] + tel.tipPos[1] + tel.tipPos[2]);
             ostim::ppa::publishPenisTip(actorIdx, tel);
         }
     } else if (actorIdx >= 0 && actorIdx < kMaxActors && actor.penis.hasPenis) {
         ostim::ppa::clearPenisTip(actorIdx);
+    }
+
+    // 4a-ter. Publish 80+ FPS 3D bone-locked zone transforms (13 anatomical zones) & live lip-bone mouth aperture for OCum D3D12 (0-frame lag!)
+    if (actorIdx >= 0 && actorIdx < kMaxActors && g_ocumZoneCacheActive.load(std::memory_order_acquire)) {
+        auto findMapped = [&](int oanimSlot) -> int {
+            for (int b = 0; b < actor.boneCount; ++b) {
+                const MappedBoneEntry& e = actor.bones[b];
+                if (e.oanimSlotA == oanimSlot && e.oanimSlotB == oanimSlot) return e.boneIdx;
+            }
+            return -1;
+        };
+        static constexpr int kZoneSlots[kOcumZoneCount] = {
+            SLOT_HEAD,        // 0: Face
+            SLOT_SPINE2,      // 1: Chest
+            SLOT_SPINE1,      // 2: Belly
+            SLOT_SPINE2,      // 3: Back
+            SLOT_L_THIGH,     // 4: LeftThigh (inner/medial)
+            SLOT_PELVIS,      // 5: Pelvis (pubis)
+            SLOT_NECK,        // 6: Neck
+            SLOT_L_UPPERARM,  // 7: LeftShoulder (blends with SLOT_L_CLAVICLE)
+            SLOT_R_UPPERARM,  // 8: RightShoulder (blends with SLOT_R_CLAVICLE)
+            SLOT_HEAD,        // 9: Hair (follows head + draping locks)
+            SLOT_R_THIGH,     // 10: RightThigh (inner/medial)
+            SLOT_PELVIS,      // 11: Vulva (exact kVaginalSite introitus frame)
+            SLOT_PELVIS,      // 12: Perineum (curved perineum -> gluteal cleft bridge)
+        };
+
+        // Precompute live hip-midpoint frame once for Zones 4/10 (Inner Thighs), 11 (Vulva) & 12 (Perineum)
+        float liveHipMid[3] = {}, liveHipR[3] = {1,0,0}, liveHipF[3] = {0,1,0}, liveHipU[3] = {0,0,1};
+        float liveLThighPos[3] = {}, liveRThighPos[3] = {};
+        float liveHipSc = 1.0f;
+        bool  hasLiveHip = false;
+        bool  hasLiveThighPair = false;
+        if (actor.pelvisBoneIdx >= 0) {
+            float qp[4] = {}, qChar[4] = {};
+            if (guardedWorldRot(skelObj, actor.pelvisBoneIdx, qp)) {
+                math::qmul(qp, actor.aimPelvBindToChar, qChar);
+                qmath::normalize(qChar);
+                const float axR[3] = {1.0f, 0.0f, 0.0f};
+                const float axF[3] = {0.0f, 1.0f, 0.0f};
+                const float axU[3] = {0.0f, 0.0f, 1.0f};
+                math::qrot(qChar, axR, liveHipR);
+                math::qrot(qChar, axF, liveHipF);
+                math::qrot(qChar, axU, liveHipU);
+                if (math::vnorm(liveHipR) && math::vnorm(liveHipF) && math::vnorm(liveHipU)) {
+                    if (actor.aimHipBoneIdx[0] >= 0 && actor.aimHipBoneIdx[1] >= 0 &&
+                        guardedWorldPos(skelObj, actor.aimHipBoneIdx[0], liveLThighPos) &&
+                        guardedWorldPos(skelObj, actor.aimHipBoneIdx[1], liveRThighPos)) {
+                        float d[3];
+                        for (int k = 0; k < 3; ++k) {
+                            liveHipMid[k] = 0.5f * (liveLThighPos[k] + liveRThighPos[k]);
+                            d[k]          = liveRThighPos[k] - liveLThighPos[k];
+                        }
+                        liveHipSc = std::clamp(math::vlen(d) / kRefHipSpan, 0.70f, 1.40f);
+                        hasLiveHip = std::isfinite(liveHipMid[0] + liveHipMid[1] + liveHipMid[2]);
+                        hasLiveThighPair = hasLiveHip && math::vlen(d) > 0.04f;
+                    } else if (guardedWorldPos(skelObj, actor.pelvisBoneIdx, liveHipMid)) {
+                        liveHipSc = 1.0f;
+                        hasLiveHip = std::isfinite(liveHipMid[0] + liveHipMid[1] + liveHipMid[2]);
+                    }
+                }
+            }
+        }
+
+        uint16_t vMask = 0;
+        float zPos[kOcumZoneCount][3] = {}, zFwd[kOcumZoneCount][3] = {}, zRight[kOcumZoneCount][3] = {}, zUp[kOcumZoneCount][3] = {};
+        float faceFwdDist = 0.074f;
+        float mOpen = 0.0f, mU = 0.0f, mV = -0.34f, mHW = 0.0f, mHH = 0.0f;
+        float mWorldPos[3] = {}, mOpenRadM = 0.0f;
+
+        for (int z = 0; z < kOcumZoneCount; ++z) {
+            if (z == 4 || z == 10) {
+                // Exact pose-invariant MEDIAL (inner) thigh basis derived directly from live hip-to-hip & knee-to-hip bone vectors!
+                // Mathematically immune to femur twist/roll or basis sign: `otherHip - thisHip` ALWAYS points medially into the groin!
+                const int side = (z == 4) ? 0 : 1; // 0=Left, 1=Right
+                const int hipIdx = actor.aimHipBoneIdx[side];
+                const int otherIdx = actor.aimHipBoneIdx[1 - side];
+                const int kneeIdx = actor.thighKneeBoneIdx[side];
+                float thisHip[3] = {}, otherHip[3] = {}, thisKnee[3] = {};
+                bool gotPair = false;
+                if (hasLiveThighPair) {
+                    std::memcpy(thisHip,  side == 0 ? liveLThighPos : liveRThighPos, 12);
+                    std::memcpy(otherHip, side == 0 ? liveRThighPos : liveLThighPos, 12);
+                    gotPair = true;
+                } else if (hipIdx >= 0 && otherIdx >= 0 &&
+                           guardedWorldPos(skelObj, hipIdx, thisHip) &&
+                           guardedWorldPos(skelObj, otherIdx, otherHip)) {
+                    gotPair = true;
+                }
+                if (gotPair) {
+                    float thighUp[3] = {liveHipU[0], liveHipU[1], liveHipU[2]};
+                    if (kneeIdx >= 0 && guardedWorldPos(skelObj, kneeIdx, thisKnee)) {
+                        float tmpUp[3] = {thisHip[0] - thisKnee[0], thisHip[1] - thisKnee[1], thisHip[2] - thisKnee[2]};
+                        if (math::vnorm(tmpUp)) std::memcpy(thighUp, tmpUp, 12);
+                    }
+                    float rawMed[3]   = {otherHip[0] - thisHip[0], otherHip[1] - thisHip[1], otherHip[2] - thisHip[2]};
+                    float toMedial[3] = {rawMed[0], rawMed[1], rawMed[2]};
+                    if (math::vnorm(thighUp)) {
+                        const float proj = math::vdot(toMedial, thighUp);
+                        for (int k = 0; k < 3; ++k) toMedial[k] -= thighUp[k] * proj;
+                        if (!math::vnorm(toMedial) && hasLiveHip) {
+                            const float sgn = (side == 0) ? 1.0f : -1.0f;
+                            for (int k = 0; k < 3; ++k) toMedial[k] = liveHipR[k] * sgn;
+                            const float p2 = math::vdot(toMedial, thighUp);
+                            for (int k = 0; k < 3; ++k) toMedial[k] -= thighUp[k] * p2;
+                            math::vnorm(toMedial);
+                        }
+                        // Ironclad medial-toward-groin invariant: toMedial MUST point toward the opposite hip!
+                        if (math::vdot(toMedial, rawMed) < 0.0f) {
+                            for (int k = 0; k < 3; ++k) toMedial[k] = -toMedial[k];
+                        }
+                        // T = cross(N, B) guarantees cross(T, B) == -N (det(T,B,N)=-1 matching kCubeVerts + CullMode=FRONT!)
+                        // LeftThigh (N=+R, B=+U) -> T=-F (posterior); RightThigh (N=-R, B=+U) -> T=+F (anterior)!
+                        float tanT[3] = {};
+                        math::vcross(toMedial, thighUp, tanT);
+                        if (math::vnorm(tanT)) {
+                            std::memcpy(zPos[z],   thisHip,  12);
+                            std::memcpy(zFwd[z],   toMedial, 12);
+                            std::memcpy(zRight[z], tanT,     12);
+                            std::memcpy(zUp[z],    thighUp,  12);
+                            vMask |= static_cast<uint16_t>(1u << z);
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (z == 11 || z == 12) {
+                if (!hasLiveHip) continue;
+                if (z == 11) {
+                    // Exact GTA VI female vaginal introitus & vulvar cleft frame (kVaginalSite = (0, +0.022, -0.066)*sc)
+                    // Angled 6 deg posteriorly-downward to match real labial inclination across Doggy, Missionary & Standing!
+                    for (int k = 0; k < 3; ++k) {
+                        zPos[z][k]   = liveHipMid[k] + liveHipF[k] * (kVaginalSite.point[1] * liveHipSc)
+                                                     + liveHipU[k] * (kVaginalSite.point[2] * liveHipSc);
+                        zRight[z][k] = liveHipR[k];
+                        zFwd[z][k]   = -liveHipF[k] * 0.100f - liveHipU[k] * 0.99499f; // outward down-and-slightly-back from vulva
+                        zUp[z][k]    =  liveHipF[k] * 0.99499f - liveHipU[k] * 0.100f; // +B anterior (clitoris), -B posterior (perineum)
+                    }
+                } else {
+                    // Curved perineal bridge -> gluteal cleft & underside of buttocks
+                    for (int k = 0; k < 3; ++k) {
+                        zPos[z][k]   = liveHipMid[k] + liveHipF[k] * (-0.058f * liveHipSc)
+                                                     + liveHipU[k] * (-0.046f * liveHipSc);
+                        zRight[z][k] = liveHipR[k];
+                        zFwd[z][k]   = -liveHipF[k] * 0.720f - liveHipU[k] * 0.69397f; // outward back-and-down from perineum/gluteal cleft
+                        zUp[z][k]    =  liveHipF[k] * 0.69397f - liveHipU[k] * 0.720f; // +B connects to Vulva, -B continues into gluteal cleft
+                    }
+                }
+                if (math::vnorm(zRight[z]) && math::vnorm(zFwd[z]) && math::vnorm(zUp[z])) {
+                    vMask |= static_cast<uint16_t>(1u << z);
+                }
+                continue;
+            }
+
+            int posBone = ((z == 0 || z == 9) && actor.headBoneIdx >= 0) ? static_cast<int>(actor.headBoneIdx)
+                        : (z == 4 && actor.aimHipBoneIdx[0] >= 0) ? static_cast<int>(actor.aimHipBoneIdx[0])
+                        : (z == 10 && actor.aimHipBoneIdx[1] >= 0) ? static_cast<int>(actor.aimHipBoneIdx[1])
+                        : (z == 5 && actor.pelvisBoneIdx >= 0) ? static_cast<int>(actor.pelvisBoneIdx)
+                        : findMapped(kZoneSlots[z]);
+            if (posBone < 0 && z == 7) posBone = findMapped(SLOT_L_CLAVICLE);
+            if (posBone < 0 && z == 8) posBone = findMapped(SLOT_R_CLAVICLE);
+            if (posBone < 0 || !guardedWorldPos(skelObj, posBone, zPos[z])) continue;
+            // For shoulders (7/8), anchor at midpoint between upperarm joint and clavicle for optimal deltoid/clavicle coverage!
+            if (z == 7 || z == 8) {
+                const int clavBone = findMapped(z == 7 ? SLOT_L_CLAVICLE : SLOT_R_CLAVICLE);
+                float cPos[3] = {};
+                if (clavBone >= 0 && guardedWorldPos(skelObj, clavBone, cPos) &&
+                    std::isfinite(cPos[0] + cPos[1] + cPos[2])) {
+                    zPos[z][0] = zPos[z][0] * 0.65f + cPos[0] * 0.35f;
+                    zPos[z][1] = zPos[z][1] * 0.65f + cPos[1] * 0.35f;
+                    zPos[z][2] = zPos[z][2] * 0.65f + cPos[2] * 0.35f;
+                }
+            }
+            if (!std::isfinite(zPos[z][0] + zPos[z][1] + zPos[z][2])) continue;
+
+            int rotBone = -1;
+            const float* bindToChar = nullptr;
+            if ((z == 0 || z == 9) && actor.headBoneIdx >= 0) {
+                rotBone = actor.headBoneIdx;
+                bindToChar = actor.headBindToChar;
+            } else if ((z == 1 || z == 2 || z == 3 || z == 6 || z == 7 || z == 8) && actor.torsoBoneIdx >= 0) {
+                rotBone = actor.torsoBoneIdx;
+                bindToChar = actor.torsoBindToChar;
+            } else if (z == 4 && actor.hasThighBindRot && actor.aimHipBoneIdx[0] >= 0) {
+                rotBone = actor.aimHipBoneIdx[0];
+                bindToChar = actor.lThighBindToChar;
+            } else if (z == 10 && actor.hasThighBindRot && actor.aimHipBoneIdx[1] >= 0) {
+                rotBone = actor.aimHipBoneIdx[1];
+                bindToChar = actor.rThighBindToChar;
+            } else if ((z == 4 || z == 5 || z == 10) && actor.pelvisBoneIdx >= 0) {
+                rotBone = actor.pelvisBoneIdx;
+                bindToChar = actor.aimPelvBindToChar;
+            }
+            if (rotBone < 0 || !bindToChar) continue;
+
+            float qBone[4] = {}, qChar[4] = {};
+            if (!guardedWorldRot(skelObj, rotBone, qBone)) continue;
+            math::qmul(qBone, bindToChar, qChar);
+            qmath::normalize(qChar);
+            const float axR[3] = {1.0f, 0.0f, 0.0f};
+            const float axF[3] = {0.0f, 1.0f, 0.0f};
+            const float axU[3] = {0.0f, 0.0f, 1.0f};
+            float bR[3] = {}, bF[3] = {}, bU[3] = {};
+            math::qrot(qChar, axR, bR);
+            math::qrot(qChar, axF, bF);
+            math::qrot(qChar, axU, bU);
+            if (!math::vnorm(bR) || !math::vnorm(bF) || !math::vnorm(bU)) continue;
+            if (z == 4) {
+                // Left inner/medial thigh: outward normal = +R (medial toward groin), T = -F (posterior -> det(T,B,N)=-1 matching kCubeVerts!), B = +U (up toward hip)
+                for (int k = 0; k < 3; ++k) { zFwd[z][k] = bR[k]; zRight[z][k] = -bF[k]; zUp[z][k] = bU[k]; }
+            } else if (z == 10) {
+                // Right inner/medial thigh: outward normal = -R (medial toward groin), T = +F (anterior -> det(T,B,N)=-1), B = +U (up toward hip)
+                for (int k = 0; k < 3; ++k) { zFwd[z][k] = -bR[k]; zRight[z][k] = bF[k]; zUp[z][k] = bU[k]; }
+            } else {
+                for (int k = 0; k < 3; ++k) { zRight[z][k] = bR[k]; zFwd[z][k] = bF[k]; zUp[z][k] = bU[k]; }
+            }
+            vMask |= static_cast<uint16_t>(1u << z);
+
+            if (z == 0) {
+                mOpen = std::clamp(std::max(actor.facial.jawOpen, actor.facial.oralJawExtra), 0.0f, 1.0f);
+                constexpr float kFaceHalfSize = 0.088f;
+                float lipGap = 0.0f;
+                if (actor.lipUpperBoneIdx >= 0 && actor.lipLowerBoneIdx >= 0) {
+                    float pUp[3] = {}, pLo[3] = {};
+                    if (guardedWorldPos(skelObj, actor.lipUpperBoneIdx, pUp) &&
+                        guardedWorldPos(skelObj, actor.lipLowerBoneIdx, pLo)) {
+                        // Measure EXACT real skin forward plane from SKEL_Head to live lip bones (zero floating!)
+                        mWorldPos[0] = 0.5f * (pUp[0] + pLo[0]);
+                        mWorldPos[1] = 0.5f * (pUp[1] + pLo[1]);
+                        mWorldPos[2] = 0.5f * (pUp[2] + pLo[2]);
+                        const float lmx = mWorldPos[0] - zPos[0][0];
+                        const float lmy = mWorldPos[1] - zPos[0][1];
+                        const float lmz = mWorldPos[2] - zPos[0][2];
+                        const float rawFwd = lmx * zFwd[0][0] + lmy * zFwd[0][1] + lmz * zFwd[0][2];
+                        if (rawFwd > 0.045f && rawFwd < 0.115f) {
+                            faceFwdDist = rawFwd - 0.004f; // flush to cheek/lip skin plane
+                        }
+                        const float faceCx = zPos[0][0] + zFwd[0][0] * faceFwdDist + zUp[0][0] * 0.014f;
+                        const float faceCy = zPos[0][1] + zFwd[0][1] * faceFwdDist + zUp[0][1] * 0.014f;
+                        const float faceCz = zPos[0][2] + zFwd[0][2] * faceFwdDist + zUp[0][2] * 0.014f;
+                        const float dx = pUp[0] - pLo[0], dy = pUp[1] - pLo[1], dz = pUp[2] - pLo[2];
+                        lipGap = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        mOpen = std::max(mOpen, std::clamp((lipGap - 0.018f) / 0.036f, 0.0f, 1.0f));
+                        const float mx = mWorldPos[0] - faceCx;
+                        const float my = mWorldPos[1] - faceCy;
+                        const float mz = mWorldPos[2] - faceCz;
+                        mU = std::clamp((mx * zRight[0][0] + my * zRight[0][1] + mz * zRight[0][2]) / kFaceHalfSize, -0.45f, 0.45f);
+                        mV = std::clamp((mx * zUp[0][0]    + my * zUp[0][1]    + mz * zUp[0][2])    / kFaceHalfSize, -0.75f, 0.20f);
+                    }
+                }
+                if (mOpen > 0.10f) {
+                    mHW = std::clamp((0.025f + 0.010f * mOpen) / kFaceHalfSize, 0.18f, 0.42f);
+                    mHH = std::clamp(std::max(lipGap * 0.56f, 0.010f + 0.026f * mOpen) / kFaceHalfSize, 0.12f, 0.42f);
+                    mOpenRadM = std::clamp(std::max(lipGap * 0.44f, 0.012f + 0.016f * mOpen), 0.012f, 0.030f);
+                    if (mWorldPos[0] == 0.0f && mWorldPos[1] == 0.0f && mWorldPos[2] == 0.0f) {
+                        mWorldPos[0] = zPos[0][0] + zFwd[0][0] * faceFwdDist + zUp[0][0] * (-0.018f);
+                        mWorldPos[1] = zPos[0][1] + zFwd[0][1] * faceFwdDist + zUp[0][1] * (-0.018f);
+                        mWorldPos[2] = zPos[0][2] + zFwd[0][2] * faceFwdDist + zUp[0][2] * (-0.018f);
+                    }
+                }
+            }
+        }
+
+        if (vMask != 0) {
+            const uint32_t nextW = g_ocumZoneWriteIdx[actorIdx].load(std::memory_order_relaxed) + 1u;
+            uint32_t writeSlot = nextW & 1u;
+            const uintptr_t idxAddr = g_ocumUpdateBufIdxAddr.load(std::memory_order_relaxed);
+            if (idxAddr != 0u) {
+                const int32_t updIdx = *reinterpret_cast<const volatile int32_t*>(idxAddr);
+                if (updIdx >= 0 && updIdx < 4) {
+                    writeSlot = static_cast<uint32_t>(updIdx) & 1u;
+                }
+            }
+            OcumZonePoseSnapshot& zs = g_ocumZoneCache[actorIdx][writeSlot];
+            const uint32_t s = zs.seq.load(std::memory_order_relaxed);
+            zs.seq.store((s + 1u) | 1u, std::memory_order_release);
+            zs.updatedSec  = nowSec;
+            zs.validMask   = vMask;
+            std::memcpy(zs.pos,   zPos,   sizeof(zPos));
+            std::memcpy(zs.fwd,   zFwd,   sizeof(zFwd));
+            std::memcpy(zs.right, zRight, sizeof(zRight));
+            std::memcpy(zs.up,    zUp,    sizeof(zUp));
+            zs.faceFwdDist    = faceFwdDist;
+            zs.mouthOpen01    = mOpen;
+            zs.mouthLocalU    = mU;
+            zs.mouthLocalV    = mV;
+            zs.mouthHalfW     = mHW;
+            zs.mouthHalfH     = mHH;
+            std::memcpy(zs.mouthWorldPos, mWorldPos, 12);
+            zs.mouthOpenRadM  = mOpenRadM;
+            zs.seq.store((s + 2u) & ~1u, std::memory_order_release);
+            g_ocumZoneWriteIdx[actorIdx].store(nextW, std::memory_order_release);
+        }
     }
 
     // 4b. Mode-Aware 3D Closed-Form Penis Aim (ZERO FEEDBACK LOOP):
@@ -7461,25 +7898,331 @@ public:
         return true;
     }
 
-    bool getActorHeadWorldPos(Ped ped, Vector3& outPos) const {
+    bool getActorBoneWorldPos(Ped ped, int oanimSlot, Vector3& outPos) const {
         if (!isReady()) return false;
         const int idx = findByPed(ped);
         if (idx < 0 || !slots_[idx].occupied || !slots_[idx].pose.active) return false;
         const ActorPoseSlot& p = slots_[idx].pose;
         if (p.skelObj < 0x10000) return false;
-        int headBoneIdx = -1;
+        int targetBoneIdx = -1;
         for (int b = 0; b < p.boneCount; ++b) {
             const MappedBoneEntry& e = p.bones[b];
-            if (e.oanimSlotA == SLOT_HEAD && e.oanimSlotB == SLOT_HEAD) {
-                headBoneIdx = e.boneIdx;
+            if (e.oanimSlotA == oanimSlot && e.oanimSlotB == oanimSlot) {
+                targetBoneIdx = e.boneIdx;
                 break;
             }
         }
-        if (headBoneIdx < 0) return false;
+        if (targetBoneIdx < 0) return false;
         float pos[3] = {};
-        if (!guardedWorldPos(p.skelObj, headBoneIdx, pos)) return false;
+        if (!guardedWorldPos(p.skelObj, targetBoneIdx, pos)) return false;
         if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2])) return false;
         outPos = {pos[0], pos[1], pos[2]};
+        return true;
+    }
+
+    bool getActorHeadWorldPos(Ped ped, Vector3& outPos) const {
+        return getActorBoneWorldPos(ped, SLOT_HEAD, outPos);
+    }
+
+    int findActorSlotByPed(Ped ped) const {
+        return findByPed(ped);
+    }
+
+    // Full 3D bone-locked world transform (position + true 3D right/fwd/up basis from guardedWorldRot * bindToChar)
+    // for all 10 anatomical OCum zones plus live lip-bone mouth aperture measurement for Face zone (zoneIdx == 0).
+    bool getActorZoneWorldTransform(Ped ped, int zoneIdx,
+                                    Vector3& outPos, Vector3& outFwd, Vector3& outRight, Vector3& outUp,
+                                    float& outFaceFwdDist,
+                                    float& outMouthOpen01, float& outMouthLocalU, float& outMouthLocalV,
+                                    float& outMouthHalfW, float& outMouthHalfH,
+                                    Vector3* outMouthWorldPos = nullptr, float* outMouthOpenRadM = nullptr) const {
+        outFaceFwdDist = 0.074f;
+        outMouthOpen01 = 0.0f;
+        outMouthLocalU = 0.0f;
+        outMouthLocalV = -0.34f;
+        outMouthHalfW  = 0.0f;
+        outMouthHalfH  = 0.0f;
+        if (outMouthWorldPos) *outMouthWorldPos = Vector3{};
+        if (outMouthOpenRadM) *outMouthOpenRadM = 0.0f;
+
+        if (!isReady() || zoneIdx < 0 || zoneIdx >= kOcumZoneCount) return false;
+        const int idx = findByPed(ped);
+        if (idx < 0 || !slots_[idx].occupied || !slots_[idx].pose.active) return false;
+        const ActorPoseSlot& p = slots_[idx].pose;
+        if (p.skelObj < 0x10000) return false;
+
+        auto findMappedBone = [&](int oanimSlot) -> int {
+            for (int b = 0; b < p.boneCount; ++b) {
+                const MappedBoneEntry& e = p.bones[b];
+                if (e.oanimSlotA == oanimSlot && e.oanimSlotB == oanimSlot) {
+                    return e.boneIdx;
+                }
+            }
+            return -1;
+        };
+
+        static constexpr int kZoneSlots[kOcumZoneCount] = {
+            SLOT_HEAD,        // 0: Face
+            SLOT_SPINE2,      // 1: Chest
+            SLOT_SPINE1,      // 2: Belly
+            SLOT_SPINE2,      // 3: Back
+            SLOT_L_THIGH,     // 4: LeftThigh (inner/medial)
+            SLOT_PELVIS,      // 5: Pelvis (pubis)
+            SLOT_NECK,        // 6: Neck
+            SLOT_L_UPPERARM,  // 7: LeftShoulder
+            SLOT_R_UPPERARM,  // 8: RightShoulder
+            SLOT_HEAD,        // 9: Hair
+            SLOT_R_THIGH,     // 10: RightThigh (inner/medial)
+            SLOT_PELVIS,      // 11: Vulva (exact kVaginalSite introitus frame)
+            SLOT_PELVIS,      // 12: Perineum (curved perineum -> gluteal cleft bridge)
+        };
+
+        if (zoneIdx == 4 || zoneIdx == 10) {
+            const int side = (zoneIdx == 4) ? 0 : 1;
+            const int hipIdx   = p.aimHipBoneIdx[side];
+            const int otherIdx = p.aimHipBoneIdx[1 - side];
+            const int kneeIdx  = p.thighKneeBoneIdx[side];
+            float thisHip[3] = {}, otherHip[3] = {}, thisKnee[3] = {};
+            if (hipIdx >= 0 && otherIdx >= 0 &&
+                guardedWorldPos(p.skelObj, hipIdx, thisHip) &&
+                guardedWorldPos(p.skelObj, otherIdx, otherHip)) {
+                float thighUp[3] = {0.0f, 0.0f, 1.0f};
+                if (kneeIdx >= 0 && guardedWorldPos(p.skelObj, kneeIdx, thisKnee)) {
+                    float tmpUp[3] = {thisHip[0] - thisKnee[0], thisHip[1] - thisKnee[1], thisHip[2] - thisKnee[2]};
+                    if (math::vnorm(tmpUp)) std::memcpy(thighUp, tmpUp, 12);
+                }
+                float rawMed[3]   = {otherHip[0] - thisHip[0], otherHip[1] - thisHip[1], otherHip[2] - thisHip[2]};
+                float toMedial[3] = {rawMed[0], rawMed[1], rawMed[2]};
+                if (math::vnorm(thighUp)) {
+                    const float proj = math::vdot(toMedial, thighUp);
+                    for (int k = 0; k < 3; ++k) toMedial[k] -= thighUp[k] * proj;
+                    if (math::vnorm(toMedial)) {
+                        if (math::vdot(toMedial, rawMed) < 0.0f) {
+                            for (int k = 0; k < 3; ++k) toMedial[k] = -toMedial[k];
+                        }
+                        float tanT[3] = {};
+                        math::vcross(toMedial, thighUp, tanT);
+                        if (math::vnorm(tanT)) {
+                            outPos   = {thisHip[0],  thisHip[1],  thisHip[2]};
+                            outFwd   = {toMedial[0], toMedial[1], toMedial[2]};
+                            outRight = {tanT[0],     tanT[1],     tanT[2]};
+                            outUp    = {thighUp[0],  thighUp[1],  thighUp[2]};
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (zoneIdx == 11 || zoneIdx == 12) {
+            if (p.pelvisBoneIdx < 0) return false;
+            float qp[4] = {}, qChar[4] = {};
+            if (!guardedWorldRot(p.skelObj, p.pelvisBoneIdx, qp)) return false;
+            math::qmul(qp, p.aimPelvBindToChar, qChar);
+            qmath::normalize(qChar);
+            const float axR[3] = {1.0f, 0.0f, 0.0f};
+            const float axF[3] = {0.0f, 1.0f, 0.0f};
+            const float axU[3] = {0.0f, 0.0f, 1.0f};
+            float hipR[3] = {}, hipF[3] = {}, hipU[3] = {};
+            math::qrot(qChar, axR, hipR);
+            math::qrot(qChar, axF, hipF);
+            math::qrot(qChar, axU, hipU);
+            if (!math::vnorm(hipR) || !math::vnorm(hipF) || !math::vnorm(hipU)) return false;
+
+            float hipMid[3] = {};
+            float sc = 1.0f;
+            float lh[3] = {}, rh[3] = {};
+            if (p.aimHipBoneIdx[0] >= 0 && p.aimHipBoneIdx[1] >= 0 &&
+                guardedWorldPos(p.skelObj, p.aimHipBoneIdx[0], lh) &&
+                guardedWorldPos(p.skelObj, p.aimHipBoneIdx[1], rh)) {
+                float d[3];
+                for (int k = 0; k < 3; ++k) {
+                    hipMid[k] = 0.5f * (lh[k] + rh[k]);
+                    d[k]      = rh[k] - lh[k];
+                }
+                sc = std::clamp(math::vlen(d) / kRefHipSpan, 0.70f, 1.40f);
+            } else if (!guardedWorldPos(p.skelObj, p.pelvisBoneIdx, hipMid)) {
+                return false;
+            }
+            if (!std::isfinite(hipMid[0] + hipMid[1] + hipMid[2])) return false;
+
+            float zp[3] = {}, zf[3] = {}, zu[3] = {};
+            if (zoneIdx == 11) {
+                for (int k = 0; k < 3; ++k) {
+                    zp[k] = hipMid[k] + hipF[k] * (kVaginalSite.point[1] * sc) + hipU[k] * (kVaginalSite.point[2] * sc);
+                    zf[k] = -hipF[k] * 0.100f - hipU[k] * 0.99499f;
+                    zu[k] =  hipF[k] * 0.99499f - hipU[k] * 0.100f;
+                }
+            } else {
+                for (int k = 0; k < 3; ++k) {
+                    zp[k] = hipMid[k] + hipF[k] * (-0.058f * sc) + hipU[k] * (-0.046f * sc);
+                    zf[k] = -hipF[k] * 0.720f - hipU[k] * 0.69397f;
+                    zu[k] =  hipF[k] * 0.69397f - hipU[k] * 0.720f;
+                }
+            }
+            if (!math::vnorm(zf) || !math::vnorm(zu)) return false;
+            outPos   = {zp[0], zp[1], zp[2]};
+            outRight = {hipR[0], hipR[1], hipR[2]};
+            outFwd   = {zf[0], zf[1], zf[2]};
+            outUp    = {zu[0], zu[1], zu[2]};
+            return true;
+        }
+
+        int posBoneIdx = ((zoneIdx == 0 || zoneIdx == 9) && p.headBoneIdx >= 0) ? static_cast<int>(p.headBoneIdx)
+                       : (zoneIdx == 4 && p.aimHipBoneIdx[0] >= 0) ? static_cast<int>(p.aimHipBoneIdx[0])
+                       : (zoneIdx == 10 && p.aimHipBoneIdx[1] >= 0) ? static_cast<int>(p.aimHipBoneIdx[1])
+                       : (zoneIdx == 5 && p.pelvisBoneIdx >= 0) ? static_cast<int>(p.pelvisBoneIdx)
+                       : findMappedBone(kZoneSlots[zoneIdx]);
+        if (posBoneIdx < 0 && zoneIdx == 7) posBoneIdx = findMappedBone(SLOT_L_CLAVICLE);
+        if (posBoneIdx < 0 && zoneIdx == 8) posBoneIdx = findMappedBone(SLOT_R_CLAVICLE);
+        if (posBoneIdx < 0) return false;
+
+        float pos[3] = {};
+        if (!guardedWorldPos(p.skelObj, posBoneIdx, pos)) return false;
+        if (zoneIdx == 7 || zoneIdx == 8) {
+            const int clavBone = findMappedBone(zoneIdx == 7 ? SLOT_L_CLAVICLE : SLOT_R_CLAVICLE);
+            float cPos[3] = {};
+            if (clavBone >= 0 && guardedWorldPos(p.skelObj, clavBone, cPos) &&
+                std::isfinite(cPos[0] + cPos[1] + cPos[2])) {
+                pos[0] = pos[0] * 0.65f + cPos[0] * 0.35f;
+                pos[1] = pos[1] * 0.65f + cPos[1] * 0.35f;
+                pos[2] = pos[2] * 0.65f + cPos[2] * 0.35f;
+            }
+        }
+        if (!std::isfinite(pos[0] + pos[1] + pos[2])) return false;
+        outPos = {pos[0], pos[1], pos[2]};
+
+        // Resolve true 3D bone orientation via guardedWorldRot * bindToChar
+        int rotBoneIdx = -1;
+        const float* bindToChar = nullptr;
+        if ((zoneIdx == 0 || zoneIdx == 9) && p.headBoneIdx >= 0) {
+            rotBoneIdx = p.headBoneIdx;
+            bindToChar = p.headBindToChar;
+        } else if ((zoneIdx == 1 || zoneIdx == 2 || zoneIdx == 3 || zoneIdx == 6 || zoneIdx == 7 || zoneIdx == 8) && p.torsoBoneIdx >= 0) {
+            rotBoneIdx = p.torsoBoneIdx;
+            bindToChar = p.torsoBindToChar;
+        } else if (zoneIdx == 4 && p.hasThighBindRot && p.aimHipBoneIdx[0] >= 0) {
+            rotBoneIdx = p.aimHipBoneIdx[0];
+            bindToChar = p.lThighBindToChar;
+        } else if (zoneIdx == 10 && p.hasThighBindRot && p.aimHipBoneIdx[1] >= 0) {
+            rotBoneIdx = p.aimHipBoneIdx[1];
+            bindToChar = p.rThighBindToChar;
+        } else if ((zoneIdx == 4 || zoneIdx == 5 || zoneIdx == 10) && p.pelvisBoneIdx >= 0) {
+            rotBoneIdx = p.pelvisBoneIdx;
+            bindToChar = p.aimPelvBindToChar;
+        }
+
+        bool gotBasis = false;
+        if (rotBoneIdx >= 0 && bindToChar) {
+            float qBone[4] = {}, qChar[4] = {};
+            if (guardedWorldRot(p.skelObj, rotBoneIdx, qBone)) {
+                math::qmul(qBone, bindToChar, qChar);
+                qmath::normalize(qChar);
+                const float axR[3] = {1.0f, 0.0f, 0.0f};
+                const float axF[3] = {0.0f, 1.0f, 0.0f};
+                const float axU[3] = {0.0f, 0.0f, 1.0f};
+                float r[3] = {}, f[3] = {}, u[3] = {};
+                math::qrot(qChar, axR, r);
+                math::qrot(qChar, axF, f);
+                math::qrot(qChar, axU, u);
+                if (math::vnorm(r) && math::vnorm(f) && math::vnorm(u) &&
+                    std::isfinite(r[0] + r[1] + r[2] + f[0] + f[1] + f[2] + u[0] + u[1] + u[2])) {
+                    if (zoneIdx == 4) {
+                        outFwd   = {r[0], r[1], r[2]};
+                        outRight = {-f[0], -f[1], -f[2]};
+                        outUp    = {u[0], u[1], u[2]};
+                    } else if (zoneIdx == 10) {
+                        outFwd   = {-r[0], -r[1], -r[2]};
+                        outRight = {f[0], f[1], f[2]};
+                        outUp    = {u[0], u[1], u[2]};
+                    } else {
+                        outRight = {r[0], r[1], r[2]};
+                        outFwd   = {f[0], f[1], f[2]};
+                        outUp    = {u[0], u[1], u[2]};
+                    }
+                    gotBasis = true;
+                }
+            }
+        }
+        if (!gotBasis) {
+            const float hdgRad = nat::getEntityHeading(ped) * (3.14159265358979323846f / 180.0f);
+            const Vector3 pFwd{-std::sin(hdgRad), std::cos(hdgRad), 0.0f};
+            const Vector3 pRight{std::cos(hdgRad), std::sin(hdgRad), 0.0f};
+            if (zoneIdx == 4) {
+                outFwd = pRight; outRight = {-pFwd.x, -pFwd.y, 0.0f}; outUp = {0.0f, 0.0f, 1.0f};
+            } else if (zoneIdx == 10) {
+                outFwd = {-pRight.x, -pRight.y, 0.0f}; outRight = pFwd; outUp = {0.0f, 0.0f, 1.0f};
+            } else {
+                outFwd = pFwd; outRight = pRight; outUp = {0.0f, 0.0f, 1.0f};
+            }
+        }
+
+        // For Face zone, measure exact lip-surface forward plane + live lip aperture
+        if (zoneIdx == 0) {
+            float open01 = std::clamp(std::max(p.facial.jawOpen, p.facial.oralJawExtra), 0.0f, 1.0f);
+            constexpr float kFaceHalfSize = 0.088f;
+
+            float mU = 0.0f;
+            float mV = -0.34f;
+            float lipGap = 0.0f;
+            Vector3 mWp{};
+            bool hasLipWp = false;
+            if (p.lipUpperBoneIdx >= 0 && p.lipLowerBoneIdx >= 0) {
+                float pUp[3] = {}, pLo[3] = {};
+                if (guardedWorldPos(p.skelObj, p.lipUpperBoneIdx, pUp) &&
+                    guardedWorldPos(p.skelObj, p.lipLowerBoneIdx, pLo)) {
+                    mWp = {0.5f * (pUp[0] + pLo[0]), 0.5f * (pUp[1] + pLo[1]), 0.5f * (pUp[2] + pLo[2])};
+                    hasLipWp = true;
+                    const float lmx = mWp.x - outPos.x;
+                    const float lmy = mWp.y - outPos.y;
+                    const float lmz = mWp.z - outPos.z;
+                    const float rawFwd = lmx * outFwd.x + lmy * outFwd.y + lmz * outFwd.z;
+                    if (rawFwd > 0.045f && rawFwd < 0.115f) {
+                        outFaceFwdDist = rawFwd - 0.004f;
+                    }
+                    const float faceCx = outPos.x + outFwd.x * outFaceFwdDist + outUp.x * 0.014f;
+                    const float faceCy = outPos.y + outFwd.y * outFaceFwdDist + outUp.y * 0.014f;
+                    const float faceCz = outPos.z + outFwd.z * outFaceFwdDist + outUp.z * 0.014f;
+                    const float dx = pUp[0] - pLo[0];
+                    const float dy = pUp[1] - pLo[1];
+                    const float dz = pUp[2] - pLo[2];
+                    lipGap = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    const float geomOpen = std::clamp((lipGap - 0.018f) / 0.036f, 0.0f, 1.0f);
+                    open01 = std::max(open01, geomOpen);
+
+                    const float mx = mWp.x - faceCx;
+                    const float my = mWp.y - faceCy;
+                    const float mz = mWp.z - faceCz;
+                    const float offR = mx * outRight.x + my * outRight.y + mz * outRight.z;
+                    const float offU = mx * outUp.x    + my * outUp.y    + mz * outUp.z;
+                    mU = std::clamp(offR / kFaceHalfSize, -0.45f, 0.45f);
+                    mV = std::clamp(offU / kFaceHalfSize, -0.75f, 0.20f);
+                }
+            }
+            outMouthOpen01 = open01;
+            outMouthLocalU = mU;
+            outMouthLocalV = mV;
+            if (open01 > 0.10f) {
+                const float hw = (0.025f + 0.010f * open01) / kFaceHalfSize;
+                const float hh = std::max(lipGap * 0.56f, 0.010f + 0.026f * open01) / kFaceHalfSize;
+                outMouthHalfW  = std::clamp(hw, 0.18f, 0.42f);
+                outMouthHalfH  = std::clamp(hh, 0.12f, 0.42f);
+                if (outMouthOpenRadM) {
+                    *outMouthOpenRadM = std::clamp(std::max(lipGap * 0.44f, 0.012f + 0.016f * open01), 0.012f, 0.030f);
+                }
+                if (outMouthWorldPos) {
+                    if (hasLipWp) {
+                        *outMouthWorldPos = mWp;
+                    } else {
+                        *outMouthWorldPos = {
+                            outPos.x + outFwd.x * outFaceFwdDist + outUp.x * (-0.018f),
+                            outPos.y + outFwd.y * outFaceFwdDist + outUp.y * (-0.018f),
+                            outPos.z + outFwd.z * outFaceFwdDist + outUp.z * (-0.018f)
+                        };
+                    }
+                }
+            }
+        }
         return true;
     }
 

@@ -89,8 +89,8 @@ struct OStimConfig {
     float sweatStrength         = 1.0f;   // 0.0 .. 2.0
     bool  enableBlush           = true;   // Dynamic facial blush overlay peaking at climax/afterglow
     float blushStrength         = 1.0f;   // 0.0 .. 2.0
-    bool  enableInflation       = true;   // Smooth CrExpressions belly morph inflation on internal climaxes
-    float inflationStrength     = 1.0f;   // 0.0 .. 2.0
+    bool  enableInflation       = false;  // Smooth CrExpressions belly morph inflation on internal climaxes (off by default)
+    float inflationStrength     = 1.0f;   // 0.0 .. 2.0 (1.0x = subtle halved default)
     float inflationDurationSec  = 120.0f; // 20.0 .. 600.0 (smooth deflation back to ped baseline)
 
     // ---- Appearance ----
@@ -170,7 +170,7 @@ struct OStimConfig {
     // ---- Compatibility (debug / unknown game builds; not touched by resetGameplayDefaults) ----
     bool  allowSignatureResolve = false;  // run on an unknown game build if all core addresses are found
     bool  dumpSignatureBytes    = false;  // known build only: write OStimGTA_signature_bytes.txt once
-    int   hairClothFix          = 0;      // 0 = off, 1 = log only, 2 = feed the scene pose to hair/cloth colliders (see cloth_pose_hook.h)
+    int   hairClothFix          = 2;      // 0 = off, 1 = log only, 2 = feed the scene pose to hair/cloth colliders (see cloth_pose_hook.h)
     bool  poseRecord            = false;  // debug: record the player's helper bones outside scenes to OStimGTA_pose_rec.csv
 
     // Resets all gameplay/UI settings to defaults without wiping custom keybindings or paths.

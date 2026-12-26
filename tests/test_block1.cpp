@@ -335,10 +335,10 @@ void testOInflation() {
     for (int i = 0; i < 60; ++i) stepInflation(st, 0.1f);
     EXPECT_NEAR(st.currentAmount, 0.86f, 0.02);
 
-    // Morph deltas stay within natural bounds (ch 10 belly_round > ch 8 belly_fat)
+    // Morph deltas stay within natural bounds (ch 10 belly_round > ch 8 belly_fat; 2x subtle default)
     const BellyMorphDeltas d = computeInflationMorphs(st.currentAmount);
-    EXPECT_TRUE(d.bellyRoundDelta > 0.70f && d.bellyRoundDelta <= 1.65f);
-    EXPECT_TRUE(d.bellyFatDelta > 0.20f && d.bellyFatDelta <= 0.65f);
+    EXPECT_TRUE(d.bellyRoundDelta > 0.35f && d.bellyRoundDelta <= 0.85f);
+    EXPECT_TRUE(d.bellyFatDelta > 0.10f && d.bellyFatDelta <= 0.35f);
     EXPECT_TRUE(d.bellyRoundDelta > d.bellyFatDelta);
 
     // Spamming 10 climaxes never exceeds cap (1.35 * str)

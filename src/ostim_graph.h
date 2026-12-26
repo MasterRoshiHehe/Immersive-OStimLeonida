@@ -962,12 +962,15 @@ private:
     void loadTranslations(const std::filesystem::path& dir) {
         std::error_code ec;
         if (!std::filesystem::exists(dir, ec)) return;
-        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-            if (!entry.is_regular_file()) continue;
-            const std::string ext = strutil::toLower(entry.path().extension().string());
+        std::filesystem::directory_iterator it(
+            dir, std::filesystem::directory_options::skip_permission_denied, ec);
+        for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            std::error_code fec;
+            if (!it->is_regular_file(fec)) continue;
+            const std::string ext = strutil::toLower(json_detail::pathToUtf8(it->path().extension()));
             if (ext != ".txt") continue;
 
-            std::ifstream f(entry.path(), std::ios::binary);
+            std::ifstream f(it->path(), std::ios::binary);
             if (!f.is_open()) continue;
             std::string line;
             bool firstLine = true;
@@ -999,14 +1002,16 @@ private:
         if (!std::filesystem::exists(animDir, ec)) return;
 
         // 1. Single fast directory_iterator pass to collect existing *.oanim filenames (ZERO file opens!)
-        std::unordered_set<std::string> diskStems;
-        diskStems.reserve(16384);
-        for (const auto& entry : std::filesystem::directory_iterator(
-                 animDir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (!entry.is_regular_file(ec)) continue;
-            const auto& p = entry.path();
-            if (strutil::toLower(p.extension().string()) != ".oanim") continue;
-            diskStems.insert(strutil::toLower(p.stem().string()));
+        std::unordered_map<std::string, std::filesystem::path> diskFiles;
+        diskFiles.reserve(16384);
+        std::filesystem::directory_iterator it(
+            animDir, std::filesystem::directory_options::skip_permission_denied, ec);
+        for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            std::error_code fec;
+            if (!it->is_regular_file(fec)) continue;
+            const auto& p = it->path();
+            if (strutil::toLower(json_detail::pathToUtf8(p.extension())) != ".oanim") continue;
+            diskFiles.emplace(strutil::toLower(json_detail::pathToUtf8(p.stem())), p);
         }
 
         // 2. Trust manifest.json metadata directly for clips present on disk without opening 12,000+ .oanim files
@@ -1020,7 +1025,7 @@ private:
                     animMeta_.reserve(anims->size() + 64);
                     for (const auto& kv : anims->asObject()) {
                         std::string stem = strutil::toLower(kv.first);
-                        if (diskStems.find(stem) == diskStems.end()) {
+                        if (diskFiles.find(stem) == diskFiles.end()) {
                             ++loadStats_.missingManifestClips;
                             continue;
                         }
@@ -1050,14 +1055,14 @@ private:
         }
 
         // 3. Only inspect 48-byte .oanim headers on disk for clips NOT listed in manifest.json
-        if (animMeta_.size() < diskStems.size()) {
-            animMeta_.reserve(diskStems.size());
+        if (animMeta_.size() < diskFiles.size()) {
+            animMeta_.reserve(diskFiles.size());
         }
-        for (const std::string& stem : diskStems) {
-            if (animMeta_.find(stem) != animMeta_.end()) continue;
+        for (const auto& kv : diskFiles) {
+            if (animMeta_.find(kv.first) != animMeta_.end()) continue;
             AnimClipMeta meta{};
-            if (readOAnimHeaderMeta(animDir / (stem + ".oanim"), meta)) {
-                animMeta_.emplace(stem, std::move(meta));
+            if (readOAnimHeaderMeta(kv.second, meta)) {
+                animMeta_.emplace(kv.first, std::move(meta));
                 ++loadStats_.diskOnlyClips;
             }
         }
@@ -1066,16 +1071,19 @@ private:
     void loadActions(const std::filesystem::path& dir) {
         std::error_code ec;
         if (!std::filesystem::exists(dir, ec)) return;
-        for (const auto& entry : std::filesystem::directory_iterator(
-                 dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (!entry.is_regular_file(ec)) continue;
-            if (strutil::toLower(entry.path().extension().string()) != ".json") continue;
+        std::filesystem::directory_iterator it(
+            dir, std::filesystem::directory_options::skip_permission_denied, ec);
+        for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            std::error_code fec;
+            if (!it->is_regular_file(fec)) continue;
+            const auto& p = it->path();
+            if (strutil::toLower(json_detail::pathToUtf8(p.extension())) != ".json") continue;
 
             JsonValue root;
-            if (!loadJsonPathFast(entry.path(), root) || !root.isObject()) continue;
+            if (!loadJsonPathFast(p, root) || !root.isObject()) continue;
 
             ActionDef ad{};
-            ad.id = strutil::toLower(entry.path().stem().string());
+            ad.id = strutil::toLower(json_detail::pathToUtf8(p.stem()));
             if (const JsonValue* aliases = root.find("aliases"); aliases && aliases->isArray()) {
                 for (const JsonValue& av : aliases->asArray()) {
                     if (av.isString()) {
@@ -1110,16 +1118,18 @@ private:
         nodes_.reserve(8192);
         nodeOrder_.reserve(8192);
 
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                 dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (!entry.is_regular_file(ec)) continue;
-            const auto& p = entry.path();
-            if (strutil::toLower(p.extension().string()) != ".json") continue;
+        std::filesystem::recursive_directory_iterator it(
+            dir, std::filesystem::directory_options::skip_permission_denied, ec);
+        for (; !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code fec;
+            if (!it->is_regular_file(fec)) continue;
+            const auto& p = it->path();
+            if (strutil::toLower(json_detail::pathToUtf8(p.extension())) != ".json") continue;
 
             JsonValue root;
             if (!loadJsonPathFast(p, root) || !root.isObject()) continue;
 
-            const std::string stemRaw = p.stem().string();
+            const std::string stemRaw = json_detail::pathToUtf8(p.stem());
             SceneNode node{};
             node.id                = strutil::toLower(stemRaw);
             node.fileStem          = stemRaw;

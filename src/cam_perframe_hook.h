@@ -29,6 +29,8 @@ namespace ostim::cam_hook {
 // Verified GTA VI 1.0.2.1 (Xbox Series / VODKA) RVAs:
 //   camManager::Update()             @ 0x00A81940 (14-byte clean non-RIP prologue)
 //   camManager::ResolveCamHandle(id) @ 0x05855030 (jmp 0x1B3A9E0 -> camBaseCamera*)
+//   dlDrawListMgr::RenderDrawList()  @ 0x043C38A0 (16-byte clean non-RIP prologue, sole caller 0x023CF4ED on RenderThread
+//                                                  immediately before FlipRenderBufIdx @ 0x023CF3E0 flips g_renderBufferIndex!)
 static constexpr uint32_t kCamUpdateRva        = 0x00A81940u;
 static constexpr size_t   kCamUpdateLen        = 14;
 static constexpr uint8_t  kCamUpdateOrig[14]   = {
@@ -36,6 +38,71 @@ static constexpr uint8_t  kCamUpdateOrig[14]   = {
     0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00
 };
 static constexpr uint32_t kResolveCamHandleRva = 0x05855030u;
+
+static constexpr uint32_t kRenderDrawListRva      = 0x043C38A0u;
+static constexpr size_t   kRenderDrawListLen      = 16;
+static constexpr uint8_t  kRenderDrawListOrig[16] = {
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+    0x56, 0x57, 0x55, 0x53,
+    0x48, 0x83, 0xEC, 0x78
+};
+
+// Verified GTA VI 1.0.2.1 (Xbox Series / VODKA) RAGE9 buffered grcViewport pipeline:
+//   Inside camManager::Update() @ 0x00A81940:
+//     +0x1F1 (0x00A81B31): 4C 63 3D <disp32>  movsxd r15, [g_updateBufferIndex]  (RVA 0x0A210D10; +4 = g_renderBufferIndex @ 0x0A210D14)
+//     +0x1F8 (0x00A81B38): 4C 8D 35 <disp32>  lea r14, [g_bufferedViewports]     (RVA 0x0A94BBB0, 4 slots x 0x730 bytes)
+//   Inside grcViewport (0x730 bytes):
+//     +0x080..+0x0BF: m_Projection (m[0][0]=cotX @ +0x80, m[1][1]=cotY @ +0x94, m[2][0]=shearX @ +0xA0, m[2][1]=shearY @ +0xA4)
+//     +0x0C0..+0x0FF: m_CameraMtx  (col0=+right, col1=+up, col2=-fwd, col3=worldPos)
+//     +0x6D0: nearClip, +0x6D4: farClip, +0x6D8: fovDeg, +0x6DC: aspect
+static constexpr uint32_t kCamUpdBufIdxInstrOff = 0x1F1u;
+static constexpr uint32_t kCamUpdVpArrInstrOff  = 0x1F8u;
+static constexpr size_t   kGrcViewportStride    = 0x730u;
+static constexpr int      kGrcViewportSlots     = 4;
+
+struct RenderedViewportState {
+    float   pos[3]    = {};
+    float   right[3]  = {1.0f, 0.0f, 0.0f};
+    float   up[3]     = {0.0f, 0.0f, 1.0f};
+    float   fwd[3]    = {0.0f, 1.0f, 0.0f};
+    float   fovDeg    = 55.0f;
+    float   aspect    = 16.0f / 9.0f;
+    float   nearClip  = 0.15f;
+    float   farClip   = 10000.0f;
+    float   shearX    = 0.0f;
+    float   shearY    = 0.0f;
+    int32_t bufSlot   = -1;
+    int32_t updSlot   = -1;
+    int32_t renSlot   = -1;
+};
+
+// Plain-POD snapshot of one actor's 13 OCum bone zones captured atomically alongside grcViewport
+// on RAGE9's Render Thread at RenderDrawList entry (0x043C38A0), strictly BEFORE FlipRenderBufIdx (0x023CF3E0)!
+struct RenderFrameZonePod {
+    uint16_t validMask = 0;
+    float    pos[skel::kOcumZoneCount][3]   = {};
+    float    fwd[skel::kOcumZoneCount][3]   = {};
+    float    right[skel::kOcumZoneCount][3] = {};
+    float    up[skel::kOcumZoneCount][3]    = {};
+    float    faceFwdDist      = 0.072f;
+    float    mouthOpen01      = 0.0f;
+    float    mouthLocalU      = 0.0f;
+    float    mouthLocalV      = -0.34f;
+    float    mouthHalfW       = 0.0f;
+    float    mouthHalfH       = 0.0f;
+    float    mouthWorldPos[3] = {};
+    float    mouthOpenRadM    = 0.0f;
+};
+
+struct alignas(64) RenderFrameSnapshot {
+    std::atomic<uint32_t> seq{0};
+    uint64_t              rtFrameId = 0;
+    double                qpcSec    = 0.0;
+    RenderedViewportState vp{};
+    RenderFrameZonePod    actors[skel::kMaxActors]{};
+};
+
+static constexpr int kRtRingSize = 16;
 
 enum class HookCamMode : uint8_t {
     Off               = 0,
@@ -102,10 +169,17 @@ struct CamHookSnapshot {
 
 struct CamHookState {
     uintptr_t               gameBase{0};
+    uintptr_t               updateBufIdxAddr{0};
+    uintptr_t               renderBufIdxAddr{0};
+    uintptr_t               bufferedViewportsAddr{0};
     std::atomic<bool>       installed{false};
+    std::atomic<bool>       renderDlInstalled{false};
     std::atomic<uint32_t>   calls{0};
     std::atomic<uint32_t>   writes{0};
     std::atomic<uint32_t>   faults{0};
+    std::atomic<uint64_t>   rtFrameSeq{0};
+    std::atomic<uint32_t>   rtHookCalls{0};
+    RenderFrameSnapshot     rtRing[kRtRingSize]{};
 
     // Pending wheel/FOV/Roll impulses from scriptMain -> per-frame hook
     std::atomic<int>        fcWheelDelta{0};
@@ -130,6 +204,17 @@ struct CamHookState {
     std::atomic<float>      fcOutFov{55.0f};
     std::atomic<uint32_t>   fcOutSerial{0};
     std::atomic<bool>       fcOutValid{false};
+
+    // Lock-free 80+ FPS rendered camera pose (FreeCam + CinematicDirector + FirstPersonPOV) for OCum D3D12
+    struct alignas(64) LiveRenderCamPose {
+        std::atomic<uint32_t> seq{0};
+        double updatedSec = 0.0;
+        float  pos[3]     = {};
+        float  right[3]   = {1.0f, 0.0f, 0.0f};
+        float  fwd[3]     = {0.0f, 1.0f, 0.0f};
+        float  up[3]      = {0.0f, 0.0f, 1.0f};
+        float  fovDeg     = 55.0f;
+    } liveRenderCam{};
 
     CamHookSnapshot         snap{};
 
@@ -176,6 +261,75 @@ inline hooks::job_hook::Slot g_camSlot = {
     nullptr,
     nullptr
 };
+
+inline hooks::job_hook::Slot g_renderDlSlot = {
+    "__OSTIMGTA_RENDL_STUB_V1",
+    0x314C444E4552434FULL,  // "OCRENDL1"
+    kRenderDrawListRva,
+    kRenderDrawListLen,
+    kRenderDrawListOrig,
+    nullptr,
+    nullptr
+};
+
+// 1-arg PRE-hook stub builder for dlDrawListMgr::RenderDrawList(rcx) @ 0x043C38A0:
+// Preserves RCX & RBX cleanly, 16-byte stack aligned, valid x64 UNWIND_INFO, reload-safe!
+//   00: 53                    push rbx
+//   01: 48 83 EC 20           sub  rsp, 0x20
+//   05: 48 89 CB              mov  rbx, rcx
+//   08: F0 FF 05 [inFlight]   lock inc dword ptr [inFlight]
+//   0F: 48 8B 05 [activeHook] mov  rax, [activeHook]
+//   16: 48 85 C0              test rax, rax
+//   19: 74 05                 jz   +5
+//   1B: 48 89 D9              mov  rcx, rbx
+//   1E: FF D0                 call rax
+//   20: F0 FF 0D [inFlight]   lock dec dword ptr [inFlight]
+//   27: 48 89 D9              mov  rcx, rbx
+//   2A: 48 83 C4 20           add  rsp, 0x20
+//   2E: 5B                    pop  rbx
+//   2F: FF 25 [tramp]         jmp  qword ptr [tramp]
+inline void buildRenderDlPreStub(hooks::job_hook::JobStubPage* h,
+                                 uint64_t magic,
+                                 uintptr_t target,
+                                 size_t patchLen,
+                                 uint64_t chainTarget) {
+    using namespace hooks::pose_hook;
+    std::memset(h, 0, sizeof(*h));
+    h->magic  = magic;
+    h->target = target;
+    std::memcpy(h->saved, reinterpret_cast<const void*>(target), patchLen);
+
+    uint8_t* t = h->trampCode;
+    if (chainTarget != 0) {
+        emitBytes(t, {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00});
+        std::memcpy(t, &chainTarget, 8);
+    } else {
+        std::memcpy(t, h->saved, patchLen);
+        t += patchLen;
+        emitBytes(t, {0xFF, 0x25, 0x00, 0x00, 0x00, 0x00});
+        const uint64_t resumeAddr = target + patchLen;
+        std::memcpy(t, &resumeAddr, 8);
+    }
+    h->tramp = reinterpret_cast<uint64_t>(h->trampCode);
+
+    uint8_t* p = h->stub;
+    emitBytes(p, {0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCB});
+    emitBytes(p, {0xF0, 0xFF, 0x05}); emitRel32(p, &h->inFlight);
+    emitBytes(p, {0x48, 0x8B, 0x05}); emitRel32(p, &h->activeHook);
+    emitBytes(p, {0x48, 0x85, 0xC0, 0x74, 0x05, 0x48, 0x89, 0xD9, 0xFF, 0xD0});
+    emitBytes(p, {0xF0, 0xFF, 0x0D}); emitRel32(p, &h->inFlight);
+    emitBytes(p, {0x48, 0x89, 0xD9, 0x48, 0x83, 0xC4, 0x20, 0x5B});
+    emitBytes(p, {0xFF, 0x25});       emitRel32(p, &h->tramp);
+
+    // UNWIND_INFO: Version=1, PrologSize=5 (push rbx @0x01 + sub rsp, 0x20 @0x05), Codes=2
+    const uint8_t uw[12] = {0x01, 0x05, 0x02, 0x00, 0x05, 0x32, 0x01, 0x30, 0x00, 0x00, 0x00, 0x00};
+    std::memcpy(h->unwind, uw, sizeof(uw));
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(h);
+    h->rf.BeginAddress = static_cast<DWORD>(reinterpret_cast<uintptr_t>(h->stub) - base);
+    h->rf.EndAddress   = static_cast<DWORD>(reinterpret_cast<uintptr_t>(p) - base);
+    h->rf.UnwindData   = static_cast<DWORD>(reinterpret_cast<uintptr_t>(h->unwind) - base);
+}
 
 // Custom 0-arg PRE-hook stub builder for camManager::Update():
 //   sub rsp, 0x28
@@ -280,6 +434,17 @@ inline bool guardedWriteCamBasis(uintptr_t gameBase,
         col2[0] = up.x;    col2[1] = up.y;    col2[2] = up.z;
         pDst[0] = packedPos[0]; pDst[1] = packedPos[1]; pDst[2] = packedPos[2]; pDst[3] = packedPos[3];
         *fDst   = clampedFov;
+
+        auto& lrc = g_camHook.liveRenderCam;
+        const uint32_t s = lrc.seq.load(std::memory_order_relaxed);
+        lrc.seq.store((s + 1u) | 1u, std::memory_order_release);
+        lrc.updatedSec = skel::math::qpcSeconds();
+        lrc.pos[0] = pos.x;     lrc.pos[1] = pos.y;     lrc.pos[2] = pos.z;
+        lrc.right[0] = right.x; lrc.right[1] = right.y; lrc.right[2] = right.z;
+        lrc.fwd[0] = fwd.x;     lrc.fwd[1] = fwd.y;     lrc.fwd[2] = fwd.z;
+        lrc.up[0] = up.x;       lrc.up[1] = up.y;       lrc.up[2] = up.z;
+        lrc.fovDeg = clampedFov;
+        lrc.seq.store((s + 2u) & ~1u, std::memory_order_release);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_camHook.faults.fetch_add(1u, std::memory_order_relaxed);
@@ -796,12 +961,274 @@ inline void __fastcall onCamPreUpdate(uintptr_t /*unused*/) {
     }
 }
 
+inline bool resolveBufferedViewportGlobals(uintptr_t gameBase) {
+    g_camHook.updateBufIdxAddr      = 0;
+    g_camHook.renderBufIdxAddr      = 0;
+    g_camHook.bufferedViewportsAddr = 0;
+    if (!gameBase) return false;
+    __try {
+        const uint8_t* pIdx = reinterpret_cast<const uint8_t*>(gameBase + kCamUpdateRva + kCamUpdBufIdxInstrOff);
+        const uint8_t* pVp  = reinterpret_cast<const uint8_t*>(gameBase + kCamUpdateRva + kCamUpdVpArrInstrOff);
+        // Verify exact RIP-relative opcodes:
+        //   4C 63 3D <disp32>  movsxd r15, dword ptr [rip+disp32]
+        //   4C 8D 35 <disp32>  lea    r14, [rip+disp32]
+        if (pIdx[0] != 0x4Cu || pIdx[1] != 0x63u || pIdx[2] != 0x3Du) return false;
+        if (pVp[0]  != 0x4Cu || pVp[1]  != 0x8Du || pVp[2]  != 0x35u) return false;
+        int32_t dispIdx = 0, dispVp = 0;
+        std::memcpy(&dispIdx, pIdx + 3, 4);
+        std::memcpy(&dispVp,  pVp + 3,  4);
+        const uintptr_t idxAddr = reinterpret_cast<uintptr_t>(pIdx + 7) + static_cast<intptr_t>(dispIdx);
+        const uintptr_t vpAddr  = reinterpret_cast<uintptr_t>(pVp + 7)  + static_cast<intptr_t>(dispVp);
+        if (idxAddr < gameBase || vpAddr < gameBase) return false;
+        g_camHook.updateBufIdxAddr      = idxAddr;
+        g_camHook.renderBufIdxAddr      = idxAddr + 4u;
+        g_camHook.bufferedViewportsAddr = vpAddr;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_camHook.updateBufIdxAddr      = 0;
+        g_camHook.renderBufIdxAddr      = 0;
+        g_camHook.bufferedViewportsAddr = 0;
+        return false;
+    }
+}
+
+inline uintptr_t getUpdateBufIdxAddr() { return g_camHook.updateBufIdxAddr; }
+inline uintptr_t getRenderBufIdxAddr() { return g_camHook.renderBufIdxAddr; }
+inline uintptr_t getBufferedViewportsAddr() { return g_camHook.bufferedViewportsAddr; }
+
+// Lock-free SEH-guarded read of GTA VI's exact RAGE9 grcViewport from g_bufferedViewports[slot].
+// Works for ALL camera modes (FreeCam, GameplayCam, SceneZoomCam, CinematicDirector, FirstPersonPOV, Cutscenes!)
+// and provides bit-exact world pose, FOV, aspect (incl. ultrawide/DRS), near/far clip, and TAA/DLSS sub-pixel jitter!
+inline bool readBufferedViewportSlot(int slot, RenderedViewportState& out) {
+    const uintptr_t vpBase = g_camHook.bufferedViewportsAddr;
+    if (!vpBase || slot < 0 || slot >= kGrcViewportSlots) return false;
+    __try {
+        const uint8_t* vp = reinterpret_cast<const uint8_t*>(vpBase + static_cast<size_t>(slot) * kGrcViewportStride);
+        float posA[3], posB[3], right[3], up[3], negFwd[3];
+        float cotX = 0.0f, cotY = 0.0f, shearX = 0.0f, shearY = 0.0f;
+        float nearClip = 0.15f, farClip = 10000.0f, fovDeg = 55.0f, aspect = 16.0f / 9.0f;
+
+        bool consistent = false;
+        for (int att = 0; att < 3; ++att) {
+            std::memcpy(posA,   vp + 0x0F0, 12);
+            std::memcpy(right,  vp + 0x0C0, 12);
+            std::memcpy(up,     vp + 0x0D0, 12);
+            std::memcpy(negFwd, vp + 0x0E0, 12);
+            std::memcpy(&cotX,     vp + 0x080, 4);
+            std::memcpy(&cotY,     vp + 0x094, 4);
+            std::memcpy(&shearX,   vp + 0x0A0, 4);
+            std::memcpy(&shearY,   vp + 0x0A4, 4);
+            std::memcpy(&nearClip, vp + 0x6D0, 4);
+            std::memcpy(&farClip,  vp + 0x6D4, 4);
+            std::memcpy(&fovDeg,   vp + 0x6D8, 4);
+            std::memcpy(&aspect,   vp + 0x6DC, 4);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            std::memcpy(posB, vp + 0x0F0, 12);
+            if (posA[0] == posB[0] && posA[1] == posB[1] && posA[2] == posB[2]) {
+                consistent = true;
+                break;
+            }
+        }
+        if (!consistent) return false;
+
+        const float fwd[3] = {-negFwd[0], -negFwd[1], -negFwd[2]};
+        if (!std::isfinite(posA[0] + posA[1] + posA[2] +
+                           right[0] + right[1] + right[2] +
+                           up[0] + up[1] + up[2] +
+                           fwd[0] + fwd[1] + fwd[2] +
+                           nearClip + farClip + fovDeg + aspect)) {
+            return false;
+        }
+        // Reject uninitialized zero viewport
+        if (std::fabs(posA[0]) < 1e-4f && std::fabs(posA[1]) < 1e-4f && std::fabs(posA[2]) < 1e-4f) return false;
+        if (nearClip < 0.005f || nearClip > 5.0f || farClip < nearClip + 20.0f || farClip > 200000.0f) return false;
+
+        // Validate unit-length orthonormal right-handed RAGE basis (+X right x +Y fwd = +Z up)
+        auto len3 = [](const float v[3]) { return std::sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]); };
+        auto dot3 = [](const float a[3], const float b[3]) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; };
+        const float lr = len3(right), lu = len3(up), lf = len3(fwd);
+        if (std::fabs(lr - 1.0f) > 0.05f || std::fabs(lu - 1.0f) > 0.05f || std::fabs(lf - 1.0f) > 0.05f) return false;
+        if (std::fabs(dot3(right, fwd)) > 0.05f || std::fabs(dot3(right, up)) > 0.05f || std::fabs(dot3(up, fwd)) > 0.05f) return false;
+        const float crx = right[1]*fwd[2] - right[2]*fwd[1];
+        const float cry = right[2]*fwd[0] - right[0]*fwd[2];
+        const float crz = right[0]*fwd[1] - right[1]*fwd[0];
+        if ((crx*up[0] + cry*up[1] + crz*up[2]) < 0.85f) return false;
+
+        // Derive exact FOV & aspect straight from m_Projection when populated (guarantees bit-exact match
+        // even under ultrawide, DRS, or custom projection overrides!), falling back to +0x6D8/+0x6DC.
+        float effFov    = fovDeg;
+        float effAspect = aspect;
+        if (std::isfinite(cotX) && std::isfinite(cotY) && cotX > 0.12f && cotX < 25.0f && cotY > 0.12f && cotY < 25.0f) {
+            const float projAsp = cotY / cotX;
+            const float projFov = 2.0f * std::atan(1.0f / cotY) * (180.0f / 3.14159265358979323846f);
+            if (projAsp >= 0.45f && projAsp <= 5.5f && projFov >= 8.0f && projFov <= 145.0f) {
+                effAspect = projAsp;
+                effFov    = projFov;
+            }
+        }
+        if (effFov < 8.0f || effFov > 145.0f || effAspect < 0.45f || effAspect > 5.5f) return false;
+
+        const float effShearX = (std::isfinite(shearX) && std::fabs(shearX) < 0.25f) ? shearX : 0.0f;
+        const float effShearY = (std::isfinite(shearY) && std::fabs(shearY) < 0.25f) ? shearY : 0.0f;
+
+        out.pos[0]   = posA[0];         out.pos[1]   = posA[1];         out.pos[2]   = posA[2];
+        out.right[0] = right[0] / lr;   out.right[1] = right[1] / lr;   out.right[2] = right[2] / lr;
+        out.up[0]    = up[0] / lu;      out.up[1]    = up[1] / lu;      out.up[2]    = up[2] / lu;
+        out.fwd[0]   = fwd[0] / lf;     out.fwd[1]   = fwd[1] / lf;     out.fwd[2]   = fwd[2] / lf;
+        out.fovDeg   = effFov;
+        out.aspect   = effAspect;
+        out.nearClip = nearClip;
+        out.farClip  = farClip;
+        out.shearX   = effShearX;
+        out.shearY   = effShearY;
+        out.bufSlot  = slot;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_camHook.faults.fetch_add(1u, std::memory_order_relaxed);
+        return false;
+    }
+}
+
+// Reads the EXACT grcViewport currently active on the RAGE9 Render Thread (g_renderBufferIndex)
+// or Update Thread (g_updateBufferIndex). Eliminates 1-frame Update-vs-Render opposite-direction parallax!
+inline bool readRenderThreadViewport(RenderedViewportState& out, bool preferRenderSlot = true) {
+    if (!g_camHook.bufferedViewportsAddr || !g_camHook.updateBufIdxAddr || !g_camHook.renderBufIdxAddr) {
+        return false;
+    }
+    int32_t updIdx = -1, renIdx = -1;
+    __try {
+        updIdx = *reinterpret_cast<const volatile int32_t*>(g_camHook.updateBufIdxAddr);
+        renIdx = *reinterpret_cast<const volatile int32_t*>(g_camHook.renderBufIdxAddr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    if (updIdx < 0 || updIdx >= kGrcViewportSlots) updIdx = 0;
+    if (renIdx < 0 || renIdx >= kGrcViewportSlots) renIdx = 0;
+
+    const int primary   = preferRenderSlot ? renIdx : updIdx;
+    const int secondary = preferRenderSlot ? updIdx : renIdx;
+    if (readBufferedViewportSlot(primary, out)) {
+        out.updSlot = updIdx;
+        out.renSlot = renIdx;
+        return true;
+    }
+    if (secondary != primary && readBufferedViewportSlot(secondary, out)) {
+        out.updSlot = updIdx;
+        out.renSlot = renIdx;
+        return true;
+    }
+    return false;
+}
+
+// Captures the EXACT Frame-K RAGE9 Render-Thread grcViewport + all active actors' 13 OCum bone zones
+// at entry to dlDrawListMgr::RenderDrawList (0x043C38A0), strictly BEFORE FlipRenderBufIdx (0x023CF3E0)
+// flips g_renderBufferIndex to Frame K+1! Eliminates LARP async Submit-vs-Render 1-frame camera-shake parallax!
+inline void onRenderDrawListPre(uintptr_t /*drawListMgr*/) {
+    g_camHook.rtHookCalls.fetch_add(1u, std::memory_order_relaxed);
+    RenderedViewportState vp{};
+    if (!readRenderThreadViewport(vp, /*preferRenderSlot=*/true)) return;
+
+    const double nowS = skel::math::qpcSeconds();
+    const uint64_t nextId = g_camHook.rtFrameSeq.load(std::memory_order_relaxed) + 1u;
+    auto& dst = g_camHook.rtRing[nextId & (kRtRingSize - 1)];
+
+    const uint32_t s = dst.seq.load(std::memory_order_relaxed);
+    dst.seq.store((s + 1u) | 1u, std::memory_order_release);
+    dst.rtFrameId = nextId;
+    dst.qpcSec    = nowS;
+    dst.vp        = vp;
+
+    const uint32_t boneSlot = static_cast<uint32_t>(vp.bufSlot >= 0 ? vp.bufSlot : 0) & 1u;
+    for (int a = 0; a < skel::kMaxActors; ++a) {
+        dst.actors[a].validMask = 0;
+        const auto& src = skel::g_ocumZoneCache[a][boneSlot];
+        uint32_t s0 = src.seq.load(std::memory_order_acquire);
+        for (int sp = 0; sp < 64 && (s0 & 1u) != 0u; ++sp) {
+            _mm_pause();
+            s0 = src.seq.load(std::memory_order_acquire);
+        }
+        if (s0 == 0u || (s0 & 1u) != 0u) continue;
+        if ((nowS - src.updatedSec) > 0.35) continue;
+        for (int att = 0; att < 4; ++att) {
+            uint32_t sv = src.seq.load(std::memory_order_acquire);
+            for (int sp = 0; sp < 32 && (sv & 1u) != 0u; ++sp) {
+                _mm_pause();
+                sv = src.seq.load(std::memory_order_acquire);
+            }
+            if (sv == 0u || (sv & 1u) != 0u) break;
+            dst.actors[a].validMask = src.validMask;
+            std::memcpy(dst.actors[a].pos,   src.pos,   sizeof(src.pos));
+            std::memcpy(dst.actors[a].fwd,   src.fwd,   sizeof(src.fwd));
+            std::memcpy(dst.actors[a].right, src.right, sizeof(src.right));
+            std::memcpy(dst.actors[a].up,    src.up,    sizeof(src.up));
+            dst.actors[a].faceFwdDist   = src.faceFwdDist;
+            dst.actors[a].mouthOpen01   = src.mouthOpen01;
+            dst.actors[a].mouthLocalU   = src.mouthLocalU;
+            dst.actors[a].mouthLocalV   = src.mouthLocalV;
+            dst.actors[a].mouthHalfW    = src.mouthHalfW;
+            dst.actors[a].mouthHalfH    = src.mouthHalfH;
+            std::memcpy(dst.actors[a].mouthWorldPos, src.mouthWorldPos, 12);
+            dst.actors[a].mouthOpenRadM = src.mouthOpenRadM;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (src.seq.load(std::memory_order_acquire) == sv) break;
+            dst.actors[a].validMask = 0;
+        }
+    }
+
+    dst.seq.store((s + 2u) & ~1u, std::memory_order_release);
+    g_camHook.rtFrameSeq.store(nextId, std::memory_order_release);
+}
+
+inline uint64_t getLatestRenderFrameSeq() {
+    return g_camHook.rtFrameSeq.load(std::memory_order_acquire);
+}
+
+inline bool readRenderFrameSnapshot(uint64_t targetSeq,
+                                    RenderedViewportState& outVp,
+                                    RenderFrameZonePod* outActors = nullptr,
+                                    uint64_t* outActualSeq = nullptr) {
+    const uint64_t latest = g_camHook.rtFrameSeq.load(std::memory_order_acquire);
+    if (latest == 0u) return false;
+    uint64_t want = (targetSeq > 0u && targetSeq <= latest && (latest - targetSeq) < static_cast<uint64_t>(kRtRingSize - 1))
+                        ? targetSeq
+                        : latest;
+    const auto& src = g_camHook.rtRing[want & (kRtRingSize - 1)];
+    for (int att = 0; att < 32; ++att) {
+        const uint32_t s0 = src.seq.load(std::memory_order_acquire);
+        if (s0 == 0u || (s0 & 1u) != 0u) {
+            _mm_pause();
+            continue;
+        }
+        const uint64_t fid = src.rtFrameId;
+        outVp = src.vp;
+        if (outActors) {
+            std::memcpy(outActors, src.actors, sizeof(src.actors));
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (src.seq.load(std::memory_order_acquire) == s0 && fid == want) {
+            if (outActualSeq) *outActualSeq = fid;
+            return true;
+        }
+        _mm_pause();
+    }
+    return false;
+}
+
+inline bool isRenderDlInstalled() {
+    return g_camHook.renderDlInstalled.load(std::memory_order_acquire);
+}
+
 inline bool install(uintptr_t gameBase) {
     if (!gameBase) return false;
     g_camHook.gameBase = gameBase;
+    resolveBufferedViewportGlobals(gameBase);
     g_camSlot.build = &buildCamPreStub;
     const bool ok = hooks::job_hook::installSlot(g_camSlot, gameBase, &onCamPreUpdate);
     g_camHook.installed.store(ok, std::memory_order_release);
+
+    g_renderDlSlot.build = &buildRenderDlPreStub;
+    const bool rdlOk = hooks::job_hook::installSlot(g_renderDlSlot, gameBase, &onRenderDrawListPre);
+    g_camHook.renderDlInstalled.store(rdlOk, std::memory_order_release);
     return ok;
 }
 
@@ -814,12 +1241,36 @@ inline void shutdown(uintptr_t gameBase, bool processTerminating) {
     dst.camHandle = -1;
     dst.seq.store((s + 2u) & ~1u, std::memory_order_release);
 
+    hooks::job_hook::detachSlot(g_renderDlSlot, gameBase, !processTerminating);
+    g_camHook.renderDlInstalled.store(false, std::memory_order_release);
+
     hooks::job_hook::detachSlot(g_camSlot, gameBase, !processTerminating);
     g_camHook.installed.store(false, std::memory_order_release);
 }
 
 inline bool isInstalled() {
     return g_camHook.installed.load(std::memory_order_acquire);
+}
+
+inline bool readLiveRenderCamPose(float outPos[3], float outRight[3], float outFwd[3], float outUp[3], float& outFovDeg) {
+    if (!isInstalled()) return false;
+    const auto& lrc = g_camHook.liveRenderCam;
+    const double nowS = skel::math::qpcSeconds();
+    for (int att = 0; att < 3; ++att) {
+        const uint32_t s0 = lrc.seq.load(std::memory_order_acquire);
+        if (s0 == 0u || (s0 & 1u) != 0u) continue;
+        const double ts = lrc.updatedSec;
+        std::memcpy(outPos,   lrc.pos,   12);
+        std::memcpy(outRight, lrc.right, 12);
+        std::memcpy(outFwd,   lrc.fwd,   12);
+        std::memcpy(outUp,    lrc.up,    12);
+        outFovDeg = lrc.fovDeg;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (lrc.seq.load(std::memory_order_acquire) == s0) {
+            return (nowS - ts) < 0.12;
+        }
+    }
+    return false;
 }
 
 inline void publishOff() {

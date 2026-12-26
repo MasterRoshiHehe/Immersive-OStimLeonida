@@ -34,6 +34,7 @@
 #include "main.h"
 #include "ostim_graph.h"  // scene_search (SEARCH_MENU word matching)
 #include "saved_characters.h"
+#include "vsu_undress.h"
 
 namespace ostim::ui {
 
@@ -81,6 +82,7 @@ enum class UiPanel : uint8_t {
     BODY_MORPH_MENU,
     ACTORS_MENU,
     PHOTO_STUDIO_MENU,
+    WARDROBE_MENU,
 };
 
 enum class SceneCategory : uint8_t {
@@ -166,6 +168,8 @@ struct ActorHudView {
     bool             isClimaxing = false;
     bool             isAfterglow = false;
     bool             isUndressed = false;
+    uint16_t         wornSlotMask     = 0;
+    uint16_t         strippedSlotMask = 0;
     FemaleAppearance femaleApp{};
     MaleAppearance   maleApp{};
     float            bodyMorphs[kBodyMorphChannelCount] = {};
@@ -366,6 +370,12 @@ struct UiViewState {
     };
     std::vector<CastPresetSummary> castPresets;
 
+    struct UndressPresetView {
+        std::string name;
+        uint16_t    stripMask = 0;
+        bool        builtin   = false;
+    };
+    std::vector<UndressPresetView> undressPresets;
     // Transient status banner (e.g. "Скелет сохранён в skeleton_dump.json")
     std::string statusBanner;
     ULONGLONG   statusBannerUntilMs = 0;
@@ -438,6 +448,11 @@ enum class UiCommandType : uint8_t {
     PHOTO_RESET_ALL,            // reset roll + clear all manual facial overrides
     LIGHT_SET_AUTO,             // subArg: 0=mode delta, 1=preset delta, 2=intensity delta, 3=range delta, 4=rim delta, 5=toggle crotchFill
     LIGHT_CUSTOM_OP,            // intArg = slot (0..2), subArg: 0=toggle, 1=placeCam, 2=snapFace, 3=snapCenter, 4=preset delta, 5=intensity delta, 6=range delta, 7=resetAll
+    // Per-slot undressing & saveable type-based presets
+    TOGGLE_CLOTH_SLOT,          // intArg = actorSlot, intValue = ClothSlot (0..8)
+    APPLY_UNDRESS_PRESET,       // intArg = actorSlot, intValue = presetIdx
+    SAVE_UNDRESS_PRESET,        // intArg = actorSlot
+    DELETE_UNDRESS_PRESET,      // intValue = presetIdx
 };
 
 struct UiCommand {
@@ -619,7 +634,8 @@ public:
             if (panel_ == UiPanel::SCENE_MENU || panel_ == UiPanel::ALIGN_MENU ||
                 panel_ == UiPanel::SEARCH_MENU || panel_ == UiPanel::APPEARANCE_MENU ||
                 panel_ == UiPanel::BODY_MORPH_MENU || panel_ == UiPanel::ACTORS_MENU ||
-                panel_ == UiPanel::PHOTO_STUDIO_MENU || panel_ == UiPanel::HUD_ONLY) {
+                panel_ == UiPanel::PHOTO_STUDIO_MENU || panel_ == UiPanel::WARDROBE_MENU ||
+                panel_ == UiPanel::HUD_ONLY) {
                 leaveSearchPanelLocked();
                 setRenamingSavedLocked(false);
                 panel_ = UiPanel::NONE;
@@ -940,6 +956,11 @@ public:
         const bool isPhotoPrev       = isPhotoPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
         const bool isPhotoNext       = isPhotoPanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
 
+        const bool isWardrobePanel   = (panel_ == UiPanel::WARDROBE_MENU);
+        const bool isWardrobePrev    = isWardrobePanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
+        const bool isWardrobeNext    = isWardrobePanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
+        const bool isWardrobeDel     = isWardrobePanel && (vk == VK_DELETE);
+
         const bool isPackPrev    = isSearchPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
         const bool isPackNext    = isSearchPanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
         const bool isPageUp      = isSearchPanel && (vk == VK_PRIOR || vk == VK_GAMEPAD_LEFT_TRIGGER);
@@ -950,7 +971,8 @@ public:
         if (!isNavUp && !isNavDown && !isNavLeft && !isNavRight && !isSelect && !isBack &&
             !isPackPrev && !isPackNext && !isPageUp && !isPageDown && !isJumpHome && !isJumpEnd &&
             !isTabPrev && !isTabNext && !isAppPrev && !isAppNext && !isActorsPrev && !isActorsNext &&
-            !isPhotoPrev && !isPhotoNext) {
+            !isPhotoPrev && !isPhotoNext &&
+            !isWardrobePrev && !isWardrobeNext && !isWardrobeDel) {
             return false;
         }
 
@@ -960,7 +982,8 @@ public:
             } else if (panel_ == UiPanel::ALIGN_MENU || panel_ == UiPanel::SEARCH_MENU ||
                        panel_ == UiPanel::FURNITURE_MENU || panel_ == UiPanel::SETTINGS_MENU ||
                        panel_ == UiPanel::KEYBINDS_MENU || panel_ == UiPanel::APPEARANCE_MENU ||
-                       panel_ == UiPanel::ACTORS_MENU || panel_ == UiPanel::PHOTO_STUDIO_MENU) {
+                       panel_ == UiPanel::ACTORS_MENU || panel_ == UiPanel::PHOTO_STUDIO_MENU ||
+                       panel_ == UiPanel::WARDROBE_MENU) {
                 setPanelLocked(view_.sceneActive ? UiPanel::SCENE_MENU : UiPanel::START_MENU);
             } else {
                 panel_ = (view_.sceneActive && view_.hudVisible) ? UiPanel::HUD_ONLY : UiPanel::NONE;
@@ -1009,6 +1032,10 @@ public:
                 handlePhotoStudioMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
                                                  isPhotoPrev, isPhotoNext, shiftDown);
                 break;
+            case UiPanel::WARDROBE_MENU:
+                handleWardrobeMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
+                                              isWardrobePrev, isWardrobeNext, isWardrobeDel);
+                break;
             default:
                 break;
         }
@@ -1028,6 +1055,18 @@ public:
     bool applyRebindCapture(DWORD vk) {
         std::lock_guard<std::mutex> lk(stateMtx_);
         if (rebindCapture_ < 0 || rebindCapture_ >= kKeybindCount) { rebindCapture_ = -1; return false; }
+        // Guard against accidental menu-navigation / modifier / system key rebinds (e.g. VK_DOWN = 0x28!)
+        switch (vk) {
+            case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
+            case VK_RETURN: case VK_BACK: case VK_TAB:
+            case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+            case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+            case VK_MENU: case VK_LMENU: case VK_RMENU:
+            case VK_LWIN: case VK_RWIN: case VK_SNAPSHOT: case VK_CAPITAL:
+                return false;
+            default:
+                break;
+        }
         view_.settings.*(keybindRows()[rebindCapture_].field) = vk;
         rebindCapture_ = -1;
         pushSaveConfigLocked();
@@ -1066,6 +1105,8 @@ public:
         int         photoTab     = 0;
         int         photoActor   = 0;
         int         customLight  = 0;
+        int         wardrobeTab  = 0;
+        int         wardrobeAct  = 0;
         char        renameBuf[kRenameBufCap] = {};
 
         {
@@ -1103,6 +1144,8 @@ public:
             photoTab      = photoStudioTab_;
             photoActor    = photoActorIdx_;
             customLight   = photoLightSlot_;
+            wardrobeTab   = wardrobeTab_;
+            wardrobeAct   = wardrobeActorIdx_;
             std::memcpy(renameBuf, renameBuf_, sizeof(renameBuf));
         }
 
@@ -1112,6 +1155,7 @@ public:
              curPanel == UiPanel::BODY_MORPH_MENU ||
              curPanel == UiPanel::ACTORS_MENU ||
              curPanel == UiPanel::ALIGN_MENU ||
+             curPanel == UiPanel::WARDROBE_MENU ||
              (curPanel == UiPanel::PHOTO_STUDIO_MENU && photoTab == 0))) {
             std::lock_guard<std::mutex> lk(headMarkerMtx_);
             hm = headMarker_;
@@ -1173,6 +1217,9 @@ public:
                 break;
             case UiPanel::PHOTO_STUDIO_MENU:
                 drawPhotoStudioMenu(st, cursor, scroll, photoTab, photoActor, customLight);
+                break;
+            case UiPanel::WARDROBE_MENU:
+                drawWardrobeMenu(st, cursor, scroll, wardrobeTab, wardrobeAct);
                 break;
             default:
                 break;
@@ -1736,6 +1783,8 @@ private:
                 hi = (alignActorIdx_ > 0) ? std::clamp(alignActorIdx_ - 1, 0, n - 1) : -1;
             } else if (panel_ == UiPanel::PHOTO_STUDIO_MENU && photoStudioTab_ == 0) {
                 hi = std::clamp(photoActorIdx_, 0, n - 1);
+            } else if (panel_ == UiPanel::WARDROBE_MENU) {
+                hi = std::clamp(wardrobeActorIdx_, 0, n - 1);
             }
         }
         highlightedActorIdx_.store(hi, std::memory_order_relaxed);
@@ -1921,6 +1970,10 @@ private:
             else if (right || select) pushCommand({UiCommandType::SPEED_DELTA, +1});
             return;
         }
+        if (actionIdx == 2 && (left || right)) {
+            setPanelLocked(UiPanel::WARDROBE_MENU);
+            return;
+        }
         if (actionIdx == 5) {  // Поменять роли (все N! перестановок)
             if (left || right || select) {
                 UiCommand cmd{};
@@ -1963,6 +2016,77 @@ private:
                 break;
             default:
                 break;
+        }
+    }
+
+    void handleWardrobeMenuInputLocked(bool up, bool down, bool left, bool right, bool select,
+                                       bool tabPrev, bool tabNext, bool delKey) {
+        if (tabPrev || tabNext) {
+            wardrobeTab_ = (wardrobeTab_ + 1) % 2;
+            cursor_ = 0;
+            scroll_ = 0;
+            return;
+        }
+
+        const int actorCount = std::max(1, static_cast<int>(view_.actors.size()));
+        if (wardrobeActorIdx_ >= actorCount) wardrobeActorIdx_ = 0;
+
+        const int presetCount = static_cast<int>(view_.undressPresets.size());
+        // Tab 0 (Slots): Row 0 = Actor selector, Rows 1..9 = 9 ClothSlots
+        // Tab 1 (Presets): Row 0 = Actor selector, Row 1 = Save current as preset, Rows 2.. = presets
+        const int totalRows = (wardrobeTab_ == 0) ? (1 + vsu::kClothSlotCount) : (2 + presetCount);
+
+        if (up) {
+            cursor_ = (cursor_ - 1 + totalRows) % totalRows;
+            clampScroll(cursor_, scroll_, totalRows);
+            return;
+        }
+        if (down) {
+            cursor_ = (cursor_ + 1) % totalRows;
+            clampScroll(cursor_, scroll_, totalRows);
+            return;
+        }
+
+        if (cursor_ == 0 && (left || right || select)) {
+            if (actorCount > 1) {
+                wardrobeActorIdx_ = (wardrobeActorIdx_ + (left ? (actorCount - 1) : 1)) % actorCount;
+                updateHighlightedActorLocked();
+            }
+            return;
+        }
+
+        if (wardrobeTab_ == 0) {
+            const int slotIdx = cursor_ - 1;
+            if (slotIdx >= 0 && slotIdx < vsu::kClothSlotCount && (select || left || right)) {
+                UiCommand cmd{};
+                cmd.type     = UiCommandType::TOGGLE_CLOTH_SLOT;
+                cmd.intArg   = wardrobeActorIdx_;
+                cmd.intValue = slotIdx;
+                pushCommand(std::move(cmd));
+            }
+        } else {
+            if (cursor_ == 1 && select) {
+                UiCommand cmd{};
+                cmd.type   = UiCommandType::SAVE_UNDRESS_PRESET;
+                cmd.intArg = wardrobeActorIdx_;
+                pushCommand(std::move(cmd));
+            } else if (cursor_ >= 2) {
+                const int pIdx = cursor_ - 2;
+                if (pIdx >= 0 && pIdx < presetCount) {
+                    if (delKey && !view_.undressPresets[static_cast<size_t>(pIdx)].builtin) {
+                        UiCommand cmd{};
+                        cmd.type     = UiCommandType::DELETE_UNDRESS_PRESET;
+                        cmd.intValue = pIdx;
+                        pushCommand(std::move(cmd));
+                    } else if (select) {
+                        UiCommand cmd{};
+                        cmd.type     = UiCommandType::APPLY_UNDRESS_PRESET;
+                        cmd.intArg   = wardrobeActorIdx_;
+                        cmd.intValue = pIdx;
+                        pushCommand(std::move(cmd));
+                    }
+                }
+            }
         }
     }
 
@@ -3402,7 +3526,7 @@ private:
             drawText("FREEZE", badgeX + bw * 0.5f, y + 0.027f, 0.0102f, col::kAccentTeal, 1);
             badgeX -= badgeGap;
         }
-        if (st.dofEnabled && (st.freeCamActive || (st.cinematicCamMode == 1 && st.dofDirectorEnabled))) {
+        if (st.dofEnabled && (st.freeCamActive || (st.cinematicCamMode != 0 && st.dofDirectorEnabled))) {
             const float bw = panelWidth(0.028f);
             badgeX -= bw;
             drawRect(badgeX, y + 0.026f, bw, 0.017f, 0xA855F738u);
@@ -3831,11 +3955,14 @@ private:
                         rightCol = col::kAccentPink;
                         break;
                     }
-                    case 2:
+                    case 2: {
+                        const bool ru = (i18n::getLang() == i18n::Lang::RU);
                         label = tr(Str::SceneUndressToggle);
-                        rightTxt = st.actorsUndressed ? tr(Str::StateUndressed) : tr(Str::StateDressed);
-                        rightCol = st.actorsUndressed ? col::kAccentPink : col::kTextDim;
+                        rightTxt = std::string(st.actorsUndressed ? tr(Str::StateUndressed) : tr(Str::StateDressed)) +
+                                   (ru ? "  |  → Слоты/Пресеты ▸" : "  |  → Slots/Presets ▸");
+                        rightCol = st.actorsUndressed ? col::kAccentPink : col::kAccentTeal;
                         break;
+                    }
                     case 3:
                         label = tr(Str::SceneCleanActors);
                         rightTxt = "✦";
@@ -5523,7 +5650,7 @@ private:
                         vc = boolCol(st.dofEnabled);
                         break;
                     case 4:
-                        lbl = ru ? "Автофокус на глаза актёра" : "DoF Auto-Focus on Eyes";
+                        lbl = ru ? "Автофокус (взгляд камеры)" : "DoF Auto-Focus (Camera Gaze)";
                         std::snprintf(val, sizeof(val), "%s", boolTxt(st.dofAutoFocus));
                         vc = boolCol(st.dofAutoFocus);
                         break;
@@ -5543,7 +5670,7 @@ private:
                         vc = col::kAccentPurple;
                         break;
                     case 7:
-                        lbl = ru ? "DoF в режиме Кино (Director)" : "DoF in Cinematic Director";
+                        lbl = ru ? "DoF в режиме Кино / 1-е лицо" : "DoF in Cinematic / POV";
                         std::snprintf(val, sizeof(val), "%s", boolTxt(st.dofDirectorEnabled));
                         vc = boolCol(st.dofDirectorEnabled);
                         break;
@@ -5654,6 +5781,122 @@ private:
                  x + 0.010f, fy + 0.007f, 0.0108f, col::kTextDim, 0);
     }
 
+    void drawWardrobeMenu(const UiViewState& st, int cursor, int scroll, int tab, int actorIdx) {
+        const bool ru = (i18n::getLang() == i18n::Lang::RU);
+        const int actorCount = static_cast<int>(st.actors.size());
+        const int safeActor  = (actorCount > 0) ? std::clamp(actorIdx, 0, actorCount - 1) : 0;
+        const int presetCount = static_cast<int>(st.undressPresets.size());
+        const int totalRows   = (tab == 0) ? (1 + vsu::kClothSlotCount) : (2 + presetCount);
+
+        constexpr float x       = 0.022f;
+        constexpr float y       = 0.145f;
+        constexpr float w       = 0.315f;
+        constexpr float headerH = 0.042f;
+        constexpr float tabsH   = 0.030f;
+        constexpr float rowH    = 0.032f;
+        constexpr float footerH = 0.028f;
+
+        const int visible = std::min(totalRows, kMaxVisibleRows);
+        const float listH = static_cast<float>(visible) * rowH + 0.010f;
+        const float h     = headerH + tabsH + listH + footerH;
+
+        drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
+        drawPanelHeader(x, y, w, headerH,
+                        ru ? "Одежда (по 1) и Пресеты" : "Clothing (Per-Slot) & Presets",
+                        tab == 0 ? (ru ? "Поштучное снятие по типам" : "Per-Slot Toggle")
+                                 : (ru ? "Сохраняемые пресеты" : "Saveable Presets"),
+                        col::kAccentPink);
+
+        const float ty = y + headerH;
+        const float tw = w * 0.5f;
+        for (int t = 0; t < 2; ++t) {
+            const bool active = (t == tab);
+            const float tx = x + tw * static_cast<float>(t);
+            drawRect(tx + 0.002f, ty + 0.003f, tw - 0.004f, tabsH - 0.006f,
+                     active ? col::kTabActiveBg : col::kTabInactiveBg);
+            if (active) {
+                drawRect(tx + 0.002f, ty + tabsH - 0.0055f, tw - 0.004f, 0.0025f, col::kAccentPink);
+            }
+            const char* tLbl = (t == 0) ? (ru ? "Слоты (по 1)" : "Slots (1 by 1)")
+                                        : (ru ? "Пресеты снятия" : "Undress Presets");
+            drawText(tLbl, tx + tw * 0.5f, ty + 0.006f, 0.0118f,
+                     active ? col::kTextPrimary : col::kTextSecondary, 1);
+        }
+
+        const float listY = ty + tabsH + 0.005f;
+        const uint16_t wornMask     = (actorCount > 0) ? st.actors[static_cast<size_t>(safeActor)].wornSlotMask : 0;
+        const uint16_t strippedMask = (actorCount > 0) ? st.actors[static_cast<size_t>(safeActor)].strippedSlotMask : 0;
+
+        for (int i = 0; i < visible; ++i) {
+            const int idx = scroll + i;
+            if (idx >= totalRows) break;
+            const float ry  = listY + static_cast<float>(i) * rowH;
+            const bool  sel = (idx == cursor);
+            if (sel) {
+                drawRect(x + 0.004f, ry, w - 0.012f, rowH - 0.002f, col::kAccentPinkSoft);
+                drawRect(x + 0.004f, ry, 0.0025f, rowH - 0.002f, col::kAccentPink);
+            }
+
+            std::string lbl;
+            std::string val;
+            uint32_t vc = col::kTextSecondary;
+
+            if (idx == 0) {
+                lbl = ru ? "Актёр" : "Actor";
+                if (actorCount > 0) {
+                    val = "◄ " + st.actors[static_cast<size_t>(safeActor)].label + " ►";
+                    vc  = col::kAccentBlue;
+                } else {
+                    val = "—";
+                }
+            } else if (tab == 0) {
+                const auto sl = static_cast<vsu::ClothSlot>(idx - 1);
+                const uint16_t bit = vsu::slotBit(sl);
+                lbl = vsu::clothSlotDisplayName(sl, ru);
+                if (wornMask & bit) {
+                    val = ru ? "[Надето] → Снять" : "[Worn] → Strip";
+                    vc  = col::kAccentGreen;
+                } else if (strippedMask & bit) {
+                    val = ru ? "[Снято] → Надеть" : "[Stripped] → Wear";
+                    vc  = col::kAccentPink;
+                } else {
+                    val = ru ? "Нет на персонаже" : "Not worn";
+                    vc  = col::kTextDim;
+                }
+            } else {
+                if (idx == 1) {
+                    lbl = ru ? "+ Сохранить текущее как пресет" : "+ Save Current as Preset";
+                    val = "[Enter]";
+                    vc  = col::kAccentTeal;
+                } else {
+                    const auto& pr = st.undressPresets[static_cast<size_t>(idx - 2)];
+                    lbl = pr.name;
+                    int cnt = 0;
+                    for (int b = 0; b < vsu::kClothSlotCount; ++b) {
+                        if (pr.stripMask & (1u << b)) ++cnt;
+                    }
+                    char buf[48];
+                    std::snprintf(buf, sizeof(buf), pr.builtin ? (ru ? "[%d сл.] Enter" : "[%d sl.] Enter")
+                                                               : (ru ? "[%d сл.] Enter / Del" : "[%d sl.] Enter / Del"), cnt);
+                    val = buf;
+                    vc  = pr.builtin ? col::kAccentAmber : col::kAccentPink;
+                }
+            }
+
+            drawText(lbl.c_str(), x + 0.012f, ry + 0.008f, 0.0128f,
+                     sel ? col::kTextPrimary : col::kTextSecondary, 0);
+            drawText(val.c_str(), x + w - 0.012f, ry + 0.0085f, 0.0114f, vc, 2);
+        }
+
+        drawScrollbar(x + w - 0.006f, listY, listH - 0.010f, scroll, visible, totalRows);
+
+        const float fy = y + h - footerH;
+        drawRect(x, fy, w, footerH, col::kFooterBg);
+        drawText(ru ? "Q/E Вкладка   Enter Снять/Надеть/Применить   Del Удалить   Backspace Назад"
+                    : "Q/E Tab   Enter Toggle/Apply   Del Delete   Backspace Back",
+                 x + 0.010f, fy + 0.007f, 0.0104f, col::kTextDim, 0);
+    }
+
     static void drawStatusBanner(const std::string& msg) {
         const float w = panelWidth(0.32f);
         constexpr float h = 0.032f;
@@ -5697,6 +5940,8 @@ private:
     int                   photoStudioTab_              = 0;  // 0=PhotoMode/DoF/Facial, 1=Studio Lighting
     int                   photoActorIdx_               = 0;
     int                   photoLightSlot_              = 0;
+    int                   wardrobeTab_                 = 0;  // 0=Per-Slot (1 by 1), 1=Presets
+    int                   wardrobeActorIdx_            = 0;
     bool                  allUiHidden_                 = false;
     std::atomic<bool>     allUiHiddenAtomic_{false};
     bool                  preferBackNavOnNextScene_    = false;

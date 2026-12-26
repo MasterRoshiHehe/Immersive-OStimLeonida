@@ -53,13 +53,20 @@ enum class CumContext : uint8_t {
 };
 
 enum class CumZone : uint8_t {
-    Face   = 0,
-    Chest  = 1,
-    Belly  = 2,
-    Back   = 3,
-    Thighs = 4,
-    Pelvis = 5,
-    COUNT  = 6,
+    Face          = 0,
+    Chest         = 1,
+    Belly         = 2,
+    Back          = 3,
+    Thighs        = 4,   // Left inner/medial thigh (bone-locked to SKEL_L_Thigh)
+    Pelvis        = 5,   // Anterior mons pubis / lower pubis
+    Neck          = 6,
+    LeftShoulder  = 7,
+    RightShoulder = 8,
+    Hair          = 9,
+    RightThigh    = 10,  // Right inner/medial thigh (bone-locked to SKEL_R_Thigh)
+    Vulva         = 11,  // Vaginal introitus & vulvar cleft (kVaginalSite)
+    Perineum      = 12,  // Curved perineal bridge -> gluteal cleft & underside of buttocks
+    COUNT         = 13,
 };
 
 struct CumContextInput {
@@ -80,26 +87,28 @@ struct CumContextInput {
 inline CumContext classifyCumContext(const CumContextInput& in) {
     if (!in.hasPartner) return CumContext::Ground;
 
-    // Explicit external / pullout tags take top priority
+    // Explicit external / pullout tags take top priority (except active non-pullout vaginal/anal penetration!)
     if (in.isFacialTagged) return CumContext::Facial;
-    if (in.isChestTagged)  return CumContext::ChestBelly;
-    if (in.isBackTagged && in.isPullout) return CumContext::BackGlutes;
-    if (in.isThighTagged)  return CumContext::Thighs;
-
     if (in.isPullout) {
-        if (in.distToPartnerFace <= 0.58f)  return CumContext::Facial;
-        if (in.distToPartnerTorso <= 0.68f) return CumContext::ChestBelly;
+        if (in.isChestTagged)  return CumContext::ChestBelly;
+        if (in.isBackTagged)   return CumContext::BackGlutes;
+        if (in.isThighTagged)  return CumContext::Thighs;
+        if (in.distToPartnerFace <= 0.58f)   return CumContext::Facial;
+        if (in.distToPartnerTorso <= 0.68f)  return CumContext::ChestBelly;
         if (in.distToPartnerPelvis <= 0.65f) return CumContext::Thighs;
         return CumContext::Ground;
     }
 
-    // Internal penetration modes (unless pulled far out)
-    if (in.penisTargetMode == 4 && in.distToPartnerPelvis <= 0.55f) {
+    // Internal penetration modes win over generic scene-name body hints unless explicitly pulled out
+    if (in.penisTargetMode == 4 && in.distToPartnerPelvis <= 0.85f) {
         return CumContext::InternalVaginal;
     }
-    if (in.penisTargetMode == 5 && in.distToPartnerPelvis <= 0.55f) {
+    if (in.penisTargetMode == 5 && in.distToPartnerPelvis <= 0.85f) {
         return CumContext::InternalAnal;
     }
+
+    if (in.isChestTagged)  return CumContext::ChestBelly;
+    if (in.isThighTagged)  return CumContext::Thighs;
 
     // Oral
     if (in.penisTargetMode == 1 || in.partnerGivingOral) {
@@ -131,8 +140,8 @@ inline CumZone primaryZoneForContext(CumContext ctx) {
         case CumContext::ChestBelly:      return CumZone::Chest;
         case CumContext::BackGlutes:      return CumZone::Back;
         case CumContext::Thighs:          return CumZone::Thighs;
-        case CumContext::InternalVaginal:
-        case CumContext::InternalAnal:    return CumZone::Pelvis;
+        case CumContext::InternalVaginal: return CumZone::Vulva;
+        case CumContext::InternalAnal:    return CumZone::Perineum;
         default:                          return CumZone::Pelvis;
     }
 }
@@ -276,16 +285,13 @@ struct ClimaxSpurtTracker {
             cooldownSec = 0.34f;  // minimum gap between discrete spurts
 
             const float decayIdx = std::pow(0.84f, static_cast<float>(spurtsFired - 1));
-            const bool deeplyInternal = isInternalCumContext(context) && (depth01 > 0.45f);
+            (void)depth01;
 
-            // Level 1: PTFX burst (suppressed while deeply internal; subtle overflow on final pulse)
-            if (!deeplyInternal) {
+            // Level 1: High-velocity external ballistic jet (NEVER fired during internal vaginal or anal creampie —
+            // internal climaxes deposit directly into Vaginal/Anal creampie reservoirs for pose-aware gravity outflow!)
+            if (!isInternalCumContext(context)) {
                 out.firePtfx   = true;
                 out.burstScale = std::clamp(0.42f * clampedStr * decayIdx, 0.14f, 1.35f);
-            } else if (spurtsFired >= maxSpurts - 1) {
-                // Subtle creampie overflow drip near end of climax
-                out.firePtfx   = true;
-                out.burstScale = std::clamp(0.18f * clampedStr, 0.10f, 0.35f);
             }
 
             // Level 2: Commit body stain on 2nd spurt (or 1st if maxSpurts <= 2)
@@ -384,18 +390,18 @@ inline void stepSweatBlush(SweatBlushState& st, const SweatBlushInput& in, float
             const float dur01     = smoothstep01(st.sceneActiveSec / 95.0f);
             const float speed01   = std::clamp((in.displaySpeed - 0.6f) / 2.2f, 0.0f, 1.0f);
 
-            float targetSweat = (0.42f * in.excitement01 +
-                                 0.34f * fatigue01 +
-                                 0.22f * dur01 +
+            float targetSweat = (0.50f * in.excitement01 +
+                                 0.28f * fatigue01 +
+                                 0.18f * dur01 +
                                  0.14f * speed01) * str;
             if (in.isClimaxing) {
-                targetSweat = std::max(targetSweat, (0.82f + 0.18f * fatigue01) * str);
+                targetSweat = std::max(targetSweat, (0.86f + 0.14f * fatigue01) * str);
             }
             targetSweat = std::clamp(targetSweat, 0.0f, 1.0f);
 
-            // Rise smoothly with exertion; cool down slowly during afterglow/idle
+            // Rise smoothly with arousal & exertion; cool down slowly during afterglow/idle
             const float tau = (targetSweat >= st.sweat01)
-                                  ? (in.isClimaxing ? 1.8f : 14.0f)
+                                  ? (in.isClimaxing ? 1.5f : 9.5f)
                                   : (in.isAfterglow ? 42.0f : 55.0f);
             const float alpha = 1.0f - std::exp(-dt / tau);
             st.sweat01 += (targetSweat - st.sweat01) * alpha;
@@ -520,12 +526,12 @@ struct BellyMorphDeltas {
     float bellyFatDelta   = 0.0f;  // channel 8  (belly_fat:   0xEFC858C0u / 0x74A5940Eu)
 };
 
-// Converts current inflation amount into subtle, anatomically natural CrExpressions deltas.
+// Converts current inflation amount into subtle, anatomically natural CrExpressions deltas (2x toned down default).
 inline BellyMorphDeltas computeInflationMorphs(float currentAmount) {
     const float a = std::clamp(currentAmount, 0.0f, 1.75f);
     BellyMorphDeltas d{};
-    d.bellyRoundDelta = std::clamp(a * 0.92f, 0.0f, 1.65f);
-    d.bellyFatDelta   = std::clamp(a * 0.30f, 0.0f, 0.65f);
+    d.bellyRoundDelta = std::clamp(a * 0.46f, 0.0f, 0.85f);
+    d.bellyFatDelta   = std::clamp(a * 0.15f, 0.0f, 0.35f);
     return d;
 }
 
@@ -539,6 +545,7 @@ inline BellyMorphDeltas computeInflationMorphs(float currentAmount) {
 
 #include "config.h"
 #include "natives.h"
+#include "ocum_d3d12.h"
 #include "ppa_engine.h"
 #include "undress_metaped.h"
 
@@ -561,30 +568,170 @@ struct ClimaxEventInfo {
 };
 
 struct ActiveActorPhysInput {
-    int   slotIdx       = 0;
+    int   slotIdx        = 0;
     Ped   ped{};
-    bool  isFemale      = true;
-    bool  isClimaxing   = false;
-    bool  isAfterglow   = false;
-    bool  isIdlePose    = false;
-    float excitement01  = 0.0f;
-    float stamina01     = 1.0f;
-    float displaySpeed  = 1.0f;
+    bool  isFemale       = true;
+    bool  isClimaxing    = false;
+    bool  isAfterglow    = false;
+    bool  isIdlePose     = false;
+    bool  upperUndressed = false;
+    bool  lowerUndressed = false;
+    bool  outerStripped  = false;
+    float excitement01   = 0.0f;
+    float stamina01      = 1.0f;
+    float displaySpeed   = 1.0f;
 };
+
+struct ZonePoseInfo {
+    Vector3 pos{};
+    Vector3 fwd{0.0f, 1.0f, 0.0f};
+    Vector3 right{1.0f, 0.0f, 0.0f};
+    Vector3 up{0.0f, 0.0f, 1.0f};
+    float   faceFwdDist   = 0.074f;
+    float   mouthOpen01   = 0.0f;
+    float   mouthLocalU   = 0.0f;
+    float   mouthLocalV   = -0.34f;
+    float   mouthHalfW    = 0.0f;
+    float   mouthHalfH    = 0.0f;
+    Vector3 mouthWorldPos{};
+    float   mouthOpenRadM = 0.0f;
+};
+using ZonePoseQueryFn  = bool(*)(Ped ped, int zoneIdx, ZonePoseInfo& out);
+using ActorSlotQueryFn = int(*)(Ped ped);
 
 class PhysiologyDriver {
 public:
     static constexpr int kBellyFatChannelIdx   = 8;
     static constexpr int kBellyRoundChannelIdx = 10;
 
+    struct SkinSplat3D {
+        phys::CumZone zone           = phys::CumZone::Face;
+        // Bone-local anchor offset in METERS relative to zone surface center along (zoneT, zoneB, zoneN)
+        float         anchorT        = 0.0f;
+        float         anchorB        = 0.0f;
+        float         anchorN        = 0.0f;
+        // Local curved OBB tangent frame expressed in zone (T, B, N) coordinates
+        float         locT[3]        = {1.0f, 0.0f, 0.0f};
+        float         locB[3]        = {0.0f, 1.0f, 0.0f};
+        float         locN[3]        = {0.0f, 0.0f, 1.0f};
+        // OBB half-extents in METERS
+        float         hx             = 0.042f;
+        float         hy             = 0.052f;
+        float         hz             = 0.024f;
+        // Physical v6.2 fluid morphology in METERS
+        float         coreRadM       = 0.0062f;
+        float         wetHalo        = 0.58f;
+        float         mass           = 0.65f; // remaining mobile liquid mass in droplet head (spent on trail!)
+        float         initMass       = 0.65f;
+        // Quadratic Bezier ribbon points p0 -> p1 -> p2 (meters in OBB local T/B plane)
+        float         p0U            = 0.0f;
+        float         p0V            = 0.0f;
+        float         p1U            = 0.0f;
+        float         p1V            = 0.0f;
+        float         p2U            = 0.0f;
+        float         p2V            = 0.0f;
+        // Mass-conserving curved gravity rivulet p0 -> dripMid -> dripEnd (meters in OBB local T/B plane)
+        float         dripMidU       = 0.0f;
+        float         dripMidV       = 0.0f;
+        float         dripEndU       = 0.0f;
+        float         dripEndV       = 0.0f;
+        float         dripDistM      = 0.0f;
+        float         seed           = 1.0f;
+        uint32_t      flags          = 0u;    // kFluidFlagHair | HasRibbon | HasDrip | Pool
+        uint32_t      streamId       = 0u;
+        float         jawWeight      = 0.0f;  // 0..1: lower-lip/chin splats track mouthOpen01
+        float         spawnMouthOpen = 0.0f;  // mouthOpen01 at impact time
+        float         ageSec         = 0.0f;
+        float         growDurSec     = 0.0f;  // >0: smooth physical well-up ramp (creampie emergence, zero pop!)
+        float         maxLifeSec     = 180.0f;
+        float         intensity      = 0.94f;
+        bool          handedOff      = false; // true once Vulva rivulet has spawned seamless Perineum/Thigh continuation
+    };
+
+    // Pose-aware internal vaginal creampie reservoir & viscoelastic dripping/outflow state
+    enum HangPhase : uint8_t {
+        HangIdle         = 0, // brief pause between drops as canal refills labial rim
+        HangAccumulating = 1, // fluid pools & swells at lowest labial edge under surface tension
+        HangStretching   = 2, // elasto-capillary spinnbarkeit filament + BOAS pearls stretching under gravity
+        HangRecoiling    = 3, // severed upper thread elastically snapping back up into vulva after rupture
+    };
+
+    struct VaginalCreampieState {
+        bool      active              = false;
+        int       emitterActorIdx     = -1;
+        int       loadCount           = 0;      // 1..4 stacked internal vaginal climaxes
+        float     reservoirVol        = 0.0f;   // remaining fluid inside canal (feeds outflow & hanging drops)
+        float     elapsedSec          = 0.0f;
+        float     nextWaveSec         = 0.0f;
+        int       wavesSpawned        = 0;
+        HangPhase hangPhase           = HangIdle;
+        float     hangPhaseT          = 0.0f;   // 0..1 progress inside active hangPhase
+        float     hangIdleRemSec      = 0.40f;  // wait timer in HangIdle before next accumulation starts
+        float     hangRuptureLenM     = 0.088f; // 6.8..12.2 cm viscoelastic spinnbarkeit break length
+        float     hangCurLenM         = 0.0f;   // live vertical filament length (meters)
+        float     hangRecoilStartLenM = 0.0f;   // severed upper filament length right at pinch-off
+        float     hangBulbRadM        = 0.0046f;// leading teardrop bulb radius (meters)
+        float     hangSeed            = 42.7f;
+        float     hangSideU           = 0.0f;   // small organic offset across labial cleft (meters)
+        float     hangFwdV            = 0.0f;   // small organic offset along labial cleft (meters)
+        float     hangWorldTop[3]     = {};     // live 3D attachment point on lowest labial rim
+        float     hangWorldMid[3]     = {};     // live 3D mid-filament joint (bowed by pendulum inertia)
+        float     hangWorldTip[3]     = {};     // live 3D leading teardrop tip (damped 3D pendulum inertia)
+        float     hangTipVel[3]       = {};     // live 3D velocity of hanging tip
+        bool      hangInitTip         = false;
+        bool      hangVisible         = false;
+        float     hangGroundZ         = -9999.0f;
+        float     hangGroundNorm[3]   = {0.0f, 0.0f, 1.0f};
+        float     hangGroundTimer     = 0.0f;
+        int       dropsPinched        = 0;
+        float     prevDepth01         = 1.0f;
+        bool      unpluggedSurge      = false;
+        int       lastPoseMode        = 0;      // 0=none, 1=supine, 2=doggy, 3=standing/side
+        float     lastPoseSwitchSec   = -10.0f; // hysteresis cooldown against rhythmic pelvic-thrust thrashing
+        int       poseReroutes        = 0;      // cap dynamic pose re-routes so rhythmic thrusting never loops forever
+        uint32_t  nextFlowId          = 8000u;
+
+        void reset() {
+            *this = VaginalCreampieState{};
+        }
+    };
+
+    // Sparse, pose-aware gravity-rolling sweat bead state (0..2 per major anatomical zone at high exertion!)
+    struct SweatRoller3D {
+        bool  active      = false;
+        float startU      = 0.0f;
+        float startV      = 0.0f;
+        float midU        = 0.0f;
+        float midV        = 0.0f;
+        float curU        = 0.0f;
+        float curV        = 0.0f;
+        float travelM     = 0.0f;
+        float maxTravelM  = 0.08f;
+        float radM        = 0.00125f;
+        float ageSec      = 0.0f;
+        float maxAgeSec   = 7.0f;
+        float cooldownSec = 2.0f;
+        float seed        = 1.0f;
+    };
+    static constexpr int kSweatZoneCount = 9;
+
     struct PedPhysRecord {
         Ped                        ped{};
         phys::PedCumState          cum{};
+        std::vector<SkinSplat3D>   splats;
+        VaginalCreampieState       creampie{};      // InternalVaginal reservoir (anchored to CumZone::Vulva / kVaginalSite)
+        VaginalCreampieState       analCreampie{};  // InternalAnal reservoir (anchored to CumZone::Perineum / kAnalSite)
         phys::SweatBlushState      sb{};
         phys::InflationState       infl{};
-        float                      waterCheckAccum = 0.0f;
-        float                      lastRoundDelta  = 0.0f;
-        float                      lastFatDelta    = 0.0f;
+        SweatRoller3D              sweatRollers[kSweatZoneCount][2]{};
+        bool                       upperUndressed   = false;
+        bool                       lowerUndressed   = false;
+        bool                       outerStripped    = false;
+        bool                       clearedNativeWet = false;
+        float                      sweatSeed        = 0.0f;
+        float                      waterCheckAccum  = 0.0f;
+        float                      lastRoundDelta   = 0.0f;
+        float                      lastFatDelta     = 0.0f;
     };
 
     static uint64_t pedKey(Ped p) {
@@ -662,6 +809,30 @@ public:
             spurtReceiverPed_[ev.actorIdx] = ev.partnerPed;
         }
 
+        // Seed pose-aware Vaginal or Anal Creampie reservoir immediately on internal climax!
+        if (phys::isInternalCumContext(ctx) && cfgEnableCumDecals_ &&
+            cin.hasPartner && ev.partnerPed.valid() && nat::doesEntityExist(ev.partnerPed)) {
+            PedPhysRecord& recvRec = getOrCreate(ev.partnerPed);
+            recvRec.ped = ev.partnerPed;
+            const bool isAnal = (ctx == phys::CumContext::InternalAnal);
+            auto& cp = isAnal ? recvRec.analCreampie : recvRec.creampie;
+            cp.active          = true;
+            cp.emitterActorIdx = ev.actorIdx;
+            cp.loadCount       = std::min(4, cp.loadCount + 1);
+            cp.reservoirVol    = std::clamp(cp.reservoirVol + 1.85f * cfgCumStrength_, 0.65f, 3.0f);
+            cp.elapsedSec      = 0.0f;
+            cp.nextWaveSec     = 0.42f;
+            cp.prevDepth01     = hasTip ? tip.depth01 : 0.75f;
+            cp.unpluggedSurge  = false;
+            if (cp.loadCount > 1) {
+                // Multi-climax stacking immediately boosts outflow waves
+                cp.wavesSpawned = std::min(cp.wavesSpawned, 1);
+            }
+            recvRec.cum.addDeposit(isAnal ? phys::CumZone::Perineum : phys::CumZone::Vulva,
+                                   0.72f * cfgCumStrength_, cfgCumDurationSec_);
+            applyPendingCumDecals(recvRec);
+        }
+
         // Pre-request PTFX asset dictionary so it's resident by first spurt
         if (cfgEnableCumEffects_) {
             ensurePtfxAssetRequested();
@@ -677,11 +848,72 @@ public:
     // Per-frame tick on scriptMain fiber. Runs BOTH during scenes and post-scene for smooth decay!
     // Returns true if any tracked ped was automatically washed by entering water.
     bool tick(float dtSec, const std::vector<ActiveActorPhysInput>& activeActors,
-              bool* outBellyMorphChanged = nullptr, int* outChangedActorSlot = nullptr) {
+              bool* outBellyMorphChanged = nullptr, int* outChangedActorSlot = nullptr,
+              ZonePoseQueryFn zoneQuery = nullptr) {
         if (outBellyMorphChanged) *outBellyMorphChanged = false;
         if (outChangedActorSlot)  *outChangedActorSlot  = -1;
         if (dtSec <= 0.0f) return false;
         const float dt = std::min(dtSec, 0.25f);
+
+        auto queryZoneFallback = [&](Ped ped, int zIdx, ZonePoseInfo& zp) -> bool {
+            if (zoneQuery && zoneQuery(ped, zIdx, zp)) return true;
+            if (!ped.valid() || !nat::doesEntityExist(ped)) return false;
+            const Vector3 rp = nat::getEntityCoords(ped);
+            const float hdgRad = nat::getEntityHeading(ped) * (phys::kPi / 180.0f);
+            const Vector3 pFwd{-std::sin(hdgRad), std::cos(hdgRad), 0.0f};
+            const Vector3 pRight{std::cos(hdgRad), std::sin(hdgRad), 0.0f};
+            const Vector3 pUp{0.0f, 0.0f, 1.0f};
+            zp.fwd   = pFwd;
+            zp.right = pRight;
+            zp.up    = pUp;
+            if (zIdx == 4) {
+                // Standing Left Inner Thigh fallback (det(T,B,N) = -1 matching kCubeVerts)
+                zp.pos   = {rp.x - pRight.x * 0.093f, rp.y - pRight.y * 0.093f, rp.z - 0.060f};
+                zp.fwd   = pRight;
+                zp.right = {-pFwd.x, -pFwd.y, 0.0f};
+                zp.up    = pUp;
+                return true;
+            }
+            if (zIdx == 10) {
+                // Standing Right Inner Thigh fallback
+                zp.pos   = {rp.x + pRight.x * 0.093f, rp.y + pRight.y * 0.093f, rp.z - 0.060f};
+                zp.fwd   = {-pRight.x, -pRight.y, 0.0f};
+                zp.right = pFwd;
+                zp.up    = pUp;
+                return true;
+            }
+            if (zIdx == 11) {
+                // Standing Vulva fallback (exact kVaginalSite relative to standing hipMid ~ rp.z - 0.060)
+                zp.pos   = {rp.x + pFwd.x * 0.022f, rp.y + pFwd.y * 0.022f, rp.z - 0.126f};
+                zp.right = pRight;
+                zp.fwd   = {-pFwd.x * 0.100f, -pFwd.y * 0.100f, -0.99499f};
+                zp.up    = { pFwd.x * 0.99499f, pFwd.y * 0.99499f, -0.100f};
+                return true;
+            }
+            if (zIdx == 12) {
+                // Standing Perineum fallback
+                zp.pos   = {rp.x - pFwd.x * 0.058f, rp.y - pFwd.y * 0.058f, rp.z - 0.106f};
+                zp.right = pRight;
+                zp.fwd   = {-pFwd.x * 0.720f, -pFwd.y * 0.720f, -0.69397f};
+                zp.up    = { pFwd.x * 0.69397f,  pFwd.y * 0.69397f, -0.720f};
+                return true;
+            }
+            float xOff = 0.0f, zOff = 0.0f;
+            switch (zIdx) {
+                case 0: zOff =  0.58f; break; // Face
+                case 1: zOff =  0.34f; break; // Chest
+                case 2: zOff =  0.14f; break; // Belly
+                case 3: zOff =  0.22f; break; // Back
+                case 5: zOff = -0.05f; break; // Pelvis
+                case 6: zOff =  0.46f; break; // Neck
+                case 7: zOff =  0.40f; xOff = -0.15f; break; // LeftShoulder
+                case 8: zOff =  0.40f; xOff =  0.15f; break; // RightShoulder
+                case 9: zOff =  0.60f; break; // Hair
+                default: zOff = 0.0f; break;
+            }
+            zp.pos = {rp.x + zp.right.x * xOff, rp.y + zp.right.y * xOff, rp.z + zOff};
+            return true;
+        };
 
         // 1. Advance active OCum climax spurt trackers
         for (int i = 0; i < ppa::kMaxActors; ++i) {
@@ -698,6 +930,7 @@ public:
                 Vector3 pos{};
                 float dir[3] = {0.0f, 1.0f, 0.15f};
                 if (hasTip) {
+                    // Exact urethra opening & axis from live MH_C_PenisTip telemetry (NO aim override!)
                     pos = Vector3{tip.tipPos[0], tip.tipPos[1], tip.tipPos[2]};
                     dir[0] = tip.tipDir[0];
                     dir[1] = tip.tipDir[1];
@@ -712,21 +945,13 @@ public:
                     pos.y += dir[1] * 0.25f;
                     pos.z += 0.10f;
                 }
-                emitCumPtfxBurst(pos, dir, res.burstScale);
+                Ped recvPed = spurtReceiverPed_[i];
+                const bool hasRecv = recvPed.valid() && nat::doesEntityExist(recvPed);
+                emitCumPtfxBurst(pos, dir, res.burstScale, i, hasRecv ? recvPed : Ped{});
             }
 
-            if (res.applyBodyDecal && cfgEnableCumDecals_ &&
-                spurtReceiverPed_[i].valid() && nat::doesEntityExist(spurtReceiverPed_[i])) {
-                PedPhysRecord& rec = getOrCreate(spurtReceiverPed_[i]);
-                rec.ped = spurtReceiverPed_[i];
-                const phys::CumZone z = phys::primaryZoneForContext(sp.context);
-                rec.cum.addDeposit(z, 0.65f * cfgCumStrength_, cfgCumDurationSec_);
-                // Secondary drip zone for chest/belly or facial
-                if (sp.context == phys::CumContext::ChestBelly) {
-                    rec.cum.addDeposit(phys::CumZone::Belly, 0.45f * cfgCumStrength_, cfgCumDurationSec_);
-                }
-                applyPendingCumDecals(rec);
-            }
+            // Both InternalVaginal (rec.creampie) and InternalAnal (rec.analCreampie) now run the full pose-aware
+            // viscoelastic creampie outflow + hanging filament + floor puddle reservoir pipeline (seeded in onClimaxEvent).
 
             if (res.applyWorldDecal && cfgEnableCumDecals_ &&
                 spurtEmitterPed_[i].valid() && nat::doesEntityExist(spurtEmitterPed_[i])) {
@@ -752,6 +977,247 @@ public:
             if (loopedPtfx_[i].remSec <= 0.0f) {
                 nat::stopParticleFxLooped(loopedPtfx_[i].handle);
                 loopedPtfx_.erase(loopedPtfx_.begin() + static_cast<ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+
+        // 1c. Sub-stepped 3D ballistic stream integration (exact dtFlight on delayed launch -> ZERO 12Hz clumping/zigzag,
+        //     ZERO tunneling through thin face/neck/shoulder anatomy!) + exact 10-zone 3D bone-surface & open-mouth collision!
+        for (size_t i = 0; i < droplets_.size();) {
+            auto& d = droplets_[i];
+            float dtRem = dt;
+            if (d.delaySec > 0.0f) {
+                if (d.delaySec >= dtRem) {
+                    d.delaySec -= dtRem;
+                    // Keep queued segments smoothly anchored slightly inside the live urethra tip (0.0mm launch gap!)
+                    if (d.emitterActorIdx >= 0 && d.emitterActorIdx < ppa::kMaxActors) {
+                        ppa::PenisTipTelemetry liveTip{};
+                        if (ppa::readPenisTip(d.emitterActorIdx, liveTip)) {
+                            d.pos[0] = d.prevPos[0] = liveTip.tipPos[0] - liveTip.tipDir[0] * 0.012f;
+                            d.pos[1] = d.prevPos[1] = liveTip.tipPos[1] - liveTip.tipDir[1] * 0.012f;
+                            d.pos[2] = d.prevPos[2] = liveTip.tipPos[2] - liveTip.tipDir[2] * 0.012f;
+                        }
+                    }
+                    ++i;
+                    continue;
+                }
+                // Launched mid-tick! Integrate ONLY the exact remaining flight time `dtRem = dt - delaySec` (strictly monotonic!)
+                dtRem = dt - d.delaySec;
+                d.delaySec = 0.0f;
+            }
+            d.age += dtRem;
+            if (d.age >= d.maxLife) {
+                droplets_.erase(droplets_.begin() + static_cast<ptrdiff_t>(i));
+                continue;
+            }
+
+            // Sub-step in <= 10ms slices (~1.5cm max travel per sub-step) so streams arc smoothly & NEVER tunnel!
+            const int nSub = std::clamp(static_cast<int>(std::ceil(dtRem / 0.010f)), 1, 16);
+            const float subDt = dtRem / static_cast<float>(nSub);
+            bool collided = false;
+
+            for (int sub = 0; sub < nSub && !collided; ++sub) {
+                d.prevPos[0] = d.pos[0];
+                d.prevPos[1] = d.pos[1];
+                d.prevPos[2] = d.pos[2];
+
+                const float drag = std::max(0.0f, 1.0f - 0.25f * subDt);
+                d.vel[0] *= drag;
+                d.vel[1] *= drag;
+                d.vel[2] = d.vel[2] * drag - 9.81f * subDt;
+                d.pos[0] += d.vel[0] * subDt;
+                d.pos[1] += d.vel[1] * subDt;
+                d.pos[2] += d.vel[2] * subDt;
+
+                // Test real 3D ballistic intersection against ALL 13 anatomical zones on BOTH primary target
+                // AND any other active scene actor (e.g., partner's thighs/pelvis/belly/face below a dripping vulva!)
+                if (d.age >= 0.014f) {
+                    static constexpr int kTestOrder[static_cast<size_t>(phys::CumZone::COUNT)] = {
+                        0, 9, 6, 7, 8, 1, 2, 3, 11, 12, 4, 10, 5
+                    };
+                    Ped candPeds[8]{};
+                    int candCount = 0;
+                    if (d.hasTarget && d.targetPed.valid() && nat::doesEntityExist(d.targetPed)) {
+                        candPeds[candCount++] = d.targetPed;
+                    }
+                    if (d.fromVulvaDrip) {
+                        for (size_t ai = 0; ai < activeActors.size() && candCount < 8; ++ai) {
+                            const Ped ap = activeActors[ai].ped;
+                            if (!ap.valid() || !nat::doesEntityExist(ap)) continue;
+                            bool dup = false;
+                            for (int ci = 0; ci < candCount; ++ci) {
+                                if (pedKey(candPeds[ci]) == pedKey(ap)) { dup = true; break; }
+                            }
+                            if (!dup) candPeds[candCount++] = ap;
+                        }
+                    }
+
+                    for (int ci = 0; ci < candCount && !collided; ++ci) {
+                        const Ped hitPed = candPeds[ci];
+                        const bool isSelfReceiver = (d.hasTarget && pedKey(hitPed) == pedKey(d.targetPed));
+                        for (int oi = 0; oi < static_cast<int>(phys::CumZone::COUNT); ++oi) {
+                            const int zIdx = kTestOrder[oi];
+                            if (d.fromVulvaDrip && isSelfReceiver && (zIdx == 11 || zIdx == 12)) continue;
+                            ZonePoseInfo zp{};
+                            if (!queryZoneFallback(hitPed, zIdx, zp)) continue;
+                            const auto& zspec = kZoneSpecs_[zIdx];
+                            const float nSign = zspec.invertNormal ? -1.0f : 1.0f;
+                            const float N[3]  = {zp.fwd.x * nSign,   zp.fwd.y * nSign,   zp.fwd.z * nSign};
+                            const float T[3]  = {zp.right.x * nSign, zp.right.y * nSign, zp.right.z * nSign};
+                            const float B[3]  = {zp.up.x,            zp.up.y,            zp.up.z};
+
+                            const float fwdDist = (zIdx == 0) ? zp.faceFwdDist : zspec.fwdOff;
+                            const float surfCx = zp.pos.x + zp.fwd.x * fwdDist + zp.up.x * zspec.upOff;
+                            const float surfCy = zp.pos.y + zp.fwd.y * fwdDist + zp.up.y * zspec.upOff;
+                            const float surfCz = zp.pos.z + zp.fwd.z * fwdDist + zp.up.z * zspec.upOff;
+
+                            const float rx = d.pos[0] - surfCx;
+                            const float ry = d.pos[1] - surfCy;
+                            const float rz = d.pos[2] - surfCz;
+                            const float locX = rx * T[0] + ry * T[1] + rz * T[2]; // meters along T
+                            const float locY = rx * B[0] + ry * B[1] + rz * B[2]; // meters along B
+                            if (std::fabs(locX) > zspec.halfU || std::fabs(locY) > zspec.halfV) continue;
+
+                            // Hair zone (9) catches draping locks around temples/cheek sides/forehead outside bare inner face!
+                            if (zIdx == 9) {
+                                if (std::fabs(locX) < 0.056f && locY > -0.075f && locY < 0.062f) continue;
+                            }
+
+                            const float locZ = rx * N[0] + ry * N[1] + rz * N[2]; // meters along N
+                            const float jawTaper = (zIdx == 0) ? (1.0f - 0.28f * std::clamp(-locY / 0.090f, 0.0f, 1.0f)) : 1.0f;
+                            const float Rx = std::max(0.035f, zspec.Rx * jawTaper);
+                            const float Ry = std::max(0.045f, zspec.Ry);
+                            const float ax = std::clamp(locX / Rx, -1.18f, 1.18f);
+                            const float ay = std::clamp(locY / Ry, -0.95f, 0.95f);
+                            const float surfN = -(Rx * (1.0f - std::cos(ax)) + Ry * (1.0f - std::cos(ay)) * 0.45f);
+
+                            if (locZ <= surfN + 0.024f && locZ >= surfN - 0.135f) {
+                                const phys::CumZone hitZone = static_cast<phys::CumZone>(zIdx);
+                                if (cfgEnableCumDecals_) {
+                                    const float sx = std::sin(ax), cxA = std::cos(ax);
+                                    const float sy = std::sin(ay), cyA = std::cos(ay);
+                                    float lN[3] = {sx, sy * 0.50f + zspec.upNormalTilt, cxA * cyA};
+                                    const float lnLen = std::sqrt(lN[0]*lN[0] + lN[1]*lN[1] + lN[2]*lN[2]);
+                                    if (lnLen > 1e-4f) { lN[0] /= lnLen; lN[1] /= lnLen; lN[2] /= lnLen; }
+                                    else               { lN[0] = 0.0f; lN[1] = 0.0f; lN[2] = 1.0f; }
+
+                                    float lB[3] = {-lN[1]*lN[0], 1.0f - lN[1]*lN[1], -lN[1]*lN[2]};
+                                    const float lbLen = std::sqrt(lB[0]*lB[0] + lB[1]*lB[1] + lB[2]*lB[2]);
+                                    if (lbLen > 1e-4f) { lB[0] /= lbLen; lB[1] /= lbLen; lB[2] /= lbLen; }
+                                    else               { lB[0] = 0.0f; lB[1] = 1.0f; lB[2] = 0.0f; }
+
+                                    float lT[3] = {
+                                        lB[1]*lN[2] - lB[2]*lN[1],
+                                        lB[2]*lN[0] - lB[0]*lN[2],
+                                        lB[0]*lN[1] - lB[1]*lN[0]
+                                    };
+                                    const float ltLen = std::sqrt(lT[0]*lT[0] + lT[1]*lT[1] + lT[2]*lT[2]);
+                                    if (ltLen > 1e-4f) { lT[0] /= ltLen; lT[1] /= ltLen; lT[2] /= ltLen; }
+                                    else               { lT[0] = 1.0f; lT[1] = 0.0f; lT[2] = 0.0f; }
+
+                                    const float wT[3] = {
+                                        T[0]*lT[0] + B[0]*lT[1] + N[0]*lT[2],
+                                        T[1]*lT[0] + B[1]*lT[1] + N[1]*lT[2],
+                                        T[2]*lT[0] + B[2]*lT[1] + N[2]*lT[2]
+                                    };
+                                    const float wB[3] = {
+                                        T[0]*lB[0] + B[0]*lB[1] + N[0]*lB[2],
+                                        T[1]*lB[0] + B[1]*lB[1] + N[1]*lB[2],
+                                        T[2]*lB[0] + B[2]*lB[1] + N[2]*lB[2]
+                                    };
+
+                                    float sDirU = d.vel[0] * wT[0] + d.vel[1] * wT[1] + d.vel[2] * wT[2];
+                                    float sDirV = d.vel[0] * wB[0] + d.vel[1] * wB[1] + d.vel[2] * wB[2];
+                                    const float sLen = std::sqrt(sDirU * sDirU + sDirV * sDirV);
+                                    if (sLen > 1e-3f) { sDirU /= sLen; sDirV /= sLen; }
+                                    else              { sDirU = 0.0f;  sDirV = -1.0f; }
+
+                                    const float dropMass = (d.streamId == 0)
+                                                               ? 0.18f
+                                                               : std::clamp(0.55f + d.radius * 55.0f, 0.58f, 1.05f);
+
+                                    // Open-mouth facial integration: stream enters open mouth cavity instead of floating across it!
+                                    bool wentInsideMouth = false;
+                                    if (hitZone == phys::CumZone::Face && zp.mouthOpen01 > 0.10f && zp.mouthOpenRadM > 0.008f) {
+                                        const float mdx = d.pos[0] - zp.mouthWorldPos.x;
+                                        const float mdy = d.pos[1] - zp.mouthWorldPos.y;
+                                        const float mdz = d.pos[2] - zp.mouthWorldPos.z;
+                                        const float mDist = std::sqrt(mdx*mdx + mdy*mdy + mdz*mdz);
+                                        if (mDist < zp.mouthOpenRadM * 1.15f) {
+                                            wentInsideMouth = true;
+                                            if ((d.segIdx % 3) == 1) {
+                                                PedPhysRecord& rec = getOrCreate(hitPed);
+                                                rec.ped = hitPed;
+                                                const float lipY = std::clamp(zp.mouthLocalV * 0.088f - zp.mouthOpenRadM * 1.10f, -0.078f, 0.01f);
+                                                const float lipX = std::clamp(locX * 0.65f, -0.025f, 0.025f);
+                                                const float idT[3] = {1.0f, 0.0f, 0.0f}, idB[3] = {0.0f, 1.0f, 0.0f}, idN[3] = {0.0f, 0.0f, 1.0f};
+                                                addRealImpactSplat(rec, phys::CumZone::Face, lipX, lipY, -0.004f,
+                                                                   idT, idB, idN, 0.0052f, 0.0f, -1.0f,
+                                                                   1.0f, zp.mouthOpen01, 0.68f, d.streamId);
+                                                rec.cum.addDeposit(hitZone, 0.14f * cfgCumStrength_, cfgCumDurationSec_);
+                                                applyPendingCumDecals(rec);
+                                            }
+                                        }
+                                    }
+
+                                    if (!wentInsideMouth) {
+                                        PedPhysRecord& rec = getOrCreate(hitPed);
+                                        rec.ped = hitPed;
+                                        const float hitX = std::clamp(locX, -zspec.halfU * 0.92f, zspec.halfU * 0.92f);
+                                        const float hitY = std::clamp(locY, -zspec.halfV * 0.92f, zspec.halfV * 0.92f);
+                                        if (d.fromVulvaDrip) {
+                                            // Viscoelastic drop impact onto own lower body OR partner's body:
+                                            // flattens smoothly over 0.22s into a glossy marbled blob & glides downhill!
+                                            addCreampieFlowSplat(rec, hitZone, hitX, hitY, surfN,
+                                                                 sDirU, sDirV,
+                                                                 std::clamp(d.radius * 1.45f, 0.0052f, 0.0085f),
+                                                                 std::clamp(0.95f * cfgCumStrength_, 0.65f, 1.65f),
+                                                                 0.22f);
+                                            rec.cum.addDeposit(hitZone, 0.24f * cfgCumStrength_, cfgCumDurationSec_);
+                                            applyPendingCumDecals(rec);
+                                        } else {
+                                            const float mouthYM = zp.mouthLocalV * 0.088f;
+                                            const float jawW = (hitZone == phys::CumZone::Face && hitY < mouthYM - 0.004f)
+                                                                   ? std::clamp((mouthYM - hitY) * 35.0f, 0.0f, 1.0f)
+                                                                   : 0.0f;
+                                            addRealImpactSplat(rec, hitZone, hitX, hitY, surfN,
+                                                               lT, lB, lN, d.radius,
+                                                               sDirU, sDirV, jawW, zp.mouthOpen01, dropMass, d.streamId);
+                                            rec.cum.addDeposit(hitZone, 0.18f * cfgCumStrength_, cfgCumDurationSec_);
+                                            applyPendingCumDecals(rec);
+                                        }
+                                    }
+                                }
+                                collided = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // Real 3D Floor / Ground Impact -> transforms smoothly into a glossy 3D Linear HDR puddle!
+                if (!collided && d.fromVulvaDrip && cfgEnableCumDecals_ &&
+                    d.groundZ > -9000.0f && d.pos[2] <= d.groundZ + 0.014f) {
+                    const float hitPos[3] = {d.pos[0], d.pos[1], d.groundZ};
+                    addOrMergeGroundPuddle(hitPos, d.groundNorm, d.radius);
+                    collided = true;
+                    break;
+                }
+            }
+            if (collided) {
+                droplets_.erase(droplets_.begin() + static_cast<ptrdiff_t>(i));
+                continue;
+            }
+            ++i;
+        }
+
+        // 1d. Age & expire 3D world-space floor puddles
+        for (size_t i = 0; i < groundPuddles_.size();) {
+            groundPuddles_[i].ageSec       += dt;
+            groundPuddles_[i].impactAgeSec += dt;
+            if (groundPuddles_[i].ageSec >= groundPuddles_[i].maxLifeSec) {
+                groundPuddles_.erase(groundPuddles_.begin() + static_cast<ptrdiff_t>(i));
             } else {
                 ++i;
             }
@@ -805,20 +1271,170 @@ public:
             sbi.blushEnabled  = cfgEnableBlush_;
             sbi.blushStrength = cfgBlushStrength_;
             if (inScene) {
-                const auto& a    = activeActors[actIt->second];
-                sbi.isClimaxing  = a.isClimaxing;
-                sbi.isAfterglow  = a.isAfterglow;
-                sbi.isIdlePose   = a.isIdlePose;
-                sbi.excitement01 = a.excitement01;
-                sbi.stamina01    = a.stamina01;
-                sbi.displaySpeed = a.displaySpeed;
+                const auto& a       = activeActors[actIt->second];
+                sbi.isClimaxing     = a.isClimaxing;
+                sbi.isAfterglow     = a.isAfterglow;
+                sbi.isIdlePose      = a.isIdlePose;
+                sbi.excitement01    = a.excitement01;
+                sbi.stamina01       = a.stamina01;
+                sbi.displaySpeed    = a.displaySpeed;
+                rec.upperUndressed  = a.upperUndressed;
+                rec.lowerUndressed  = a.lowerUndressed;
+                rec.outerStripped   = a.outerStripped;
+            }
+            if (rec.sweatSeed <= 0.001f) {
+                rec.sweatSeed = 1.0f + static_cast<float>((pedKey(rec.ped) * 2654435761ull) & 0xFFFFu) * (100.0f / 65535.0f);
             }
             phys::stepSweatBlush(rec.sb, sbi, dt);
             applySweatAndBlushNatives(rec, inWater);
+            if (cfgEnableSweat_ && rec.sb.sweat01 > 0.48f) {
+                stepSweatRollers(rec, dt, queryZoneFallback);
+            } else {
+                for (int sz = 0; sz < kSweatZoneCount; ++sz) {
+                    rec.sweatRollers[sz][0].active = false;
+                    rec.sweatRollers[sz][1].active = false;
+                }
+            }
 
-            // Cum drying decay
+            // Cum drying decay, pose-aware vaginal & anal creampie outflow & real-gravity drip integration on bone-locked splats
+            if (rec.creampie.active) {
+                stepVaginalCreampie(rec, dt, inScene, queryZoneFallback);
+            }
+            if (rec.analCreampie.active) {
+                stepAnalCreampie(rec, dt, inScene, queryZoneFallback);
+            }
             if (rec.cum.tickDecay(dt)) {
                 clearPedCumDecals(rec);
+            }
+            if (!rec.splats.empty()) {
+                ZonePoseInfo cachedZp[static_cast<size_t>(phys::CumZone::COUNT)]{};
+                bool         hasZp[static_cast<size_t>(phys::CumZone::COUNT)]{};
+                bool         spawnPerineumHandoff = false;
+                float        handoffU = 0.0f;
+                for (size_t si = 0; si < rec.splats.size();) {
+                    auto& s = rec.splats[si];
+                    s.ageSec += dt;
+                    if (s.ageSec >= s.maxLifeSec) {
+                        rec.splats.erase(rec.splats.begin() + static_cast<ptrdiff_t>(si));
+                        continue;
+                    }
+                    const int zIdx = static_cast<int>(s.zone);
+                    if (!hasZp[zIdx]) {
+                        hasZp[zIdx] = queryZoneFallback(rec.ped, zIdx, cachedZp[zIdx]);
+                    }
+                    if (hasZp[zIdx] && s.ageSec > 0.10f && (s.flags & ocum_gfx::kFluidFlagHair) == 0u) {
+                        const auto& zp    = cachedZp[zIdx];
+                        const auto& zspec = kZoneSpecs_[zIdx];
+                        const float nSign = zspec.invertNormal ? -1.0f : 1.0f;
+                        const float zN[3] = {zp.fwd.x * nSign,   zp.fwd.y * nSign,   zp.fwd.z * nSign};
+                        const float zT[3] = {zp.right.x * nSign, zp.right.y * nSign, zp.right.z * nSign};
+                        const float zB[3] = {zp.up.x,            zp.up.y,            zp.up.z};
+                        // Live world tangent plane of this curved OBB deposit!
+                        const float wT[3] = {
+                            zT[0]*s.locT[0] + zB[0]*s.locT[1] + zN[0]*s.locT[2],
+                            zT[1]*s.locT[0] + zB[1]*s.locT[1] + zN[1]*s.locT[2],
+                            zT[2]*s.locT[0] + zB[2]*s.locT[1] + zN[2]*s.locT[2]
+                        };
+                        const float wB[3] = {
+                            zT[0]*s.locB[0] + zB[0]*s.locB[1] + zN[0]*s.locB[2],
+                            zT[1]*s.locB[0] + zB[1]*s.locB[1] + zN[1]*s.locB[2],
+                            zT[2]*s.locB[0] + zB[2]*s.locB[1] + zN[2]*s.locB[2]
+                        };
+                        // Project world gravity (0, 0, -1) into the live 3D tangent plane
+                        const float gU = -wT[2];
+                        const float gV = -wB[2];
+                        const float gSlope = std::sqrt(gU * gU + gV * gV);
+                        const bool  isCreampieFlow = (s.flags & ocum_gfx::kFluidFlagCreampieFlow) != 0u;
+                        const bool  isCreampiePool = (s.flags & ocum_gfx::kFluidFlagCreampiePool) != 0u;
+
+                        // Active vaginal/anal reservoir feeds young creampie outflow rivulets so they glide continuously downhill!
+                        if (isCreampieFlow && s.ageSec < 18.0f) {
+                            auto& srcRes = (s.zone == phys::CumZone::Perineum && rec.analCreampie.active)
+                                               ? rec.analCreampie
+                                               : (rec.creampie.active ? rec.creampie : rec.analCreampie);
+                            if (srcRes.active && srcRes.reservoirVol > 0.04f) {
+                                const float feed = std::min(srcRes.reservoirVol, 0.24f * dt);
+                                s.mass = std::min(2.4f, s.mass + feed * 1.45f);
+                                srcRes.reservoirVol = std::max(0.0f, srcRes.reservoirVol - feed * 0.12f);
+                            }
+                        }
+
+                        // Mass-conserving curved viscous rivulet physics (exact v6.2 + v7.3 creampie calibration):
+                        if (!isCreampiePool && gSlope > 0.16f && zspec.maxDripM > 0.005f) {
+                            const float yieldMass = (isCreampieFlow ? 0.24f : 0.34f) / std::max(gSlope, 0.25f);
+                            float zoneMaxDrip = zspec.maxDripM;
+                            if (zIdx == 0) {
+                                const float availDown = std::clamp(s.anchorB - (-0.082f), 0.012f, zspec.maxDripM);
+                                zoneMaxDrip = std::min(zoneMaxDrip, availDown);
+                            } else if (zIdx == 11) {
+                                // Vulva rivulet runs cleanly to posterior/anterior cleft edge before handing off to Perineum/Thighs
+                                zoneMaxDrip = std::min(zoneMaxDrip, 0.056f);
+                            } else if ((zIdx == 4 || zIdx == 10) && std::fabs(wB[2]) < 0.45f) {
+                                // Horizontal flexed thigh (Doggy): stop cleanly at the steep lower-medial thigh rim (ZERO grazing underside smear!)
+                                zoneMaxDrip = std::min(zoneMaxDrip, 0.032f);
+                            }
+                            if (s.mass > yieldMass && s.dripDistM < zoneMaxDrip) {
+                                s.flags |= ocum_gfx::kFluidFlagHasDrip;
+                                const float excess = s.mass - yieldMass;
+                                float dirU = gU / gSlope;
+                                float dirV = gV / gSlope;
+                                // Keep cylindrical inner-thigh rivulets hugging the curved thigh skin!
+                                // - Vertical/diagonal legs (Standing, |wB.z| >= 0.45): gravity runs along B -> clamp horizontal U.
+                                // - Horizontal flexed legs (Doggy, |wB.z| < 0.45): T IS the vertical gravity axis -> curve cleanly 2.6cm down steep medial wall!
+                                if (zIdx == 4 || zIdx == 10) {
+                                    if (std::fabs(wB[2]) >= 0.45f) {
+                                        dirU = std::clamp(dirU * 0.28f, -0.26f, 0.26f);
+                                    } else {
+                                        dirV = std::clamp(dirV * 0.45f, -0.38f, 0.38f);
+                                    }
+                                    const float dn = std::sqrt(dirU * dirU + dirV * dirV);
+                                    if (dn > 1e-4f) { dirU /= dn; dirV /= dn; }
+                                }
+                                const float maxSpd = isCreampieFlow ? 0.042f : 0.055f;
+                                const float spdMps = std::min(maxSpd, (isCreampieFlow ? 0.030f : 0.036f) * excess * gSlope);
+                                const float ds     = spdMps * dt;
+                                s.dripEndU  += dirU * ds;
+                                s.dripEndV  += dirV * ds;
+                                if (zIdx == 4 || zIdx == 10) {
+                                    if (std::fabs(wB[2]) >= 0.45f) {
+                                        s.dripEndU = std::clamp(s.dripEndU, -0.026f, 0.026f);
+                                    } else {
+                                        s.dripEndU = std::clamp(s.dripEndU, -0.026f, 0.026f);
+                                        s.dripEndV = std::clamp(s.dripEndV, -0.024f, 0.024f);
+                                    }
+                                }
+                                s.dripDistM += ds;
+                                // Gentle organic lateral meander along curved anatomy
+                                const float curveOff = std::sin(s.seed * 3.7f) * std::min(s.dripDistM * 0.16f, 0.008f);
+                                s.dripMidU = 0.5f * (s.p0U + s.dripEndU) - dirV * curveOff;
+                                s.dripMidV = 0.5f * (s.p0V + s.dripEndV) + dirU * curveOff;
+                                // Spend fluid mass to lay down the viscous trail behind the head!
+                                const float trailCostPerMeter = isCreampieFlow
+                                                                    ? (4.2f + 95.0f * s.coreRadM)
+                                                                    : (8.2f + 160.0f * s.coreRadM);
+                                s.mass = std::max(0.0f, s.mass - ds * trailCostPerMeter);
+                                // Generous OBB tangent margin so hanging teardrop head is NEVER boxFade-clipped!
+                                s.hx = std::max(s.hx, std::fabs(s.dripEndU) + 0.034f);
+                                s.hy = std::max(s.hy, std::fabs(s.dripEndV) + 0.038f);
+                                const float maxHz = (zIdx == 4 || zIdx == 10) ? 0.046f : zspec.baseHz;
+                                s.hz = std::min(maxHz, std::max(s.hz, 0.026f + s.dripDistM * 0.18f));
+                            }
+                            // Seamless Vulva -> Perineum wrap handoff when supine gravity pulls fluid posteriorly!
+                            if (zIdx == 11 && isCreampieFlow && !s.handedOff && (s.anchorB + s.dripEndV) < -0.026f) {
+                                s.handedOff = true;
+                                spawnPerineumHandoff = true;
+                                handoffU = std::clamp(s.anchorT + s.dripEndU, -0.022f, 0.022f);
+                            }
+                        }
+                    }
+                    ++si;
+                }
+                if (spawnPerineumHandoff) {
+                    addCreampieFlowSplat(rec, phys::CumZone::Perineum, handoffU, 0.044f, 0.0f,
+                                         0.0f, -1.0f, 0.0068f, std::clamp(1.35f * cfgCumStrength_, 0.90f, 2.2f), 0.70f);
+                    rec.cum.addDeposit(phys::CumZone::Perineum, 0.45f * cfgCumStrength_, cfgCumDurationSec_);
+                    applyPendingCumDecals(rec);
+                }
             }
 
             // OInflation step & CrExpressions belly morph application
@@ -852,7 +1468,7 @@ public:
             }
 
             // Prune completely cooled/clean post-scene peds
-            if (!inScene && !rec.cum.hasAny() && !rec.sb.isActive() && !rec.infl.isActive()) {
+            if (!inScene && !rec.cum.hasAny() && !rec.creampie.active && !rec.analCreampie.active && !rec.sb.isActive() && !rec.infl.isActive()) {
                 toErase.push_back(kv.first);
             }
         }
@@ -880,7 +1496,7 @@ public:
         if (!ped.valid() || !nat::doesEntityExist(ped)) return 0;
         nat::clearPedEnvDirt(ped);
         nat::clearPedBloodDamage(ped);
-        nat::setPedSweat(ped, 0.0f);
+        nat::clearPedSweat(ped);
         nat::clearPedWetness(ped);
         nat::setPedHeadOverlay(ped, 5 /*Blush*/, 255 /*None*/, 0.0f);
 
@@ -888,6 +1504,11 @@ public:
         if (it != records_.end()) {
             clearPedCumDecals(it->second);
             it->second.sb.reset();
+            it->second.clearedNativeWet = false;
+            for (int sz = 0; sz < kSweatZoneCount; ++sz) {
+                it->second.sweatRollers[sz][0] = SweatRoller3D{};
+                it->second.sweatRollers[sz][1] = SweatRoller3D{};
+            }
             if (resetInflation) {
                 it->second.infl.reset();
                 it->second.lastRoundDelta = 0.0f;
@@ -916,6 +1537,11 @@ public:
             nat::stopParticleFxLooped(lp.handle);
         }
         loopedPtfx_.clear();
+        droplets_.clear();
+        groundPuddles_.clear();
+#if !defined(OSTIM_PENGVIN)
+        ocum_gfx::D3D12FluidRenderer::instance().clearFrame();
+#endif
         for (auto& sp : spurts_) sp.stop();
         if (resetInflation) {
             records_.clear();
@@ -946,7 +1572,737 @@ public:
         outCumLayers   = it->second.cum.totalLayers();
     }
 
+    bool hasActive3DFluidVisuals() const {
+        if (!droplets_.empty() || !groundPuddles_.empty()) return true;
+        for (const auto& kv : records_) {
+            if (!kv.second.splats.empty() || kv.second.cum.hasAny() ||
+                kv.second.creampie.hangVisible || kv.second.analCreampie.hangVisible) {
+                return true;
+            }
+            if (cfgEnableSweat_ && kv.second.sb.sweat01 > 0.05f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+#if !defined(OSTIM_PENGVIN)
+    // Publishes live 3D volumetric liquid streams + droplets + deferred 3D OBB deposits to D3D12FluidRenderer (v6.2).
+    // MUST be called on scriptMain fiber.
+    void publishD3D12Frame(const Vector3& camPos, const Vector3& camRot, float fovDeg, bool rotIsDeg,
+                           float nearClip, float farClip,
+                           int clockHour, int clockMin = 0, bool isInterior = false,
+                           const Vector3* sceneLightPos = nullptr, float sceneLightRange = 0.0f,
+                           float sceneLightBoost = 0.0f, float timeSec = 0.0f,
+                           ZonePoseQueryFn zoneQuery = nullptr, ActorSlotQueryFn slotQuery = nullptr) {
+        auto& r = ocum_gfx::D3D12FluidRenderer::instance();
+        if (!r.isInstalled()) return;
+        if (!hasActive3DFluidVisuals()) {
+            r.clearFrame();
+            return;
+        }
+        if (!std::isfinite(camPos.x + camPos.y + camPos.z + camRot.x + camRot.y + camRot.z)) return;
+        if (!std::isfinite(fovDeg) || fovDeg < 10.0f || fovDeg > 140.0f) fovDeg = 55.0f;
+
+        const float k     = rotIsDeg ? (phys::kPi / 180.0f) : 1.0f;
+        const float pitch = camRot.x * k;
+        const float roll  = camRot.y * k;
+        const float yaw   = camRot.z * k;
+        const float cp = std::cos(pitch), sp = std::sin(pitch);
+        const float cy = std::cos(yaw),   sy = std::sin(yaw);
+        const float cr = std::cos(roll),  sr = std::sin(roll);
+
+        // Exact RAGE camera basis matching cam_perframe_hook.h (rotation order 2 = ZXY: +X right, +Y fwd, +Z up)
+        const float fwd[3]    = {-sy * cp, cy * cp, sp};
+        const float right0[3] = {cy, sy, 0.0f};
+        const float up0[3]    = {sy * sp, -cy * sp, cp};
+        const float right[3]  = {right0[0] * cr - up0[0] * sr, right0[1] * cr - up0[1] * sr, right0[2] * cr - up0[2] * sr};
+        const float up[3]     = {up0[0] * cr + right0[0] * sr, up0[1] * cr + right0[1] * sr, up0[2] * cr + right0[2] * sr};
+
+        ocum_gfx::FluidCamState camState{};
+        camState.pos[0]   = camPos.x; camState.pos[1]   = camPos.y; camState.pos[2]   = camPos.z;
+        camState.right[0] = right[0]; camState.right[1] = right[1]; camState.right[2] = right[2];
+        camState.up[0]    = up[0];    camState.up[1]    = up[1];    camState.up[2]    = up[2];
+        camState.fwd[0]   = fwd[0];   camState.fwd[1]   = fwd[1];   camState.fwd[2]   = fwd[2];
+        camState.fovDeg   = fovDeg;
+        camState.nearClip = std::clamp(nearClip, 0.005f, 5.0f);
+        camState.farClip  = std::clamp(farClip,  50.0f,  100000.0f);
+        camState.valid    = true;
+
+        ocum_gfx::FluidFrameCB cb{};
+        cb.camPosCount[0] = camPos.x; cb.camPosCount[1] = camPos.y; cb.camPosCount[2] = camPos.z;
+        cb.camRightFov[0] = right[0]; cb.camRightFov[1] = right[1]; cb.camRightFov[2] = right[2]; cb.camRightFov[3] = 16.0f / 9.0f;
+        cb.camUpTime[0]   = up[0];    cb.camUpTime[1]   = up[1];    cb.camUpTime[2]   = up[2];    cb.camUpTime[3]   = timeSec;
+
+        // Physically-calibrated LINEAR solar/moonlight/interior lighting (exact v6.2 offline preview calibration!)
+        const float hourF = std::clamp(static_cast<float>(clockHour) + static_cast<float>(clockMin) / 60.0f, 0.0f, 24.0f);
+        const bool isNight  = (hourF < 5.75f || hourF >= 20.5f);
+        const bool isSunset = (hourF >= 17.5f && hourF < 20.5f) || (hourF >= 5.75f && hourF < 8.0f);
+        if (isInterior) {
+            cb.lightDirInt[0] = 0.15f; cb.lightDirInt[1] = 0.20f; cb.lightDirInt[2] = 0.96f; cb.lightDirInt[3] = 0.65f;
+            cb.skyColor[0]    = 0.58f; cb.skyColor[1]    = 0.55f; cb.skyColor[2]    = 0.50f; cb.skyColor[3]    = 0.32f;
+            cb.groundColor[0] = 0.22f; cb.groundColor[1] = 0.18f; cb.groundColor[2] = 0.15f; cb.groundColor[3] = sceneLightBoost;
+        } else if (isNight) {
+            // Dim moonlight matching verified v6.2 04_night_moonlight (zero self-glow, zero dark mud!)
+            cb.lightDirInt[0] = 0.25f; cb.lightDirInt[1] = 0.35f; cb.lightDirInt[2] = 0.90f; cb.lightDirInt[3] = 0.16f;
+            cb.skyColor[0]    = 0.12f; cb.skyColor[1]    = 0.16f; cb.skyColor[2]    = 0.28f; cb.skyColor[3]    = 0.12f;
+            cb.groundColor[0] = 0.04f; cb.groundColor[1] = 0.04f; cb.groundColor[2] = 0.06f; cb.groundColor[3] = sceneLightBoost;
+        } else {
+            const float dayT  = std::clamp((hourF - 6.0f) / 14.0f, 0.0f, 1.0f);
+            const float sunAz = (0.5f - dayT) * phys::kPi;
+            const float sunEl = std::max(0.22f, std::sin(dayT * phys::kPi) * 1.18f);
+            const float ce    = std::cos(sunEl);
+            float lx = std::sin(sunAz) * ce;
+            float ly = -std::cos(sunAz) * ce * 0.85f;
+            float lz = std::sin(sunEl);
+            const float llen = std::sqrt(lx*lx + ly*ly + lz*lz);
+            if (llen > 1e-4f) { lx /= llen; ly /= llen; lz /= llen; }
+            cb.lightDirInt[0] = lx;
+            cb.lightDirInt[1] = ly;
+            cb.lightDirInt[2] = lz;
+            if (isSunset) {
+                cb.lightDirInt[3] = 1.05f;
+                cb.skyColor[0]    = 0.90f; cb.skyColor[1]    = 0.62f; cb.skyColor[2]    = 0.44f; cb.skyColor[3]    = 0.38f;
+                cb.groundColor[0] = 0.34f; cb.groundColor[1] = 0.24f; cb.groundColor[2] = 0.18f; cb.groundColor[3] = sceneLightBoost;
+            } else {
+                cb.lightDirInt[3] = 1.35f;
+                cb.skyColor[0]    = 0.68f; cb.skyColor[1]    = 0.82f; cb.skyColor[2]    = 1.00f; cb.skyColor[3]    = 0.42f;
+                cb.groundColor[0] = 0.34f; cb.groundColor[1] = 0.28f; cb.groundColor[2] = 0.23f; cb.groundColor[3] = sceneLightBoost;
+            }
+        }
+        if (sceneLightPos && sceneLightRange > 0.1f) {
+            cb.sceneLightPos[0] = sceneLightPos->x;
+            cb.sceneLightPos[1] = sceneLightPos->y;
+            cb.sceneLightPos[2] = sceneLightPos->z;
+            cb.sceneLightPos[3] = sceneLightRange;
+        }
+
+        ocum_gfx::FluidPrimSyncMeta syncMeta[ocum_gfx::kMaxFluidPrimitives]{};
+        int count = 0;
+
+        // 0. Pack OSweat v2.0 3D Bone-Locked Anatomical Sweat OBBs FIRST (`kind = 3.0`, drawn UNDER OCum!)
+        float maxActiveSweat01 = 0.0f;
+        if (cfgEnableSweat_) {
+            for (const auto& kv : records_) {
+                const auto& rec = kv.second;
+                if (rec.sb.sweat01 <= 0.05f || !rec.ped.valid() || !nat::doesEntityExist(rec.ped)) continue;
+                maxActiveSweat01 = std::max(maxActiveSweat01, rec.sb.sweat01);
+
+                const int pedSlotIdx = slotQuery ? slotQuery(rec.ped) : -1;
+                const float hdgRad = nat::getEntityHeading(rec.ped) * (phys::kPi / 180.0f);
+                const float pFwd[3] = {-std::sin(hdgRad), std::cos(hdgRad), 0.0f};
+                const float pRight[3] = {std::cos(hdgRad), std::sin(hdgRad), 0.0f};
+                const Vector3 entPos = nat::getEntityCoords(rec.ped);
+
+                for (int sz = 0; sz < kSweatZoneCount; ++sz) {
+                    if (count >= 64 || count >= ocum_gfx::kMaxFluidPrimitives) break;
+                    const auto& sw = kSweatZoneTable_[sz];
+                    if (sw.reqUpper && !rec.upperUndressed) continue;
+                    if (sw.reqOuter && !rec.outerStripped && !rec.upperUndressed) continue;
+                    if (sw.reqLower && !rec.lowerUndressed) continue;
+
+                    const float zoneSw = std::clamp(rec.sb.sweat01 * sw.regionWeight, 0.0f, 1.0f);
+                    if (zoneSw <= 0.05f) continue;
+
+                    const int zIdx = static_cast<int>(sw.zone);
+                    const auto& zspec = kZoneSpecs_[zIdx];
+                    ZonePoseInfo zp{};
+                    if (!(zoneQuery && zoneQuery(rec.ped, zIdx, zp))) {
+                        zp.pos   = entPos;
+                        zp.pos.z += (zIdx == 0 ? 0.58f : (zIdx == 1 ? 0.34f : (zIdx == 2 ? 0.14f :
+                                    (zIdx == 3 ? 0.22f : (zIdx == 6 ? 0.46f : (zIdx == 7 || zIdx == 8 ? 0.40f : -0.06f))))));
+                        zp.fwd   = {pFwd[0], pFwd[1], 0.0f};
+                        zp.right = {pRight[0], pRight[1], 0.0f};
+                        zp.up    = {0.0f, 0.0f, 1.0f};
+                    }
+                    if (zIdx == 0 && zp.mouthOpenRadM > 0.002f && cb.faceMouth[3] <= 0.0f) {
+                        cb.faceMouth[0] = zp.mouthWorldPos.x;
+                        cb.faceMouth[1] = zp.mouthWorldPos.y;
+                        cb.faceMouth[2] = zp.mouthWorldPos.z;
+                        cb.faceMouth[3] = zp.mouthOpenRadM;
+                    }
+
+                    const float nSign = zspec.invertNormal ? -1.0f : 1.0f;
+                    const float zN[3] = {zp.fwd.x * nSign,   zp.fwd.y * nSign,   zp.fwd.z * nSign};
+                    const float zT[3] = {zp.right.x * nSign, zp.right.y * nSign, zp.right.z * nSign};
+                    const float zB[3] = {zp.up.x,            zp.up.y,            zp.up.z};
+
+                    const float fwdDist = (zIdx == 0) ? zp.faceFwdDist : zspec.fwdOff;
+                    const float obbCx = zp.pos.x + zp.fwd.x * fwdDist + zp.up.x * zspec.upOff + zB[0] * sw.offB + zN[0] * sw.offN;
+                    const float obbCy = zp.pos.y + zp.fwd.y * fwdDist + zp.up.y * zspec.upOff + zB[1] * sw.offB + zN[1] * sw.offN;
+                    const float obbCz = zp.pos.z + zp.fwd.z * fwdDist + zp.up.z * zspec.upOff + zB[2] * sw.offB + zN[2] * sw.offN;
+
+                    const float ddx = obbCx - camPos.x, ddy = obbCy - camPos.y, ddz = obbCz - camPos.z;
+                    const float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                    if (dist > 6.5f || dist < 0.04f) continue;
+
+                    const int primIdx = count++;
+                    auto& g = cb.prims[primIdx];
+                    g.posRadius[0] = obbCx; g.posRadius[1] = obbCy; g.posRadius[2] = obbCz; g.posRadius[3] = sw.hx;
+                    g.rightKind[0] = zT[0]; g.rightKind[1] = zT[1]; g.rightKind[2] = zT[2]; g.rightKind[3] = 3.0f; // kind=3 OSweat OBB
+                    g.upAge[0]     = zB[0]; g.upAge[1]     = zB[1]; g.upAge[2]     = zB[2]; g.upAge[3]     = sw.hy;
+                    g.normAlpha[0] = zN[0]; g.normAlpha[1] = zN[1]; g.normAlpha[2] = zN[2]; g.normAlpha[3] = sw.hz;
+
+                    g.params[0] = zoneSw;
+                    g.params[1] = static_cast<float>(zIdx);
+                    g.params[2] = rec.sweatSeed + static_cast<float>(sz) * 7.3f;
+                    g.params[3] = sw.beadScale;
+
+                    // Pack up to 2 sparse live-gravity rolling sweat beads for this anatomical zone
+                    const auto& r0 = rec.sweatRollers[sz][0];
+                    if (r0.active && r0.travelM > 0.002f) {
+                        const float r0FadeIn  = std::clamp(r0.ageSec / 0.45f, 0.0f, 1.0f);
+                        const float r0FadeOut = std::clamp((r0.maxAgeSec - r0.ageSec) / std::max(0.8f, r0.maxAgeSec * 0.25f), 0.0f, 1.0f);
+                        g.extra[0]  = r0.startU; g.extra[1]  = r0.startV;
+                        g.extra[2]  = r0.curU;   g.extra[3]  = r0.curV;
+                        g.extra2[0] = r0.midU;   g.extra2[1] = r0.midV;
+                        g.extra2[2] = r0.radM;
+                        g.extra2[3] = std::clamp(r0FadeIn * r0FadeOut, 0.0f, 1.0f);
+                    }
+                    const auto& r1 = rec.sweatRollers[sz][1];
+                    if (r1.active && r1.travelM > 0.002f) {
+                        g.extra3[0] = r1.startU; g.extra3[1] = r1.startV;
+                        g.extra3[2] = r1.curU;   g.extra3[3] = r1.curV;
+                    }
+
+                    auto& sm = syncMeta[primIdx];
+                    sm.actorSlotIdx   = static_cast<int8_t>(pedSlotIdx);
+                    sm.zoneIdx        = static_cast<int8_t>(zIdx);
+                    sm.invertNormal   = zspec.invertNormal ? 1u : 0u;
+                    sm.isHair         = 0u;
+                    sm.baseFwdOff     = zspec.fwdOff;
+                    sm.baseUpOff      = zspec.upOff;
+                    sm.localAnchorT   = 0.0f;
+                    sm.localAnchorB   = sw.offB;
+                    sm.localAnchorN   = sw.offN;
+                    sm.locT[0] = 1.0f; sm.locT[1] = 0.0f; sm.locT[2] = 0.0f;
+                    sm.locB[0] = 0.0f; sm.locB[1] = 1.0f; sm.locB[2] = 0.0f;
+                    sm.locN[0] = 0.0f; sm.locN[1] = 0.0f; sm.locN[2] = 1.0f;
+                }
+            }
+        }
+        const int sweatPrimCount = count;
+        cb.sweatInfo[0] = static_cast<float>(sweatPrimCount);
+        cb.sweatInfo[2] = maxActiveSweat01;
+
+        // 1. Pack 3D volumetric liquid streams (kind=2 rounded capsules) + satellite droplets (kind=0)
+        for (size_t i = 0; i < droplets_.size(); ++i) {
+            if (count >= ocum_gfx::kMaxFluidPrimitives) break;
+            const auto& d = droplets_[i];
+            if (d.delaySec > 0.0f) continue;
+
+            const float lifeFade = std::clamp(1.0f - (d.age / std::max(0.1f, d.maxLife)), 0.0f, 1.0f);
+            const float alpha    = 0.96f * std::sqrt(lifeFade);
+
+            if (d.streamId != 0) {
+                const BallisticDroplet3D* nextSeg = nullptr;
+                bool hasPrevSeg = false;
+                bool nextIsQueued = false;
+                for (size_t j = 0; j < droplets_.size(); ++j) {
+                    const auto& o = droplets_[j];
+                    if (o.streamId != d.streamId) continue;
+                    if (o.segIdx == d.segIdx - 1 && o.delaySec <= 0.0f) {
+                        hasPrevSeg = true;
+                    }
+                    if (o.segIdx == d.segIdx + 1) {
+                        // Connect cleanly even to the next queued segment anchored at the live urethra tip (0.0mm launch gap!)
+                        nextSeg = &o;
+                        nextIsQueued = (o.delaySec > 0.0f);
+                    }
+                }
+                if (nextSeg) {
+                    const float segX = nextSeg->pos[0] - d.pos[0];
+                    const float segY = nextSeg->pos[1] - d.pos[1];
+                    const float segZ = nextSeg->pos[2] - d.pos[2];
+                    const float slen = std::sqrt(segX * segX + segY * segY + segZ * segZ);
+                    if (slen > 0.0012f && slen < 0.115f) {
+                        bool nextHasNext = false;
+                        if (!nextIsQueued) {
+                            for (size_t k2 = 0; k2 < droplets_.size(); ++k2) {
+                                const auto& o2 = droplets_[k2];
+                                if (o2.streamId == d.streamId && o2.segIdx == nextSeg->segIdx + 1) {
+                                    nextHasNext = true;
+                                    break;
+                                }
+                            }
+                        }
+                        const float capFlags = (!hasPrevSeg ? 1.0f : 0.0f) + (!nextHasNext ? 2.0f : 0.0f);
+                        auto& g = cb.prims[count++];
+                        g.posRadius[0] = d.pos[0];        g.posRadius[1] = d.pos[1];        g.posRadius[2] = d.pos[2];        g.posRadius[3] = d.radius;
+                        g.rightKind[0] = nextSeg->pos[0]; g.rightKind[1] = nextSeg->pos[1]; g.rightKind[2] = nextSeg->pos[2]; g.rightKind[3] = 2.0f;
+                        g.upAge[0]     = nextSeg->radius; g.upAge[1]     = static_cast<float>(d.segIdx) * 0.22f; g.upAge[2] = d.seed; g.upAge[3] = d.age;
+                        g.normAlpha[3] = alpha;
+                        g.params[0]    = d.seed;
+                        g.params[1]    = capFlags; // 1=round start tip, 2=round tail tip, 0=seamless interior joint!
+                        continue;
+                    }
+                }
+            }
+
+            auto& g = cb.prims[count++];
+            g.posRadius[0] = d.pos[0]; g.posRadius[1] = d.pos[1]; g.posRadius[2] = d.pos[2]; g.posRadius[3] = d.radius;
+            g.rightKind[0] = d.vel[0]; g.rightKind[1] = d.vel[1]; g.rightKind[2] = d.vel[2]; g.rightKind[3] = 0.0f;
+            g.upAge[2]     = d.fromVulvaDrip ? 2.0f : 1.0f; g.upAge[3] = d.age;
+            g.normAlpha[3] = alpha;
+            const float spd = std::sqrt(d.vel[0]*d.vel[0] + d.vel[1]*d.vel[1] + d.vel[2]*d.vel[2]);
+            g.params[0] = d.seed;
+            if (d.viscoRecoil) {
+                // Damped viscoelastic capillary recoil in mid-air: stretched snapped drop snaps back & oscillates plump!
+                const float osc = 1.12f + 1.32f * std::exp(-d.age * 11.0f) * std::cos(d.age * 32.0f);
+                g.params[2] = std::clamp(osc, 0.88f, 2.45f);
+            } else {
+                g.params[2] = std::clamp(1.35f + spd * 0.55f, 1.35f, 3.0f);
+            }
+        }
+
+        // 1b. Pack live 3D viscoelastic hanging vaginal & anal creampie pendants / spinnbarkeit filaments + BOAS / elastic recoil!
+        //     Populate syncMeta (isHangingKind2=1, zoneIdx=11 Vulva or 12 Perineum) so 80+ FPS PresentSync keeps hanging strands
+        //     locked 1:1 to the pumping pelvis on Frame K (eliminates 11-16 Hz stale inner-thigh poke-through!).
+        auto packHangingReservoir = [&](const PedPhysRecord& recH, const VaginalCreampieState& crm, phys::CumZone anchorZone) {
+            if (!crm.active || !crm.hangVisible || crm.hangCurLenM < 0.0025f) return;
+            if (count + 2 >= ocum_gfx::kMaxFluidPrimitives) return;
+
+            const int hangSlotIdx = (slotQuery && recH.ped.valid()) ? slotQuery(recH.ped) : -1;
+            ZonePoseInfo zpRef{};
+            const bool hasZoneRef = (hangSlotIdx >= 0 && zoneQuery && recH.ped.valid() &&
+                                     zoneQuery(recH.ped, static_cast<int>(anchorZone), zpRef));
+            auto fillHangMeta = [&](int pIdx, const float posA[3], const float posB[3]) {
+                if (!hasZoneRef || pIdx < 0 || pIdx >= ocum_gfx::kMaxFluidPrimitives) return;
+                auto& sm = syncMeta[pIdx];
+                sm.actorSlotIdx   = static_cast<int8_t>(hangSlotIdx);
+                sm.zoneIdx        = static_cast<int8_t>(anchorZone);
+                sm.isHangingKind2 = 1u;
+                sm.locT[0] = posA[0] - zpRef.pos.x; sm.locT[1] = posA[1] - zpRef.pos.y; sm.locT[2] = posA[2] - zpRef.pos.z;
+                sm.locB[0] = posB[0] - zpRef.pos.x; sm.locB[1] = posB[1] - zpRef.pos.y; sm.locB[2] = posB[2] - zpRef.pos.z;
+            };
+
+            if (crm.hangPhase == HangAccumulating) {
+                const float t01  = std::clamp(crm.hangPhaseT, 0.0f, 1.0f);
+                const float radA = 0.0052f * (0.65f + 0.35f * t01);
+                const float radB = crm.hangBulbRadM;
+                const int pIdx = count++;
+                auto& g = cb.prims[pIdx];
+                g.posRadius[0] = crm.hangWorldTop[0]; g.posRadius[1] = crm.hangWorldTop[1]; g.posRadius[2] = crm.hangWorldTop[2]; g.posRadius[3] = radA;
+                g.rightKind[0] = crm.hangWorldTip[0]; g.rightKind[1] = crm.hangWorldTip[1]; g.rightKind[2] = crm.hangWorldTip[2]; g.rightKind[3] = 2.0f;
+                g.upAge[0]     = radB; g.upAge[1] = 0.0f; g.upAge[2] = crm.hangSeed; g.upAge[3] = t01;
+                g.normAlpha[3] = std::clamp(0.55f + 0.43f * t01, 0.0f, 0.98f);
+                g.params[0]    = crm.hangSeed;
+                g.params[1]    = 3.0f; // compact accumulating catenoid pendant drop
+                fillHangMeta(pIdx, crm.hangWorldTop, crm.hangWorldTip);
+            } else if (crm.hangPhase == HangStretching) {
+                const float s01     = std::clamp(crm.hangPhaseT, 0.0f, 1.0f);
+                const float rootR   = 0.0050f * (1.0f - 0.14f * s01);
+                const float neckR   = std::clamp(0.0030f * (1.0f - 0.38f * std::sqrt(s01)), 0.00185f, 0.0032f);
+                const float bulbR   = crm.hangBulbRadM;
+                const int pIdxA = count++;
+                auto& gA = cb.prims[pIdxA];
+                gA.posRadius[0] = crm.hangWorldTop[0]; gA.posRadius[1] = crm.hangWorldTop[1]; gA.posRadius[2] = crm.hangWorldTop[2]; gA.posRadius[3] = rootR;
+                gA.rightKind[0] = crm.hangWorldMid[0]; gA.rightKind[1] = crm.hangWorldMid[1]; gA.rightKind[2] = crm.hangWorldMid[2]; gA.rightKind[3] = 2.0f;
+                gA.upAge[0]     = neckR; gA.upAge[1] = 0.0f; gA.upAge[2] = crm.hangSeed; gA.upAge[3] = s01;
+                gA.normAlpha[3] = 0.96f;
+                gA.params[0]    = crm.hangSeed;
+                gA.params[1]    = 4.0f; // viscoelastic stretched filament + BOAS pearls
+                fillHangMeta(pIdxA, crm.hangWorldTop, crm.hangWorldMid);
+                const int pIdxB = count++;
+                auto& gB = cb.prims[pIdxB];
+                gB.posRadius[0] = crm.hangWorldMid[0]; gB.posRadius[1] = crm.hangWorldMid[1]; gB.posRadius[2] = crm.hangWorldMid[2]; gB.posRadius[3] = neckR;
+                gB.rightKind[0] = crm.hangWorldTip[0]; gB.rightKind[1] = crm.hangWorldTip[1]; gB.rightKind[2] = crm.hangWorldTip[2]; gB.rightKind[3] = 2.0f;
+                gB.upAge[0]     = bulbR; gB.upAge[1] = 0.65f; gB.upAge[2] = crm.hangSeed + 3.1f; gB.upAge[3] = s01;
+                gB.normAlpha[3] = 0.98f;
+                gB.params[0]    = crm.hangSeed + 3.1f;
+                gB.params[1]    = 5.0f; // plump milky teardrop bulb at bottom tip
+                fillHangMeta(pIdxB, crm.hangWorldMid, crm.hangWorldTip);
+            } else if (crm.hangPhase == HangRecoiling) {
+                const float r01  = std::clamp(crm.hangPhaseT, 0.0f, 1.0f);
+                const float volBoost = std::clamp(std::sqrt(std::max(0.012f, crm.hangRecoilStartLenM) / std::max(0.010f, crm.hangCurLenM)), 1.0f, 1.38f);
+                const float radA = 0.0044f * (1.0f - 0.25f * r01);
+                const float radB = std::clamp(0.0036f * (1.0f - 0.34f * r01) * volBoost, 0.0024f, 0.0046f);
+                const int pIdx = count++;
+                auto& g = cb.prims[pIdx];
+                g.posRadius[0] = crm.hangWorldTop[0]; g.posRadius[1] = crm.hangWorldTop[1]; g.posRadius[2] = crm.hangWorldTop[2]; g.posRadius[3] = radA;
+                g.rightKind[0] = crm.hangWorldTip[0]; g.rightKind[1] = crm.hangWorldTip[1]; g.rightKind[2] = crm.hangWorldTip[2]; g.rightKind[3] = 2.0f;
+                g.upAge[0]     = radB; g.upAge[1] = 0.0f; g.upAge[2] = crm.hangSeed + 7.3f; g.upAge[3] = r01;
+                g.normAlpha[3] = std::clamp(0.95f * (1.0f - 0.45f * r01 * r01), 0.25f, 0.96f);
+                g.params[0]    = crm.hangSeed + 7.3f;
+                g.params[1]    = 6.0f; // elastic recoil stub retracting back into orifice
+                fillHangMeta(pIdx, crm.hangWorldTop, crm.hangWorldTip);
+            }
+        };
+        for (const auto& kv : records_) {
+            packHangingReservoir(kv.second, kv.second.creampie,     phys::CumZone::Vulva);
+            packHangingReservoir(kv.second, kv.second.analCreampie, phys::CumZone::Perineum);
+        }
+
+        // 2. Pack Deferred 3D OBB Fluid Deposits (kind=1) across all 13 anatomical zones!
+        bool faceMouthPublished = false;
+        for (const auto& kv : records_) {
+            const auto& rec = kv.second;
+            if (rec.splats.empty() || !rec.ped.valid() || !nat::doesEntityExist(rec.ped)) continue;
+
+            const float hdgRad = nat::getEntityHeading(rec.ped) * (phys::kPi / 180.0f);
+            const float pFwd[3] = {-std::sin(hdgRad), std::cos(hdgRad), 0.0f};
+            const float pRight[3] = {std::cos(hdgRad), std::sin(hdgRad), 0.0f};
+            const Vector3 entPos = nat::getEntityCoords(rec.ped);
+
+            ZonePoseInfo cachedZp[static_cast<size_t>(phys::CumZone::COUNT)]{};
+            bool         hasZp[static_cast<size_t>(phys::CumZone::COUNT)]{};
+
+            const int pedSlotIdx = slotQuery ? slotQuery(rec.ped) : -1;
+
+            for (size_t si = 0; si < rec.splats.size(); ++si) {
+                if (count >= ocum_gfx::kMaxFluidPrimitives) break;
+                const auto& s = rec.splats[si];
+                const int zIdx = static_cast<int>(s.zone);
+                if (zIdx < 0 || zIdx >= static_cast<int>(phys::CumZone::COUNT)) continue;
+                const auto& zspec = kZoneSpecs_[zIdx];
+
+                if (!hasZp[zIdx]) {
+                    ZonePoseInfo zp{};
+                    if (zoneQuery && zoneQuery(rec.ped, zIdx, zp)) {
+                        cachedZp[zIdx] = zp;
+                    } else {
+                        if (zIdx == 4) {
+                            zp.pos   = {entPos.x - pRight[0] * 0.093f, entPos.y - pRight[1] * 0.093f, entPos.z - 0.060f};
+                            zp.fwd   = {pRight[0], pRight[1], 0.0f};
+                            zp.right = {-pFwd[0], -pFwd[1], 0.0f};
+                            zp.up    = {0.0f, 0.0f, 1.0f};
+                        } else if (zIdx == 10) {
+                            zp.pos   = {entPos.x + pRight[0] * 0.093f, entPos.y + pRight[1] * 0.093f, entPos.z - 0.060f};
+                            zp.fwd   = {-pRight[0], -pRight[1], 0.0f};
+                            zp.right = {pFwd[0], pFwd[1], 0.0f};
+                            zp.up    = {0.0f, 0.0f, 1.0f};
+                        } else if (zIdx == 11) {
+                            zp.pos   = {entPos.x + pFwd[0] * 0.022f, entPos.y + pFwd[1] * 0.022f, entPos.z - 0.126f};
+                            zp.right = {pRight[0], pRight[1], 0.0f};
+                            zp.fwd   = {-pFwd[0] * 0.100f, -pFwd[1] * 0.100f, -0.99499f};
+                            zp.up    = { pFwd[0] * 0.99499f, pFwd[1] * 0.99499f, -0.100f};
+                        } else if (zIdx == 12) {
+                            zp.pos   = {entPos.x - pFwd[0] * 0.058f, entPos.y - pFwd[1] * 0.058f, entPos.z - 0.106f};
+                            zp.right = {pRight[0], pRight[1], 0.0f};
+                            zp.fwd   = {-pFwd[0] * 0.720f, -pFwd[1] * 0.720f, -0.69397f};
+                            zp.up    = { pFwd[0] * 0.69397f,  pFwd[1] * 0.69397f, -0.720f};
+                        } else {
+                            zp.pos   = entPos;
+                            zp.pos.z += (zIdx == 0 ? 0.58f : (zIdx == 1 ? 0.34f : (zIdx == 2 ? 0.14f :
+                                        (zIdx == 3 ? 0.22f : (zIdx == 5 ? -0.05f :
+                                        (zIdx == 6 ? 0.46f : (zIdx == 7 || zIdx == 8 ? 0.40f : 0.60f)))))));
+                            zp.fwd   = {pFwd[0], pFwd[1], 0.0f};
+                            zp.right = {pRight[0], pRight[1], 0.0f};
+                            zp.up    = {0.0f, 0.0f, 1.0f};
+                        }
+                        cachedZp[zIdx] = zp;
+                    }
+                    hasZp[zIdx] = true;
+                    if (zIdx == 0 && !faceMouthPublished && cachedZp[0].mouthOpenRadM > 0.002f) {
+                        cb.faceMouth[0] = cachedZp[0].mouthWorldPos.x;
+                        cb.faceMouth[1] = cachedZp[0].mouthWorldPos.y;
+                        cb.faceMouth[2] = cachedZp[0].mouthWorldPos.z;
+                        cb.faceMouth[3] = cachedZp[0].mouthOpenRadM;
+                        faceMouthPublished = true;
+                    }
+                }
+                const auto& zp = cachedZp[zIdx];
+
+                const float nSign = zspec.invertNormal ? -1.0f : 1.0f;
+                const float zN[3] = {zp.fwd.x * nSign,   zp.fwd.y * nSign,   zp.fwd.z * nSign};
+                const float zT[3] = {zp.right.x * nSign, zp.right.y * nSign, zp.right.z * nSign};
+                const float zB[3] = {zp.up.x,            zp.up.y,            zp.up.z};
+
+                // Transform curved local OBB basis (locT, locB, locN) into live world space
+                const float wT[3] = {
+                    zT[0]*s.locT[0] + zB[0]*s.locT[1] + zN[0]*s.locT[2],
+                    zT[1]*s.locT[0] + zB[1]*s.locT[1] + zN[1]*s.locT[2],
+                    zT[2]*s.locT[0] + zB[2]*s.locT[1] + zN[2]*s.locT[2]
+                };
+                const float wB[3] = {
+                    zT[0]*s.locB[0] + zB[0]*s.locB[1] + zN[0]*s.locB[2],
+                    zT[1]*s.locB[0] + zB[1]*s.locB[1] + zN[1]*s.locB[2],
+                    zT[2]*s.locB[0] + zB[2]*s.locB[1] + zN[2]*s.locB[2]
+                };
+                const float wN[3] = {
+                    zT[0]*s.locN[0] + zB[0]*s.locN[1] + zN[0]*s.locN[2],
+                    zT[1]*s.locN[0] + zB[1]*s.locN[1] + zN[1]*s.locN[2],
+                    zT[2]*s.locN[0] + zB[2]*s.locN[1] + zN[2]*s.locN[2]
+                };
+
+                // Shift OBB center toward midpoint of ribbon/drip so OBB hugs curved anatomy tightly!
+                const float midU = 0.5f * s.dripEndU;
+                const float midV = 0.5f * s.dripEndV;
+                const float pullN = -std::min(s.dripDistM * 0.08f, 0.007f);
+
+                // Express shifted OBB center back in zone (T, B, N) coordinates for 80+ FPS Present sync!
+                const float jawDeltaM = (zIdx == 0 && s.jawWeight > 0.01f)
+                                            ? (-s.jawWeight * (zp.mouthOpen01 - s.spawnMouthOpen) * 0.020f)
+                                            : 0.0f;
+                const float shT = s.anchorT + s.locT[0]*midU + s.locB[0]*midV + s.locN[0]*pullN;
+                const float shB = s.anchorB + s.locT[1]*midU + s.locB[1]*midV + s.locN[1]*pullN;
+                const float shN = s.anchorN + s.locT[2]*midU + s.locB[2]*midV + s.locN[2]*pullN;
+
+                const float fwdDist = (zIdx == 0) ? zp.faceFwdDist : zspec.fwdOff;
+                const float zoneCx = zp.pos.x + zp.fwd.x * fwdDist + zp.up.x * zspec.upOff;
+                const float zoneCy = zp.pos.y + zp.fwd.y * fwdDist + zp.up.y * zspec.upOff;
+                const float zoneCz = zp.pos.z + zp.fwd.z * fwdDist + zp.up.z * zspec.upOff;
+
+                const float obbCx = zoneCx + zT[0]*shT + zB[0]*(shB + jawDeltaM) + zN[0]*shN;
+                const float obbCy = zoneCy + zT[1]*shT + zB[1]*(shB + jawDeltaM) + zN[1]*shN;
+                const float obbCz = zoneCz + zT[2]*shT + zB[2]*(shB + jawDeltaM) + zN[2]*shN;
+
+                const float ddx = obbCx - camPos.x, ddy = obbCy - camPos.y, ddz = obbCz - camPos.z;
+                const float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                if (dist > 7.5f || dist < 0.04f) continue;
+
+                const float life = std::max(15.0f, s.maxLifeSec);
+                const float fadeStart = life * 0.55f;
+                float fade = 1.0f;
+                if (s.ageSec > fadeStart) {
+                    fade = std::clamp(1.0f - (s.ageSec - fadeStart) / (life - fadeStart), 0.0f, 1.0f);
+                }
+                const float grow01 = (s.growDurSec > 0.01f) ? phys::smoothstep01(s.ageSec / s.growDurSec) : 1.0f;
+                const float alpha = std::clamp(s.intensity * fade * grow01, 0.0f, 0.96f);
+                if (alpha <= 0.01f) continue;
+
+                const int primIdx = count++;
+                auto& g = cb.prims[primIdx];
+                g.posRadius[0] = obbCx; g.posRadius[1] = obbCy; g.posRadius[2] = obbCz;
+                g.posRadius[3] = s.hx + std::fabs(midU) + 0.012f;
+                g.rightKind[0] = wT[0]; g.rightKind[1] = wT[1]; g.rightKind[2] = wT[2]; g.rightKind[3] = 1.0f;
+                g.upAge[0]     = wB[0]; g.upAge[1]     = wB[1]; g.upAge[2]     = wB[2];
+                g.upAge[3]     = s.hy + std::fabs(midV) + 0.012f;
+                g.normAlpha[0] = wN[0]; g.normAlpha[1] = wN[1]; g.normAlpha[2] = wN[2];
+                g.normAlpha[3] = s.hz + 0.002f;
+
+                g.params[0] = alpha;
+                g.params[1] = s.wetHalo;
+                g.params[2] = s.coreRadM * (0.42f + 0.58f * grow01);
+                g.params[3] = std::clamp(s.mass, 0.0f, 1.8f);
+
+                g.extra[0]  = s.p0U - midU;      g.extra[1]  = s.p0V - midV;
+                g.extra[2]  = s.p1U - midU;      g.extra[3]  = s.p1V - midV;
+                g.extra2[0] = s.p2U - midU;      g.extra2[1] = s.p2V - midV;
+                g.extra2[2] = s.dripMidU - midU; g.extra2[3] = s.dripMidV - midV;
+                g.extra3[0] = s.dripEndU - midU; g.extra3[1] = s.dripEndV - midV;
+                g.extra3[2] = s.seed;
+                g.extra3[3] = static_cast<float>(s.flags);
+
+                auto& sm = syncMeta[primIdx];
+                sm.actorSlotIdx   = static_cast<int8_t>(pedSlotIdx);
+                sm.zoneIdx        = static_cast<int8_t>(zIdx);
+                sm.invertNormal   = zspec.invertNormal ? 1u : 0u;
+                sm.isHair         = zspec.isHair ? 1u : 0u;
+                sm.baseFwdOff     = zspec.fwdOff;
+                sm.baseUpOff      = zspec.upOff;
+                sm.localAnchorT   = shT;
+                sm.localAnchorB   = shB;
+                sm.localAnchorN   = shN;
+                std::memcpy(sm.locT, s.locT, 12);
+                std::memcpy(sm.locB, s.locB, 12);
+                std::memcpy(sm.locN, s.locN, 12);
+                sm.jawWeight      = s.jawWeight;
+                sm.spawnMouthOpen = s.spawnMouthOpen;
+            }
+        }
+
+        // 2b. Pack World-Anchored 3D Linear HDR Floor/Surface Puddles from fallen viscoelastic drips (kind=1 OBB)!
+        for (size_t pi = 0; pi < groundPuddles_.size(); ++pi) {
+            if (count >= ocum_gfx::kMaxFluidPrimitives) break;
+            const auto& gp = groundPuddles_[pi];
+            const float ddx = gp.pos[0] - camPos.x, ddy = gp.pos[1] - camPos.y, ddz = gp.pos[2] - camPos.z;
+            const float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+            if (dist > 8.5f || dist < 0.04f) continue;
+
+            const float life = std::max(15.0f, gp.maxLifeSec);
+            const float fadeStart = life * 0.60f;
+            float fade = 1.0f;
+            if (gp.ageSec > fadeStart) {
+                fade = std::clamp(1.0f - (gp.ageSec - fadeStart) / (life - fadeStart), 0.0f, 1.0f);
+            }
+            // Viscous impact spread: drop flattens smoothly from compact landing dome -> glossy settled puddle over 0.24s!
+            const float spread01 = (gp.growDurSec > 0.01f) ? phys::smoothstep01(gp.ageSec / gp.growDurSec) : 1.0f;
+            const float impRipple = 1.0f + 0.08f * std::exp(-gp.impactAgeSec * 9.0f) * std::sin(gp.impactAgeSec * 28.0f);
+            const float curRad    = gp.coreRadM * (0.40f + 0.60f * spread01) * impRipple;
+            const float alpha     = std::clamp(gp.intensity * fade * std::clamp(0.55f + 0.45f * spread01, 0.0f, 1.0f), 0.0f, 0.94f);
+            if (alpha <= 0.01f) continue;
+
+            const int primIdx = count++;
+            auto& g = cb.prims[primIdx];
+            const float ext = std::max(0.088f, curRad * 3.4f);
+            g.posRadius[0] = gp.pos[0];  g.posRadius[1] = gp.pos[1];  g.posRadius[2] = gp.pos[2];  g.posRadius[3] = ext;
+            g.rightKind[0] = gp.tan[0];  g.rightKind[1] = gp.tan[1];  g.rightKind[2] = gp.tan[2];  g.rightKind[3] = 1.0f;
+            g.upAge[0]     = gp.bitan[0];g.upAge[1]     = gp.bitan[1];g.upAge[2]     = gp.bitan[2];g.upAge[3]     = ext;
+            g.normAlpha[0] = gp.norm[0]; g.normAlpha[1] = gp.norm[1]; g.normAlpha[2] = gp.norm[2]; g.normAlpha[3] = 0.055f;
+
+            g.params[0] = alpha;
+            g.params[1] = 0.86f;
+            g.params[2] = curRad;
+            g.params[3] = 0.95f;
+
+            const float lobeSc = 0.42f + 0.58f * spread01;
+            g.extra[0]  = gp.p0U * lobeSc; g.extra[1]  = gp.p0V * lobeSc;
+            g.extra[2]  = gp.p1U * lobeSc; g.extra[3]  = gp.p1V * lobeSc;
+            g.extra2[0] = gp.p2U * lobeSc; g.extra2[1] = gp.p2V * lobeSc;
+            g.extra2[2] = 0.0f;            g.extra2[3] = 0.0f;
+            g.extra3[0] = 0.0f;            g.extra3[1] = 0.0f;
+            g.extra3[2] = gp.seed;
+            g.extra3[3] = static_cast<float>(ocum_gfx::kFluidFlagCreampiePool | ocum_gfx::kFluidFlagFloorPuddle);
+
+            syncMeta[primIdx].actorSlotIdx = -1; // world-anchored floor puddle (do not overwrite in PresentSync!)
+        }
+
+        cb.sweatInfo[1] = static_cast<float>(count - sweatPrimCount);
+        r.publishFrame(cb, camState, count, syncMeta);
+    }
+#endif
+
 private:
+    struct SweatZoneSpec {
+        phys::CumZone zone;
+        float         regionWeight; // physiological eccrine gland weighting
+        float         beadScale;    // anatomical sweat bead size multiplier
+        float         hx, hy, hz;   // OBB half-extents (meters)
+        float         offB, offN;   // local center bias along bone B / N (meters)
+        bool          reqUpper;     // requires upper body undressed (chest/belly/back)
+        bool          reqOuter;     // requires outerwear off (shoulders/deltoids)
+        bool          reqLower;     // requires lower body undressed (thighs)
+        bool          allowRollers; // whether sparse gravity-rolling sweat beads can form here
+    };
+    static constexpr SweatZoneSpec kSweatZoneTable_[kSweatZoneCount] = {
+        {phys::CumZone::Face,          1.00f, 0.96f, 0.088f, 0.110f, 0.075f,  0.008f, -0.010f, false, false, false, true }, // 0: Face
+        {phys::CumZone::Neck,          0.96f, 0.98f, 0.070f, 0.064f, 0.062f,  0.000f, -0.006f, false, false, false, true }, // 1: Neck & suprasternal notch
+        {phys::CumZone::Chest,         1.00f, 1.04f, 0.175f, 0.155f, 0.102f,  0.005f, -0.008f, true,  false, false, true }, // 2: Chest / cleavage / clavicles / breasts
+        {phys::CumZone::Belly,         0.82f, 0.92f, 0.165f, 0.145f, 0.084f, -0.010f, -0.006f, true,  false, false, true }, // 3: Belly / abdomen
+        {phys::CumZone::Back,          0.98f, 1.04f, 0.180f, 0.195f, 0.094f,  0.000f, -0.008f, true,  false, false, true }, // 4: Upper & lower back / spine
+        {phys::CumZone::LeftShoulder,  0.90f, 0.94f, 0.096f, 0.096f, 0.072f,  0.008f, -0.008f, false, true,  false, true }, // 5: Left shoulder / clavicle
+        {phys::CumZone::RightShoulder, 0.90f, 0.94f, 0.096f, 0.096f, 0.072f,  0.008f, -0.008f, false, true,  false, true }, // 6: Right shoulder / clavicle
+        {phys::CumZone::Thighs,        0.62f, 0.84f, 0.092f, 0.160f, 0.036f,  0.000f, -0.004f, false, false, true,  false}, // 7: Left inner/upper thigh
+        {phys::CumZone::RightThigh,    0.62f, 0.84f, 0.092f, 0.160f, 0.036f,  0.000f, -0.004f, false, false, true,  false}, // 8: Right inner/upper thigh
+    };
+
+    template <typename QueryZoneFn>
+    void stepSweatRollers(PedPhysRecord& rec, float dt, QueryZoneFn&& queryZone) {
+        const float sw01 = rec.sb.sweat01;
+        for (int sz = 0; sz < kSweatZoneCount; ++sz) {
+            const auto& spec = kSweatZoneTable_[sz];
+            if (!spec.allowRollers ||
+                (spec.reqUpper && !rec.upperUndressed) ||
+                (spec.reqOuter && !rec.outerStripped && !rec.upperUndressed) ||
+                (spec.reqLower && !rec.lowerUndressed)) {
+                rec.sweatRollers[sz][0].active = false;
+                rec.sweatRollers[sz][1].active = false;
+                continue;
+            }
+            const float zoneSw = std::clamp(sw01 * spec.regionWeight, 0.0f, 1.0f);
+            if (zoneSw < 0.52f) {
+                rec.sweatRollers[sz][0].active = false;
+                rec.sweatRollers[sz][1].active = false;
+                continue;
+            }
+
+            const int zIdx = static_cast<int>(spec.zone);
+            ZonePoseInfo zp{};
+            if (!queryZone(rec.ped, zIdx, zp)) continue;
+            const auto& zspec = kZoneSpecs_[zIdx];
+            const float nSign = zspec.invertNormal ? -1.0f : 1.0f;
+            const float zT[3] = {zp.right.x * nSign, zp.right.y * nSign, zp.right.z * nSign};
+            const float zB[3] = {zp.up.x,            zp.up.y,            zp.up.z};
+            const float gU = -zT[2];
+            const float gV = -zB[2];
+            const float gSlope = std::sqrt(gU * gU + gV * gV);
+            const float dirU = (gSlope > 0.10f) ? (gU / gSlope) : 0.0f;
+            const float dirV = (gSlope > 0.10f) ? (gV / gSlope) : -1.0f;
+
+            const int maxSlots = (zoneSw > 0.78f) ? 2 : 1;
+            for (int rIdx = 0; rIdx < 2; ++rIdx) {
+                auto& r = rec.sweatRollers[sz][rIdx];
+                if (rIdx >= maxSlots) {
+                    if (r.active) {
+                        r.ageSec += dt * 2.5f;
+                        if (r.ageSec >= r.maxAgeSec) r.active = false;
+                    }
+                    continue;
+                }
+                if (!r.active) {
+                    r.cooldownSec -= dt;
+                    if (r.cooldownSec <= 0.0f && gSlope > 0.28f) {
+                        r.active = true;
+                        r.ageSec = 0.0f;
+                        r.travelM = 0.0f;
+                        r.seed = nextRng01() * 100.0f;
+                        r.maxAgeSec = 5.5f + 3.5f * nextRng01();
+                        r.maxTravelM = std::min(spec.hy * 1.15f, 0.055f + 0.048f * nextRng01());
+                        r.radM = (0.00105f + 0.00050f * nextRng01()) * spec.beadScale;
+                        if (zIdx == 0) {
+                            // Face: spawn strictly at lateral temple (|u|>=0.048m) or upper forehead (v>=0.048m), NEVER below the eye!
+                            const float side = (nextRng01() > 0.5f) ? 1.0f : -1.0f;
+                            if (nextRng01() < 0.62f) {
+                                r.startU = side * (0.049f + 0.011f * nextRng01()); // lateral temple -> outer cheek curve
+                                r.startV = 0.022f + 0.022f * nextRng01();
+                            } else {
+                                r.startU = side * (0.012f + 0.026f * nextRng01()); // forehead hairline -> brow arch
+                                r.startV = 0.048f + 0.022f * nextRng01();
+                                r.maxTravelM = std::min(r.maxTravelM, 0.032f);
+                            }
+                        } else {
+                            r.startU = (nextRng01() - 0.5f) * spec.hx * 0.85f;
+                            r.startV = (0.10f + 0.45f * nextRng01()) * spec.hy;
+                        }
+                        r.curU = r.midU = r.startU;
+                        r.curV = r.midV = r.startV;
+                    }
+                    continue;
+                }
+
+                r.ageSec += dt;
+                if (r.ageSec >= r.maxAgeSec) {
+                    r.active = false;
+                    r.cooldownSec = (zoneSw > 0.82f ? 1.2f : 2.8f) + 2.6f * nextRng01();
+                    continue;
+                }
+                if (gSlope > 0.22f && r.travelM < r.maxTravelM) {
+                    // Organic stick-slip sweat glide (slowly pauses on skin friction then slips downhill!)
+                    const float stickSlip = 0.45f + 0.55f * std::max(0.0f, std::sin(r.ageSec * 2.8f + r.seed));
+                    const float spd = (0.011f + 0.014f * zoneSw) * gSlope * stickSlip;
+                    const float ds = spd * dt;
+                    r.curU = std::clamp(r.curU + dirU * ds, -spec.hx * 0.82f, spec.hx * 0.82f);
+                    r.curV = std::clamp(r.curV + dirV * ds, -spec.hy * 0.82f, spec.hy * 0.82f);
+                    r.travelM += ds;
+                    const float curve = std::sin(r.seed * 3.1f) * std::min(r.travelM * 0.14f, 0.0045f);
+                    r.midU = 0.5f * (r.startU + r.curU) - dirV * curve;
+                    r.midV = 0.5f * (r.startV + r.curV) + dirU * curve;
+                }
+            }
+        }
+    }
+    struct ZoneBoneSpec {
+        const char* boneName;
+        int         boneId;
+        float       fwdOff;       // meters forward along bone facing normal
+        float       upOff;        // meters along bone up
+        float       halfU;        // meters collision half-width along T
+        float       halfV;        // meters collision half-height along B
+        float       Rx;           // ellipsoid radius X (meters)
+        float       Ry;           // ellipsoid radius Y (meters)
+        float       baseHz;       // max OBB depth half-extent (meters)
+        float       maxDripM;     // max rivulet length on this zone (meters)
+        float       upNormalTilt; // upward normal bias (e.g. top of shoulders)
+        bool        invertNormal;
+        bool        isHair;
+    };
+    static constexpr ZoneBoneSpec kZoneSpecs_[static_cast<size_t>(phys::CumZone::COUNT)] = {
+        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.072f, 0.092f, 0.068f, 0.096f, 0.042f, 0.068f, 0.00f, false, false}, // 0: Face
+        {"SKEL_Spine3",     24818,  0.098f,  0.010f, 0.145f, 0.135f, 0.140f, 0.185f, 0.048f, 0.135f, 0.08f, false, false}, // 1: Chest
+        {"SKEL_Spine1",     24816,  0.098f,  0.000f, 0.135f, 0.135f, 0.135f, 0.175f, 0.046f, 0.135f, 0.00f, false, false}, // 2: Belly
+        {"SKEL_Spine2",     24817, -0.098f,  0.000f, 0.140f, 0.155f, 0.145f, 0.195f, 0.046f, 0.135f, 0.00f, true,  false}, // 3: Back
+        {"SKEL_L_Thigh",    58271,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.022f, 0.260f, 0.00f, false, false}, // 4: LeftInnerThigh (thin 22mm half-depth prevents outer-thigh bleed-through!)
+        {"SKEL_Pelvis",     11816,  0.082f, -0.055f, 0.110f, 0.105f, 0.120f, 0.155f, 0.036f, 0.115f, 0.00f, false, false}, // 5: Pelvis (pubis)
+        {"SKEL_Neck_1",     39317,  0.055f,  0.015f, 0.060f, 0.065f, 0.058f, 0.080f, 0.040f, 0.085f, 0.00f, false, false}, // 6: Neck
+        {"SKEL_L_UpperArm", 45509,  0.042f,  0.040f, 0.088f, 0.088f, 0.075f, 0.085f, 0.046f, 0.110f, 0.42f, false, false}, // 7: LeftShoulder
+        {"SKEL_R_UpperArm", 40269,  0.042f,  0.040f, 0.088f, 0.088f, 0.075f, 0.085f, 0.046f, 0.110f, 0.42f, false, false}, // 8: RightShoulder
+        {"SKEL_Head",       31086,  0.042f,  0.030f, 0.115f, 0.125f, 0.095f, 0.115f, 0.044f, 0.000f, 0.00f, false, true }, // 9: Hair
+        {"SKEL_R_Thigh",    51826,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.022f, 0.260f, 0.00f, false, false}, // 10: RightInnerThigh (thin 22mm half-depth prevents outer-thigh bleed-through!)
+        {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.058f, 0.072f, 0.056f, 0.072f, 0.048f, 0.068f, 0.00f, false, false}, // 11: Vulva (introitus)
+        {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.080f, 0.088f, 0.082f, 0.095f, 0.052f, 0.115f, 0.00f, false, false}, // 12: Perineum (gluteal bridge)
+    };
+
     struct WorldDecalEntry {
         int   handle = 0;
         float remSec = 0.0f;
@@ -955,6 +2311,44 @@ private:
         int      handle = 0;
         float    remSec = 0.0f;
         uint64_t pedKey = 0;  // 0 = transient burst, non-zero = persistent skin drip on ped
+    };
+    struct BallisticDroplet3D {
+        float    pos[3]          = {};
+        float    prevPos[3]      = {};
+        float    vel[3]          = {};
+        Ped      targetPed{};
+        int      emitterActorIdx = -1; // skeleton_engine actor slot for live urethra tracking while delaySec > 0
+        bool     hasTarget       = false;
+        bool     fromVulvaDrip   = false; // detached hanging creampie drop (never self-collides with Vulva/Perineum!)
+        bool     viscoRecoil     = false; // damped mid-air capillary recoil oscillation + glossy floor puddle impact
+        float    groundZ         = -9999.0f;
+        float    groundNorm[3]   = {0.0f, 0.0f, 1.0f};
+        uint32_t streamId        = 0;  // >0 = part of a continuous 3D liquid stream; 0 = satellite droplet
+        int      segIdx          = 0;  // segment index inside stream (0 = leading head)
+        float    delaySec        = 0.0f;
+        float    radius          = 0.005f;
+        float    age             = 0.0f;
+        float    maxLife         = 0.90f;
+        float    seed            = 1.0f;
+    };
+
+    // World-anchored 3D Linear HDR puddle on ground/floor formed by fallen viscoelastic creampie drops
+    struct GroundPuddle3D {
+        float pos[3]       = {};
+        float norm[3]      = {0.0f, 0.0f, 1.0f};
+        float tan[3]       = {1.0f, 0.0f, 0.0f};
+        float bitan[3]     = {0.0f, 1.0f, 0.0f};
+        float coreRadM     = 0.012f;
+        float p0U          = 0.0f, p0V = -0.010f;
+        float p1U          = 0.0f, p1V =  0.0f;
+        float p2U          = 0.0f, p2V =  0.010f;
+        float ageSec       = 0.0f;
+        float impactAgeSec = 0.0f;
+        float growDurSec   = 0.24f;
+        float maxLifeSec   = 180.0f;
+        float intensity    = 0.90f;
+        float seed         = 1.0f;
+        int   dropsMerged  = 1;
     };
 
     // Verified GTA VI 1.0.2.1 PTFX asset hashes from data.rpf/ptfxassetinfo + fxlists.rpf:
@@ -970,7 +2364,7 @@ private:
     float cfgSweatStrength_        = 1.0f;
     bool  cfgEnableBlush_          = true;
     float cfgBlushStrength_        = 1.0f;
-    bool  cfgEnableInflation_      = true;
+    bool  cfgEnableInflation_      = false;
     float cfgInflationStrength_    = 1.0f;
     float cfgInflationDurationSec_ = 120.0f;
 
@@ -983,6 +2377,1018 @@ private:
     std::unordered_map<uint64_t, PedPhysRecord> records_;
     std::vector<WorldDecalEntry>          worldDecals_;
     std::vector<LoopedPtfxEntry>          loopedPtfx_;
+    std::vector<BallisticDroplet3D>       droplets_;
+    std::vector<GroundPuddle3D>           groundPuddles_;
+    uint32_t                              dropRng_      = 0x51A7F3C9u;
+    uint32_t                              nextStreamId_ = 1u;
+
+    void addOrMergeGroundPuddle(const float hitPos[3], const float hitNorm[3], float dropRadM) {
+        if (!cfgEnableCumDecals_) return;
+        // 1. Coalesce into an existing floor puddle within 11 cm (viscous puddle builds up organically drop by drop!)
+        for (auto& gp : groundPuddles_) {
+            const float dx = hitPos[0] - gp.pos[0];
+            const float dy = hitPos[1] - gp.pos[1];
+            const float dz = hitPos[2] - gp.pos[2];
+            if (dx * dx + dy * dy + dz * dz < 0.11f * 0.11f) {
+                const float addR = std::clamp(dropRadM * 3.1f, 0.015f, 0.024f);
+                gp.coreRadM     = std::min(0.056f, std::sqrt(gp.coreRadM * gp.coreRadM + addR * addR * 0.65f));
+                gp.intensity    = std::min(0.96f, gp.intensity + 0.06f);
+                gp.impactAgeSec = 0.0f;
+                gp.maxLifeSec   = std::max(gp.maxLifeSec, gp.ageSec + cfgCumDurationSec_ * 0.85f);
+                gp.dropsMerged += 1;
+                const float span = gp.coreRadM * 1.15f;
+                gp.p0V = -span;
+                gp.p2V =  span;
+                // Occasionally leave a small discrete satellite bead 3.5..6.5 cm from the main puddle
+                if (groundPuddles_.size() < 20 && nextRng01() < 0.42f) {
+                    const float ang = nextRng01() * phys::kTau;
+                    const float dist = 0.036f + 0.028f * nextRng01();
+                    float spPos[3] = {
+                        hitPos[0] + gp.tan[0] * (std::cos(ang) * dist) + gp.bitan[0] * (std::sin(ang) * dist),
+                        hitPos[1] + gp.tan[1] * (std::cos(ang) * dist) + gp.bitan[1] * (std::sin(ang) * dist),
+                        hitPos[2]
+                    };
+                    GroundPuddle3D sat = gp;
+                    sat.pos[0] = spPos[0]; sat.pos[1] = spPos[1]; sat.pos[2] = spPos[2];
+                    sat.coreRadM = 0.014f + 0.006f * nextRng01();
+                    sat.p0U = 0.0f; sat.p0V = -sat.coreRadM * 0.85f;
+                    sat.p1U = (nextRng01() - 0.5f) * 0.005f; sat.p1V = 0.0f;
+                    sat.p2U = 0.0f; sat.p2V =  sat.coreRadM * 0.85f;
+                    sat.ageSec = 0.0f; sat.impactAgeSec = 0.0f; sat.growDurSec = 0.18f;
+                    sat.seed = nextRng01() * 100.0f;
+                    sat.dropsMerged = 1;
+                    groundPuddles_.push_back(sat);
+                }
+                return;
+            }
+        }
+        if (groundPuddles_.size() >= 20) groundPuddles_.erase(groundPuddles_.begin());
+
+        float N[3] = {hitNorm[0], hitNorm[1], hitNorm[2]};
+        const float nLen = std::sqrt(N[0]*N[0] + N[1]*N[1] + N[2]*N[2]);
+        if (nLen > 1e-4f) { N[0] /= nLen; N[1] /= nLen; N[2] /= nLen; }
+        else              { N[0] = 0.0f; N[1] = 0.0f; N[2] = 1.0f; }
+
+        // Random horizontal orientation + strict det(T, B, N) = -1 (T = cross(N, B) -> cross(T, B) = -N!)
+        const float yaw = nextRng01() * phys::kTau;
+        float refB[3] = {std::cos(yaw), std::sin(yaw), 0.0f};
+        if (std::fabs(N[0]*refB[0] + N[1]*refB[1] + N[2]*refB[2]) > 0.92f) {
+            refB[0] = 0.0f; refB[1] = 1.0f; refB[2] = 0.0f;
+        }
+        const float bDot = refB[0]*N[0] + refB[1]*N[1] + refB[2]*N[2];
+        float B[3] = {refB[0] - N[0]*bDot, refB[1] - N[1]*bDot, refB[2] - N[2]*bDot};
+        const float bLen = std::sqrt(B[0]*B[0] + B[1]*B[1] + B[2]*B[2]);
+        if (bLen > 1e-4f) { B[0] /= bLen; B[1] /= bLen; B[2] /= bLen; }
+        else              { B[0] = 0.0f; B[1] = 1.0f; B[2] = 0.0f; }
+        float T[3] = {
+            N[1]*B[2] - N[2]*B[1],
+            N[2]*B[0] - N[0]*B[2],
+            N[0]*B[1] - N[1]*B[0]
+        };
+        const float tLen = std::sqrt(T[0]*T[0] + T[1]*T[1] + T[2]*T[2]);
+        if (tLen > 1e-4f) { T[0] /= tLen; T[1] /= tLen; T[2] /= tLen; }
+
+        GroundPuddle3D gp{};
+        std::memcpy(gp.pos,   hitPos, 12);
+        std::memcpy(gp.norm,  N,      12);
+        std::memcpy(gp.tan,   T,      12);
+        std::memcpy(gp.bitan, B,      12);
+        gp.coreRadM     = std::clamp(dropRadM * 3.85f, 0.023f, 0.032f);
+        const float bend = (nextRng01() - 0.5f) * 0.010f;
+        const float span = gp.coreRadM * 1.15f;
+        gp.p0U = -bend * 0.5f; gp.p0V = -span;
+        gp.p1U =  bend;        gp.p1V =  0.0f;
+        gp.p2U = -bend * 0.3f; gp.p2V =  span;
+        gp.ageSec       = 0.0f;
+        gp.impactAgeSec = 0.0f;
+        gp.growDurSec   = 0.24f;
+        gp.maxLifeSec   = cfgCumDurationSec_;
+        gp.intensity    = std::clamp(0.94f * cfgCumStrength_, 0.72f, 0.96f);
+        gp.seed         = nextRng01() * 100.0f;
+        gp.dropsMerged  = 1;
+        groundPuddles_.push_back(gp);
+    }
+
+    float nextRng01() {
+        dropRng_ ^= dropRng_ << 13;
+        dropRng_ ^= dropRng_ >> 17;
+        dropRng_ ^= dropRng_ << 5;
+        return static_cast<float>(dropRng_ & 0xFFFFu) / 65535.0f;
+    }
+
+    // Spawns or enriches an anatomically sculpted vaginal introitus / vulvar cleft meniscus pool (ZERO spray dots!).
+    void addCreampiePoolSplat(PedPhysRecord& rec, phys::CumZone zone,
+                              float anchorT, float anchorB, float anchorN,
+                              float coreRadM, float cleftHalfLenM,
+                              float growDurSec, float intensity) {
+        const auto& zspec = kZoneSpecs_[static_cast<size_t>(zone)];
+        for (auto& ex : rec.splats) {
+            if (ex.zone == zone && (ex.flags & ocum_gfx::kFluidFlagCreampiePool) != 0u) {
+                ex.coreRadM   = std::min(ex.coreRadM + 0.0014f, 0.0115f);
+                ex.intensity  = std::min(0.96f, std::max(ex.intensity, intensity));
+                ex.wetHalo    = std::min(0.95f, ex.wetHalo + 0.12f);
+                ex.ageSec     = std::min(ex.ageSec, ex.growDurSec);
+                ex.maxLifeSec = cfgCumDurationSec_;
+                return;
+            }
+        }
+        if (rec.splats.size() >= 44) rec.splats.erase(rec.splats.begin());
+        SkinSplat3D s{};
+        s.zone       = zone;
+        s.anchorT    = anchorT;
+        s.anchorB    = anchorB;
+        s.anchorN    = anchorN;
+        s.coreRadM   = std::clamp(coreRadM, 0.0055f, 0.0110f);
+        s.wetHalo    = 0.84f;
+        s.mass       = 0.90f;
+        s.initMass   = 0.90f;
+        s.flags      = ocum_gfx::kFluidFlagCreampiePool;
+        s.seed       = nextRng01() * 100.0f;
+        s.streamId   = rec.creampie.nextFlowId++;
+        s.ageSec     = 0.0f;
+        s.growDurSec = growDurSec;
+        s.maxLifeSec = cfgCumDurationSec_;
+        s.intensity  = std::clamp(intensity * cfgCumStrength_, 0.62f, 0.96f);
+        // Sculpted along the vulvar cleft (-B posterior fourchette -> 0 introitus -> +B anterior labia)
+        const float bend = (nextRng01() - 0.5f) * 0.0045f;
+        s.p0U = -bend * 0.5f; s.p0V = -cleftHalfLenM;
+        s.p1U =  bend;        s.p1V =  0.0f;
+        s.p2U = -bend * 0.4f; s.p2V =  cleftHalfLenM;
+        s.hx  = std::max(0.036f, s.coreRadM * 3.8f);
+        s.hy  = std::max(0.044f, cleftHalfLenM + 0.026f);
+        s.hz  = zspec.baseHz;
+        rec.splats.push_back(s);
+    }
+
+    // Spawns a seamless pose-aware creampie outflow rivulet (ZERO spray dots; glides downhill under live 3D gravity!).
+    void addCreampieFlowSplat(PedPhysRecord& rec, phys::CumZone zone,
+                              float anchorT, float anchorB, float anchorN,
+                              float initDirU, float initDirV,
+                              float coreRadM, float initMass, float growDurSec,
+                              float tiltNormalAlongT = 0.0f) {
+        const auto& zspec = kZoneSpecs_[static_cast<size_t>(zone)];
+        // Cap simultaneous creampie rivulets per zone to keep composition organic and clean
+        int flowCount = 0;
+        for (const auto& ex : rec.splats) {
+            if (ex.zone == zone && (ex.flags & ocum_gfx::kFluidFlagCreampieFlow) != 0u) ++flowCount;
+        }
+        if (flowCount >= 3) return;
+        if (rec.splats.size() >= 44) rec.splats.erase(rec.splats.begin());
+
+        SkinSplat3D s{};
+        s.zone       = zone;
+        s.anchorT    = anchorT;
+        s.anchorB    = anchorB;
+        s.anchorN    = anchorN;
+        if (std::fabs(tiltNormalAlongT) > 0.01f) {
+            // Optional gentle normal wrap around curved medial-anterior / medial-posterior thigh cylinder!
+            const float ca = std::cos(tiltNormalAlongT), sa = std::sin(tiltNormalAlongT);
+            s.locT[0] = ca;  s.locT[1] = 0.0f; s.locT[2] = -sa;
+            s.locB[0] = 0.0f; s.locB[1] = 1.0f; s.locB[2] = 0.0f;
+            s.locN[0] = sa;  s.locN[1] = 0.0f; s.locN[2] = ca;
+        }
+        s.coreRadM   = std::clamp(coreRadM, 0.0044f, 0.0088f);
+        s.wetHalo    = 0.72f;
+        s.mass       = std::clamp(initMass, 0.65f, 2.4f);
+        s.initMass   = s.mass;
+        s.flags      = ocum_gfx::kFluidFlagCreampieFlow | ocum_gfx::kFluidFlagHasDrip;
+        s.seed       = nextRng01() * 100.0f;
+        s.streamId   = rec.creampie.nextFlowId++;
+        s.ageSec     = 0.0f;
+        s.growDurSec = growDurSec;
+        s.maxLifeSec = cfgCumDurationSec_;
+        s.intensity  = std::clamp(0.93f * cfgCumStrength_, 0.65f, 0.96f);
+
+        float du = initDirU, dv = initDirV;
+        const float dl = std::sqrt(du * du + dv * dv);
+        if (dl > 1e-4f) { du /= dl; dv /= dl; } else { du = 0.0f; dv = -1.0f; }
+        const float initLen = 0.0085f;
+        s.p0U      = 0.0f;              s.p0V      = 0.0f;
+        s.p1U      = du * 0.006f;       s.p1V      = dv * 0.006f;
+        s.p2U      = du * 0.010f;       s.p2V      = dv * 0.010f;
+        s.dripMidU = du * (initLen * 0.5f);
+        s.dripMidV = dv * (initLen * 0.5f);
+        s.dripEndU = du * initLen;
+        s.dripEndV = dv * initLen;
+        s.dripDistM = initLen;
+        s.hx       = 0.036f;
+        s.hy       = 0.044f;
+        s.hz       = zspec.baseHz;
+        rec.splats.push_back(s);
+    }
+
+    // Continuous pose-aware vaginal creampie physics:
+    //   - Adapts dynamically to live 3D world gravity in Supine/Missionary, Doggy/Bent-over, Standing/Cowgirl & Side-lying!
+    //   - Throttles subtly while penis is deeply inserted and surges naturally on withdrawal / scene end.
+    //   - Forms a real 3D stretching hanging teardrop beneath the vulva when opening faces downward, pinching off ballistic drops!
+    template <typename QueryZoneFn>
+    void stepVaginalCreampie(PedPhysRecord& rec, float dt, bool inScene, QueryZoneFn&& queryZone) {
+        auto& cp = rec.creampie;
+        if (!cp.active) return;
+
+        cp.elapsedSec += dt;
+        if (cp.elapsedSec > cfgCumDurationSec_ || (cp.reservoirVol <= 0.01f && !cp.hangVisible && cp.elapsedSec > 25.0f)) {
+            cp.active      = false;
+            cp.hangVisible = false;
+            return;
+        }
+
+        ZonePoseInfo zpVulva{};
+        if (!queryZone(rec.ped, static_cast<int>(phys::CumZone::Vulva), zpVulva)) {
+            cp.hangVisible = false;
+            return;
+        }
+
+        // Check live penetration plugging & withdrawal surge from PPA telemetry
+        float curDepth01 = 0.0f;
+        bool  isPlugged  = false;
+        if (inScene && cp.emitterActorIdx >= 0 && cp.emitterActorIdx < ppa::kMaxActors) {
+            ppa::PenisTipTelemetry tip{};
+            if (ppa::readPenisTip(cp.emitterActorIdx, tip) && tip.valid && tip.isPenetrating) {
+                curDepth01 = std::clamp(tip.depth01, 0.0f, 1.0f);
+                isPlugged  = (curDepth01 > 0.62f);
+            }
+        }
+        // Detect withdrawal / unplugging -> immediate natural outflow surge!
+        if (!cp.unpluggedSurge && cp.elapsedSec > 0.65f &&
+            ((cp.prevDepth01 > 0.45f && curDepth01 < 0.32f) || !inScene)) {
+            cp.unpluggedSurge = true;
+            cp.nextWaveSec    = std::min(cp.nextWaveSec, cp.elapsedSec + 0.18f);
+            cp.reservoirVol   = std::min(3.0f, cp.reservoirVol + 0.28f * cfgCumStrength_);
+        }
+        cp.prevDepth01 = curDepth01;
+
+        const float flowRate = isPlugged ? 0.42f : 1.0f;
+
+        // Live 3D gravity (0, 0, -1) projected into the female's live Vulva frame:
+        //   gOut  = -fwd.z   (>0: gravity pulls straight OUT of vaginal canal -> Standing/Cowgirl/Doggy)
+        //   gAnt  = -up.z    (>0: gravity pulls ANTERIOR toward clitoris -> Doggy/Prone; <0: POSTERIOR toward perineum -> Missionary/Supine)
+        //   gSide = -right.z (>0: toward Right thigh, <0: toward Left thigh -> Side-lying/Spoon)
+        const float gOut  = -zpVulva.fwd.z;
+        const float gAnt  = -zpVulva.up.z;
+        const float gSide = -zpVulva.right.z;
+
+        ZonePoseInfo zpLThigh{};
+        const bool hasThighPose = queryZone(rec.ped, static_cast<int>(phys::CumZone::Thighs), zpLThigh);
+        const bool legsVertical = hasThighPose && (zpLThigh.up.z > 0.78f);
+
+        // Hysteresis deadbands prevent rhythmic pelvic thrusting (e.g. anubsafadultstool-5) from thrashing mode 2 <-> 3 every 0.6s!
+        const bool wasSupine = (cp.lastPoseMode == 1);
+        const bool wasDoggy  = (cp.lastPoseMode == 2);
+        const bool isSupine  = wasSupine
+                                   ? ((gAnt < -0.10f) || (gOut < -0.14f && gAnt < 0.20f))
+                                   : ((gAnt < -0.24f) || (gOut < -0.26f && gAnt < 0.12f));
+        const bool isDoggy   = !isSupine && !legsVertical && (wasDoggy ? (gAnt > 0.16f) : (gAnt > 0.30f));
+        const bool isSideLie = (std::fabs(gSide) > 0.55f);
+        const int  curPoseMode = isSupine ? 1 : (isDoggy ? 2 : 3);
+        if (cp.lastPoseMode != 0 && curPoseMode != cp.lastPoseMode && cp.reservoirVol > 0.10f &&
+            (cp.elapsedSec - cp.lastPoseSwitchSec) > 3.0f && cp.poseReroutes < 2) {
+            // Genuine pose switch (e.g. Missionary -> Standing/Doggy): re-route remaining fluid along NEW gravity!
+            cp.wavesSpawned      = std::min(cp.wavesSpawned, 1);
+            cp.nextWaveSec       = std::min(cp.nextWaveSec, cp.elapsedSec + 0.35f);
+            cp.lastPoseSwitchSec = cp.elapsedSec;
+            cp.poseReroutes     += 1;
+        }
+        cp.lastPoseMode = curPoseMode;
+
+        auto logThighDiag = [&](phys::CumZone tz, float aT, float aB, float tilt) {
+            ZonePoseInfo zt{};
+            if (!queryZone(rec.ped, static_cast<int>(tz), zt)) return;
+            char dbuf[256];
+            std::snprintf(dbuf, sizeof(dbuf),
+                          "[OStimGTA] OCum thigh spawn z=%d mode=%d legUpZ=%.2f pos=(%.2f,%.2f,%.2f) N=(%.2f,%.2f,%.2f) T=(%.2f,%.2f,%.2f) vulva=(%.2f,%.2f,%.2f) aT=%.3f aB=%.3f tilt=%.2f",
+                          static_cast<int>(tz), curPoseMode, zt.up.z,
+                          zt.pos.x, zt.pos.y, zt.pos.z,
+                          zt.fwd.x, zt.fwd.y, zt.fwd.z,
+                          zt.right.x, zt.right.y, zt.right.z,
+                          zpVulva.pos.x, zpVulva.pos.y, zpVulva.pos.z,
+                          aT, aB, tilt);
+            logLine(dbuf);
+        };
+
+        // Places a creampie outflow rivulet EXACTLY on the curved medial-inferior thigh cylinder surface in horizontal Doggy!
+        // Uses live `zt.right.z` sign so `downSign * T` ALWAYS points downward (-Z) on BOTH left & right thighs,
+        // offsets (anchorT, anchorN) onto the R=0.082m cylinder surface at angle `theta`, and directs flow along -Z!
+        auto spawnDoggyInnerThigh = [&](phys::CumZone tz, float bOff, float theta, float coreR, float mass, float growSec) {
+            ZonePoseInfo zt{};
+            const float R = 0.082f;
+            float downSign = (tz == phys::CumZone::Thighs) ? 1.0f : -1.0f;
+            bool horizThigh = true;
+            if (queryZone(rec.ped, static_cast<int>(tz), zt)) {
+                if (std::fabs(zt.right.z) > 0.25f) {
+                    downSign = (zt.right.z >= 0.0f) ? -1.0f : 1.0f;
+                }
+                horizThigh = (std::fabs(zt.up.z) < 0.45f);
+            }
+            const float aT  = R * std::sin(theta) * downSign;
+            const float aN  = R * (std::cos(theta) - 1.0f);
+            // Tilt OBB normal slightly further downward (+0.18 rad) so projection stays perpendicular to the steep lower-medial curve (ZERO horizontal smear!)
+            const float tlt = (theta + 0.18f) * downSign;
+            const float dU  = horizThigh ? downSign : 0.0f;
+            const float dV  = horizThigh ? -0.22f   : -1.0f;
+            addCreampieFlowSplat(rec, tz, aT, bOff, aN, dU, dV, coreR, mass, growSec, tlt);
+            logThighDiag(tz, aT, bOff, tlt);
+        };
+
+        // Staged organic creampie outflow waves (zero sudden pop; reacts dynamically if pose changes mid-outflow!)
+        if (cp.reservoirVol > 0.08f && cp.elapsedSec >= cp.nextWaveSec && cp.wavesSpawned < 5) {
+            const float str = std::clamp(cfgCumStrength_, 0.35f, 2.0f);
+            if (cp.wavesSpawned == 0) {
+                // Wave 0: Rich creamy introitus & labial cleft well-up pool (ZERO spray dots!)
+                const float vBias = isSupine ? -0.005f : (isDoggy ? +0.005f : 0.0f);
+                addCreampiePoolSplat(rec, phys::CumZone::Vulva, 0.0f, vBias, 0.0f,
+                                     0.0094f * std::clamp(0.85f + 0.15f * str, 0.8f, 1.25f),
+                                     0.028f, 1.10f, 0.96f);
+                cp.nextWaveSec = cp.elapsedSec + (isPlugged ? 0.95f : 0.55f);
+            } else if (cp.wavesSpawned == 1) {
+                // Wave 1: Primary pose-driven outflow rivulet from the vaginal opening!
+                if (isSupine) {
+                    // Missionary / Supine: ooze posteriorly across fourchette -> perineum -> gluteal cleft IMMEDIATELY!
+                    const float sideU = (nextRng01() - 0.5f) * 0.006f;
+                    addCreampieFlowSplat(rec, phys::CumZone::Vulva, sideU, -0.010f, 0.0f,
+                                         gSide * 0.3f, -1.0f, 0.0074f, 1.65f * str, 0.75f);
+                    addCreampieFlowSplat(rec, phys::CumZone::Perineum, sideU * 0.8f, 0.046f, 0.0f,
+                                         gSide * 0.25f, -1.0f, 0.0072f, 1.75f * str, 0.95f);
+                    rec.cum.addDeposit(phys::CumZone::Perineum, 0.52f * str, cfgCumDurationSec_);
+                } else if (isDoggy) {
+                    // Doggy / Hands-and-Knees: ooze along vulvar cleft (+B) + inner-lower thigh cylinder right beside vulva!
+                    addCreampieFlowSplat(rec, phys::CumZone::Vulva, 0.0f, 0.005f, 0.0f,
+                                         gSide * 0.3f, +1.0f, 0.0070f, 1.35f * str, 0.85f);
+                    const phys::CumZone thighZ = (gSide >= 0.0f) ? phys::CumZone::RightThigh : phys::CumZone::Thighs;
+                    spawnDoggyInnerThigh(thighZ, 0.095f, 0.24f, 0.0066f, 1.55f * str, 0.85f);
+                    rec.cum.addDeposit(thighZ, 0.48f * str, cfgCumDurationSec_);
+                } else {
+                    // Standing / Bent-Over Standing / Cowgirl: ooze straight down TRUE MEDIAL inner thigh between legs!
+                    const phys::CumZone firstThigh = (gSide < -0.08f) ? phys::CumZone::Thighs
+                                                   : (gSide >  0.08f) ? phys::CumZone::RightThigh
+                                                   : ((nextRng01() > 0.5f) ? phys::CumZone::Thighs : phys::CumZone::RightThigh);
+                    const float tSign = (firstThigh == phys::CumZone::Thighs) ? -1.0f : 1.0f;
+                    const float antT  = (0.006f + (nextRng01() - 0.5f) * 0.006f) * tSign;
+                    const float tlt   = 0.14f * tSign;
+                    addCreampieFlowSplat(rec, firstThigh, antT, 0.085f, 0.0f,
+                                         0.0f, -1.0f, 0.0072f, 2.05f * str, 0.90f, tlt);
+                    logThighDiag(firstThigh, antT, 0.085f, tlt);
+                    rec.cum.addDeposit(firstThigh, 0.50f * str, cfgCumDurationSec_);
+                }
+                cp.reservoirVol = std::max(0.0f, cp.reservoirVol - 0.22f);
+                cp.nextWaveSec  = cp.elapsedSec + (isPlugged ? 1.65f : 0.95f);
+            } else if (cp.wavesSpawned == 2) {
+                // Wave 2: Secondary pose-aware stream (Secondary Perineum wrap in Supine / Opposite inner thigh in Standing & Doggy)
+                if (isSupine) {
+                    const float sideU = (nextRng01() > 0.5f ? 0.011f : -0.011f);
+                    addCreampieFlowSplat(rec, phys::CumZone::Perineum, sideU, 0.036f, 0.0f,
+                                         gSide * 0.25f, -1.0f, 0.0062f, 1.45f * str, 1.00f);
+                    rec.cum.addDeposit(phys::CumZone::Perineum, 0.42f * str, cfgCumDurationSec_);
+                } else if (isDoggy) {
+                    const phys::CumZone otherThigh = (gSide >= 0.0f) ? phys::CumZone::Thighs : phys::CumZone::RightThigh;
+                    spawnDoggyInnerThigh(otherThigh, 0.092f, 0.22f, 0.0062f, 1.45f * str, 0.95f);
+                    rec.cum.addDeposit(otherThigh, 0.44f * str, cfgCumDurationSec_);
+                } else if (!isSideLie) {
+                    const bool leftHas = std::any_of(rec.splats.begin(), rec.splats.end(), [](const SkinSplat3D& s) {
+                        return s.zone == phys::CumZone::Thighs && (s.flags & ocum_gfx::kFluidFlagCreampieFlow) != 0u;
+                    });
+                    const phys::CumZone otherThigh = leftHas ? phys::CumZone::RightThigh : phys::CumZone::Thighs;
+                    const float tSign = (otherThigh == phys::CumZone::Thighs) ? -1.0f : 1.0f;
+                    const float antT  = (0.005f + (nextRng01() - 0.5f) * 0.006f) * tSign;
+                    const float tlt   = 0.12f * tSign;
+                    addCreampieFlowSplat(rec, otherThigh, antT, 0.080f, 0.0f,
+                                         0.0f, -1.0f, 0.0066f, 1.75f * str, 1.00f, tlt);
+                    logThighDiag(otherThigh, antT, 0.080f, tlt);
+                    rec.cum.addDeposit(otherThigh, 0.42f * str, cfgCumDurationSec_);
+                } else {
+                    const phys::CumZone lowThigh = (gSide > 0.0f) ? phys::CumZone::RightThigh : phys::CumZone::Thighs;
+                    const float tSign = (lowThigh == phys::CumZone::Thighs) ? -1.0f : 1.0f;
+                    addCreampieFlowSplat(rec, lowThigh, -0.010f * tSign, 0.082f, 0.0f,
+                                         -0.20f * tSign, -1.0f, 0.0064f, 1.65f * str, 1.00f, -0.18f * tSign);
+                }
+                cp.reservoirVol = std::max(0.0f, cp.reservoirVol - 0.20f);
+                cp.nextWaveSec  = cp.elapsedSec + (isPlugged ? 2.40f : 1.75f);
+            } else {
+                // Wave 3..4: Late lingering secondary bead / withdrawal overflow trickle
+                if (isSupine) {
+                    const float sideU = (cp.wavesSpawned == 3 ? 0.013f : -0.013f);
+                    addCreampieFlowSplat(rec, phys::CumZone::Vulva, sideU, -0.008f, 0.0f,
+                                         sideU * 8.0f, -1.0f, 0.0054f, 1.15f * str, 1.15f);
+                } else if (isDoggy) {
+                    const phys::CumZone tz = (cp.wavesSpawned == 3) ? phys::CumZone::Thighs : phys::CumZone::RightThigh;
+                    spawnDoggyInnerThigh(tz, 0.078f, 0.20f, 0.0054f, 1.25f * str, 1.10f);
+                } else {
+                    const phys::CumZone tz = (cp.wavesSpawned == 3) ? phys::CumZone::Thighs : phys::CumZone::RightThigh;
+                    const float tSign = (tz == phys::CumZone::Thighs) ? -1.0f : 1.0f;
+                    const float tOff  = 0.006f * tSign;
+                    const float bOff  = 0.062f;
+                    addCreampieFlowSplat(rec, tz, tOff, bOff, 0.0f,
+                                         0.0f, -1.0f, 0.0056f, 1.40f * str, 1.15f, 0.14f * tSign);
+                }
+                cp.reservoirVol = std::max(0.0f, cp.reservoirVol - 0.16f);
+                cp.nextWaveSec  = cp.elapsedSec + 3.00f;
+            }
+            ++cp.wavesSpawned;
+            applyPendingCumDecals(rec);
+        }
+
+        // Dynamic IRL Viscoelastic Hanging Vulvar Drop -> Elasto-Capillary Spinnbarkeit Filament + BOAS
+        // -> Pinch-Off (or Floor Bridge Contact!) -> Elastic Upper-Strand Recoil + Falling Oscillating Drop!
+        const float downPull = std::max(gOut, gAnt * 0.80f);
+        const bool  canHang  = !isPlugged && !isSupine && downPull > 0.22f && cp.elapsedSec > 0.35f;
+
+        // Refresh exact floor Z & normal beneath vulva every ~0.45s (cheap single native probe!)
+        cp.hangGroundTimer -= dt;
+        if (canHang && (cp.hangGroundTimer <= 0.0f || cp.hangGroundZ < -9000.0f)) {
+            cp.hangGroundTimer = 0.45f;
+            float gz = zpVulva.pos.z - 0.85f;
+            Vector3 gNorm{0.0f, 0.0f, 1.0f};
+            if (nat::getGroundZAndNormal(Vector3{zpVulva.pos.x, zpVulva.pos.y, zpVulva.pos.z + 0.15f}, gz, &gNorm) &&
+                std::isfinite(gz) && gz < zpVulva.pos.z - 0.04f && gz > zpVulva.pos.z - 3.0f) {
+                cp.hangGroundZ = gz;
+                if (std::isfinite(gNorm.x + gNorm.y + gNorm.z) &&
+                    (gNorm.x*gNorm.x + gNorm.y*gNorm.y + gNorm.z*gNorm.z) > 0.1f) {
+                    cp.hangGroundNorm[0] = gNorm.x;
+                    cp.hangGroundNorm[1] = gNorm.y;
+                    cp.hangGroundNorm[2] = gNorm.z;
+                }
+            }
+        }
+
+        if (canHang && (cp.reservoirVol > 0.08f || cp.hangPhase == HangStretching || cp.hangPhase == HangRecoiling)) {
+            // Live attachment anchor flush at the exposed lower labial rim so filament hangs cleanly in view!
+            cp.hangWorldTop[0] = zpVulva.pos.x + zpVulva.right.x * cp.hangSideU + zpVulva.up.x * cp.hangFwdV + zpVulva.fwd.x * 0.011f;
+            cp.hangWorldTop[1] = zpVulva.pos.y + zpVulva.right.y * cp.hangSideU + zpVulva.up.y * cp.hangFwdV + zpVulva.fwd.y * 0.011f;
+            cp.hangWorldTop[2] = zpVulva.pos.z + zpVulva.right.z * cp.hangSideU + zpVulva.up.z * cp.hangFwdV + zpVulva.fwd.z * 0.011f;
+
+            const float strScale = std::clamp(cfgCumStrength_, 0.55f, 1.65f);
+            auto detachViscoDrop = [&](float initVz, bool spawnSatellite) {
+                if (droplets_.size() >= 115) droplets_.erase(droplets_.begin());
+                BallisticDroplet3D drop{};
+                drop.pos[0] = drop.prevPos[0] = cp.hangWorldTip[0];
+                drop.pos[1] = drop.prevPos[1] = cp.hangWorldTip[1];
+                drop.pos[2] = drop.prevPos[2] = cp.hangWorldTip[2];
+                drop.vel[0] = std::clamp(cp.hangTipVel[0] * 0.65f, -0.35f, 0.35f) + (nextRng01() - 0.5f) * 0.03f;
+                drop.vel[1] = std::clamp(cp.hangTipVel[1] * 0.65f, -0.35f, 0.35f) + (nextRng01() - 0.5f) * 0.03f;
+                drop.vel[2] = initVz;
+                drop.targetPed       = rec.ped;
+                drop.hasTarget       = true;
+                drop.fromVulvaDrip   = true;
+                drop.viscoRecoil     = true;
+                drop.groundZ         = cp.hangGroundZ;
+                std::memcpy(drop.groundNorm, cp.hangGroundNorm, 12);
+                drop.emitterActorIdx = -1;
+                drop.streamId        = 0u;
+                drop.segIdx          = 0;
+                drop.delaySec        = 0.0f;
+                drop.radius          = std::clamp(cp.hangBulbRadM * 0.96f, 0.0056f, 0.0072f);
+                drop.age             = 0.0f;
+                drop.maxLife         = 1.25f;
+                drop.seed            = nextRng01() * 100.0f;
+                droplets_.push_back(drop);
+
+                // Optional glossy BOAS satellite droplet pinched off right behind the primary bulb!
+                if (spawnSatellite && droplets_.size() < 115) {
+                    BallisticDroplet3D sat = drop;
+                    sat.pos[2] = sat.prevPos[2] = cp.hangWorldTip[2] + 0.020f;
+                    sat.vel[2] = initVz * 0.55f;
+                    sat.radius = 0.0030f + 0.0008f * nextRng01();
+                    sat.seed   = nextRng01() * 100.0f;
+                    droplets_.push_back(sat);
+                }
+            };
+
+            if (cp.hangPhase == HangIdle) {
+                cp.hangVisible = false;
+                cp.hangIdleRemSec -= dt;
+                if (cp.hangIdleRemSec <= 0.0f && cp.reservoirVol > 0.08f) {
+                    cp.hangPhase       = HangAccumulating;
+                    cp.hangPhaseT      = 0.0f;
+                    cp.hangCurLenM     = 0.007f;
+                    cp.hangSideU       = (nextRng01() - 0.5f) * 0.008f;
+                    cp.hangFwdV        = isDoggy ? (0.012f + 0.008f * nextRng01()) : ((nextRng01() - 0.5f) * 0.010f);
+                    // Realistic viscoelastic spinnbarkeit stretch: 7.5 .. 12.2 cm (longer when fresh/thick!)
+                    const float freshBonus = std::clamp(cp.reservoirVol * 0.018f, 0.0f, 0.028f);
+                    cp.hangRuptureLenM = 0.075f + 0.032f * nextRng01() + freshBonus;
+                    cp.hangBulbRadM    = 0.0034f;
+                    cp.hangSeed        = nextRng01() * 100.0f;
+                    cp.hangInitTip     = false;
+                    cp.hangTipVel[0]   = cp.hangTipVel[1] = cp.hangTipVel[2] = 0.0f;
+                }
+            } else if (cp.hangPhase == HangAccumulating) {
+                // Stage 1: Slow pooling & meniscus swelling under surface tension (~0.85..1.15s)
+                cp.hangVisible = true;
+                const float accumRate = (0.85f + 0.28f * downPull) * flowRate * std::clamp(0.75f + 0.25f * strScale, 0.6f, 1.35f);
+                cp.hangPhaseT += accumRate * dt;
+                const float t01 = std::clamp(cp.hangPhaseT, 0.0f, 1.0f);
+                const float ease = t01 * t01 * (3.0f - 2.0f * t01);
+                cp.hangCurLenM  = 0.007f + 0.017f * ease;
+                cp.hangBulbRadM = 0.0034f + 0.0032f * std::sqrt(t01);
+                cp.hangWorldTip[0] = cp.hangWorldTop[0];
+                cp.hangWorldTip[1] = cp.hangWorldTop[1];
+                cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                cp.hangInitTip = true;
+
+                if (cp.hangPhaseT >= 1.0f) {
+                    cp.hangPhase  = HangStretching;
+                    cp.hangPhaseT = 0.0f;
+                }
+            } else if (cp.hangPhase == HangStretching) {
+                // Stage 2: Elasto-capillary viscoelastic stretching filament + BOAS pearls + damped 3D pendulum sway (~1.35s)!
+                cp.hangVisible = true;
+                const float stretchRate = (0.64f + 0.24f * downPull) * flowRate;
+                cp.hangPhaseT += stretchRate * dt;
+                const float s01  = std::clamp(cp.hangPhaseT, 0.0f, 1.0f);
+                const float ease = s01 * s01 * (0.45f + 0.55f * s01);
+                cp.hangCurLenM   = 0.024f + (cp.hangRuptureLenM - 0.024f) * ease;
+                cp.hangBulbRadM  = 0.0064f + 0.0010f * std::sin(s01 * phys::kPi * 0.65f);
+
+                if (!cp.hangInitTip) {
+                    cp.hangWorldTip[0] = cp.hangWorldTop[0];
+                    cp.hangWorldTip[1] = cp.hangWorldTop[1];
+                    cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                    cp.hangInitTip = true;
+                }
+                // Damped 3D pendulum inertia on horizontal XY so hip movement sways the viscoelastic filament organically!
+                const float tgtX = cp.hangWorldTop[0];
+                const float tgtY = cp.hangWorldTop[1];
+                const float ax   = (tgtX - cp.hangWorldTip[0]) * 30.0f - cp.hangTipVel[0] * 7.5f;
+                const float ay   = (tgtY - cp.hangWorldTip[1]) * 30.0f - cp.hangTipVel[1] * 7.5f;
+                const float prevTipZ = cp.hangWorldTip[2];
+                cp.hangTipVel[0] += ax * dt;
+                cp.hangTipVel[1] += ay * dt;
+                cp.hangWorldTip[0] += cp.hangTipVel[0] * dt;
+                cp.hangWorldTip[1] += cp.hangTipVel[1] * dt;
+                // Clamp max lateral sway so filament never detaches unrealistically sideways
+                const float dxS = cp.hangWorldTip[0] - tgtX;
+                const float dyS = cp.hangWorldTip[1] - tgtY;
+                const float maxSway = std::min(cp.hangCurLenM * 0.38f, 0.032f);
+                const float sLen = std::sqrt(dxS * dxS + dyS * dyS);
+                if (sLen > maxSway && sLen > 1e-5f) {
+                    cp.hangWorldTip[0] = tgtX + dxS * (maxSway / sLen);
+                    cp.hangWorldTip[1] = tgtY + dyS * (maxSway / sLen);
+                }
+                cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                cp.hangTipVel[2]   = (dt > 1e-4f) ? ((cp.hangWorldTip[2] - prevTipZ) / dt) : -0.18f;
+
+                // Smooth catenary/bowed midpoint at 74% down the strand (separates glassy thread from heavy bulb!)
+                const float midFrac = 0.74f;
+                cp.hangWorldMid[0] = cp.hangWorldTop[0] + (cp.hangWorldTip[0] - cp.hangWorldTop[0]) * (midFrac * 0.85f);
+                cp.hangWorldMid[1] = cp.hangWorldTop[1] + (cp.hangWorldTip[1] - cp.hangWorldTop[1]) * (midFrac * 0.85f);
+                cp.hangWorldMid[2] = cp.hangWorldTop[2] + (cp.hangWorldTip[2] - cp.hangWorldTop[2]) * midFrac;
+
+                // Check early contact bridge to floor OR full elasto-capillary rupture!
+                const bool touchedFloor = (cp.hangGroundZ > -9000.0f && cp.hangWorldTip[2] <= cp.hangGroundZ + 0.015f);
+                if (touchedFloor || cp.hangPhaseT >= 1.0f) {
+                    if (touchedFloor) {
+                        const float hitP[3] = {cp.hangWorldTip[0], cp.hangWorldTip[1], cp.hangGroundZ};
+                        addOrMergeGroundPuddle(hitP, cp.hangGroundNorm, cp.hangBulbRadM);
+                    } else {
+                        const float dropVz = std::min(-0.28f, cp.hangTipVel[2] - 0.14f);
+                        detachViscoDrop(dropVz, nextRng01() < 0.60f);
+                    }
+                    // Stage 3 trigger: severed upper filament snaps elastically back UP toward vulva!
+                    cp.hangRecoilStartLenM = std::clamp(cp.hangCurLenM * 0.46f, 0.014f, 0.058f);
+                    cp.hangPhase           = HangRecoiling;
+                    cp.hangPhaseT          = 0.0f;
+                    cp.dropsPinched       += 1;
+                    cp.reservoirVol        = std::max(0.0f, cp.reservoirVol - 0.11f);
+                }
+            } else if (cp.hangPhase == HangRecoiling) {
+                // Stage 3: Viscoelastic upper-strand recoil snapping back into vulva over ~0.38s!
+                cp.hangVisible = true;
+                cp.hangPhaseT += 2.65f * dt;
+                const float r01 = std::clamp(cp.hangPhaseT, 0.0f, 1.0f);
+                const float snap = std::max(0.0f, std::exp(-r01 * 4.8f) * std::cos(r01 * 4.4f));
+                cp.hangCurLenM = 0.005f + (cp.hangRecoilStartLenM - 0.005f) * snap;
+                cp.hangWorldTip[0] = cp.hangWorldTop[0] + (cp.hangWorldTip[0] - cp.hangWorldTop[0]) * (1.0f - std::min(1.0f, dt * 14.0f));
+                cp.hangWorldTip[1] = cp.hangWorldTop[1] + (cp.hangWorldTip[1] - cp.hangWorldTop[1]) * (1.0f - std::min(1.0f, dt * 14.0f));
+                cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+
+                if (cp.hangPhaseT >= 1.0f) {
+                    cp.hangPhase = HangIdle;
+                    // Shorter pauses early when reservoir is full; naturally longer intervals as it empties!
+                    const float emptySlowdown = std::clamp(0.95f - cp.reservoirVol * 0.35f, 0.28f, 0.95f);
+                    cp.hangIdleRemSec = emptySlowdown * (0.45f + 0.40f * nextRng01());
+                    cp.hangVisible = false;
+                }
+            }
+        } else {
+            cp.hangVisible = false;
+            cp.hangPhase   = HangIdle;
+            cp.hangPhaseT  = 0.0f;
+            cp.hangCurLenM = 0.0f;
+            cp.hangInitTip = false;
+        }
+    }
+
+    // Continuous pose-aware internal ANAL creampie physics (anchored at exact kAnalSite inside CumZone::Perineum!):
+    //   - Never spawns anything on the anterior Vulva!
+    //   - Adapts dynamically to live 3D gravity across Doggy, Standing/ReverseCowgirl & Supine/Missionary.
+    //   - Forms real 3D viscoelastic hanging filament + BOAS pearls + recoil + falling drops + floor puddles right from kAnalSite!
+    template <typename QueryZoneFn>
+    void stepAnalCreampie(PedPhysRecord& rec, float dt, bool inScene, QueryZoneFn&& queryZone) {
+        auto& cp = rec.analCreampie;
+        if (!cp.active) return;
+
+        cp.elapsedSec += dt;
+        if (cp.elapsedSec > cfgCumDurationSec_ || (cp.reservoirVol <= 0.01f && !cp.hangVisible && cp.elapsedSec > 25.0f)) {
+            cp.active      = false;
+            cp.hangVisible = false;
+            return;
+        }
+
+        ZonePoseInfo zpPeri{};
+        if (!queryZone(rec.ped, static_cast<int>(phys::CumZone::Perineum), zpPeri)) {
+            cp.hangVisible = false;
+            return;
+        }
+
+        // Exact kAnalSite = (0, -0.085, -0.020) projected into CumZone::Perineum (center (-0.058, -0.046)):
+        // anchorB = -0.0375m along Perineum.up (+B points anteriorly toward Vulva, -B posteriorly into gluteal cleft).
+        constexpr float kAnalAnchorB = -0.0375f;
+
+        float curDepth01 = 0.0f;
+        bool  isPlugged  = false;
+        if (inScene && cp.emitterActorIdx >= 0 && cp.emitterActorIdx < ppa::kMaxActors) {
+            ppa::PenisTipTelemetry tip{};
+            if (ppa::readPenisTip(cp.emitterActorIdx, tip) && tip.valid && tip.isPenetrating) {
+                curDepth01 = std::clamp(tip.depth01, 0.0f, 1.0f);
+                isPlugged  = (curDepth01 > 0.62f);
+            }
+        }
+        if (!cp.unpluggedSurge && cp.elapsedSec > 0.65f &&
+            ((cp.prevDepth01 > 0.45f && curDepth01 < 0.32f) || !inScene)) {
+            cp.unpluggedSurge = true;
+            cp.nextWaveSec    = std::min(cp.nextWaveSec, cp.elapsedSec + 0.18f);
+            cp.reservoirVol   = std::min(3.0f, cp.reservoirVol + 0.26f * cfgCumStrength_);
+        }
+        cp.prevDepth01 = curDepth01;
+
+        const float flowRate = isPlugged ? 0.42f : 1.0f;
+
+        // Gravity (0,0,-1) projected into live Perineum frame:
+        //   gOut         = -fwd.z   (>0: gravity pulls straight OUT of anal opening -> Standing/Supine)
+        //   gTowardVulva = -up.z    (>0: gravity pulls down along +B across perineum -> Doggy/Standing; <0: down gluteal cleft -> Supine)
+        //   gSide        = -right.z (>0: Right thigh/glute, <0: Left thigh/glute)
+        const float gOut         = -zpPeri.fwd.z;
+        const float gTowardVulva = -zpPeri.up.z;
+        const float gSide        = -zpPeri.right.z;
+
+        const bool wasSupine = (cp.lastPoseMode == 1);
+        const bool wasDoggy  = (cp.lastPoseMode == 2);
+        const bool isSupine  = wasSupine ? (gTowardVulva < -0.10f) : (gTowardVulva < -0.24f);
+        const bool isDoggy   = !isSupine && (wasDoggy ? (gOut < 0.12f && gTowardVulva > 0.35f) : (gOut < 0.0f && gTowardVulva > 0.50f));
+        const int  curPoseMode = isSupine ? 1 : (isDoggy ? 2 : 3);
+        if (cp.lastPoseMode != 0 && curPoseMode != cp.lastPoseMode && cp.reservoirVol > 0.10f &&
+            (cp.elapsedSec - cp.lastPoseSwitchSec) > 3.0f && cp.poseReroutes < 2) {
+            cp.wavesSpawned      = std::min(cp.wavesSpawned, 1);
+            cp.nextWaveSec       = std::min(cp.nextWaveSec, cp.elapsedSec + 0.35f);
+            cp.lastPoseSwitchSec = cp.elapsedSec;
+            cp.poseReroutes     += 1;
+        }
+        cp.lastPoseMode = curPoseMode;
+
+        // Staged organic anal creampie outflow waves starting strictly at kAnalSite (Perineum anchorB = -0.0375m)
+        if (cp.reservoirVol > 0.08f && cp.elapsedSec >= cp.nextWaveSec && cp.wavesSpawned < 4) {
+            const float str = std::clamp(cfgCumStrength_, 0.35f, 2.0f);
+            if (cp.wavesSpawned == 0) {
+                // Wave 0: Glossy translucent anal rim pool centered strictly at kAnalSite (ZERO anterior Vulva splat!)
+                addCreampiePoolSplat(rec, phys::CumZone::Perineum, 0.0f, kAnalAnchorB, 0.0f,
+                                     0.0086f * std::clamp(0.85f + 0.15f * str, 0.8f, 1.25f),
+                                     0.018f, 1.05f, 0.95f);
+                cp.nextWaveSec = cp.elapsedSec + (isPlugged ? 0.95f : 0.55f);
+            } else if (cp.wavesSpawned == 1) {
+                // Wave 1: Primary gravity rivulet from anal opening along Perineum/gluteal cleft
+                const float dirB = isSupine ? -1.0f : +1.0f;
+                const float sideU = (nextRng01() - 0.5f) * 0.006f;
+                addCreampieFlowSplat(rec, phys::CumZone::Perineum, sideU, kAnalAnchorB + dirB * 0.004f, 0.0f,
+                                     gSide * 0.30f, dirB, 0.0068f, 1.65f * str, 0.85f);
+                rec.cum.addDeposit(phys::CumZone::Perineum, 0.50f * str, cfgCumDurationSec_);
+                cp.reservoirVol = std::max(0.0f, cp.reservoirVol - 0.22f);
+                cp.nextWaveSec  = cp.elapsedSec + (isPlugged ? 1.65f : 0.95f);
+            } else if (cp.wavesSpawned == 2) {
+                // Wave 2: Secondary trickle (gluteal cleft flank in Supine, or rear-medial inner thigh in Standing/Doggy)
+                if (isSupine) {
+                    const float sideU = (nextRng01() > 0.5f ? 0.011f : -0.011f);
+                    addCreampieFlowSplat(rec, phys::CumZone::Perineum, sideU, kAnalAnchorB - 0.004f, 0.0f,
+                                         gSide * 0.25f, -1.0f, 0.0058f, 1.35f * str, 1.00f);
+                } else {
+                    const phys::CumZone tz = (gSide >= 0.0f) ? phys::CumZone::RightThigh : phys::CumZone::Thighs;
+                    const float tSign = (tz == phys::CumZone::Thighs) ? -1.0f : 1.0f;
+                    // Negative tSign tilts slightly toward POSTERIOR medial thigh (under buttocks, never front pubis!)
+                    addCreampieFlowSplat(rec, tz, -0.014f * tSign, 0.072f, 0.0f,
+                                         0.0f, -1.0f, 0.0062f, 1.55f * str, 1.00f, -0.18f * tSign);
+                    rec.cum.addDeposit(tz, 0.42f * str, cfgCumDurationSec_);
+                }
+                cp.reservoirVol = std::max(0.0f, cp.reservoirVol - 0.18f);
+                cp.nextWaveSec  = cp.elapsedSec + (isPlugged ? 2.40f : 1.75f);
+            } else {
+                const float sideU = (nextRng01() > 0.5f ? 0.010f : -0.010f);
+                const float dirB  = isSupine ? -1.0f : +1.0f;
+                addCreampieFlowSplat(rec, phys::CumZone::Perineum, sideU, kAnalAnchorB + dirB * 0.006f, 0.0f,
+                                     sideU * 6.0f, dirB, 0.0054f, 1.20f * str, 1.15f);
+                cp.reservoirVol = std::max(0.0f, cp.reservoirVol - 0.15f);
+                cp.nextWaveSec  = cp.elapsedSec + 3.00f;
+            }
+            ++cp.wavesSpawned;
+            applyPendingCumDecals(rec);
+        }
+
+        // Dynamic 3D Viscoelastic Hanging Anal Filament + BOAS Pearls + Elastic Recoil + Falling Drops + Floor Puddles!
+        const float downPull = std::max(gOut, gTowardVulva * 0.85f);
+        const bool  canHang  = !isPlugged && !isSupine && downPull > 0.22f && cp.elapsedSec > 0.35f;
+
+        // Live world coordinates of anal rim (kAnalSite + 12mm outward along Perineum.fwd)
+        const float analPos[3] = {
+            zpPeri.pos.x + zpPeri.right.x * cp.hangSideU + zpPeri.up.x * (kAnalAnchorB + cp.hangFwdV) + zpPeri.fwd.x * 0.012f,
+            zpPeri.pos.y + zpPeri.right.y * cp.hangSideU + zpPeri.up.y * (kAnalAnchorB + cp.hangFwdV) + zpPeri.fwd.y * 0.012f,
+            zpPeri.pos.z + zpPeri.right.z * cp.hangSideU + zpPeri.up.z * (kAnalAnchorB + cp.hangFwdV) + zpPeri.fwd.z * 0.012f,
+        };
+
+        cp.hangGroundTimer -= dt;
+        if (canHang && (cp.hangGroundTimer <= 0.0f || cp.hangGroundZ < -9000.0f)) {
+            cp.hangGroundTimer = 0.45f;
+            float gz = analPos[2] - 0.85f;
+            Vector3 gNorm{0.0f, 0.0f, 1.0f};
+            if (nat::getGroundZAndNormal(Vector3{analPos[0], analPos[1], analPos[2] + 0.15f}, gz, &gNorm) &&
+                std::isfinite(gz) && gz < analPos[2] - 0.04f && gz > analPos[2] - 3.0f) {
+                cp.hangGroundZ = gz;
+                if (std::isfinite(gNorm.x + gNorm.y + gNorm.z) &&
+                    (gNorm.x*gNorm.x + gNorm.y*gNorm.y + gNorm.z*gNorm.z) > 0.1f) {
+                    cp.hangGroundNorm[0] = gNorm.x;
+                    cp.hangGroundNorm[1] = gNorm.y;
+                    cp.hangGroundNorm[2] = gNorm.z;
+                }
+            }
+        }
+
+        if (canHang && (cp.reservoirVol > 0.08f || cp.hangPhase == HangStretching || cp.hangPhase == HangRecoiling)) {
+            cp.hangWorldTop[0] = analPos[0];
+            cp.hangWorldTop[1] = analPos[1];
+            cp.hangWorldTop[2] = analPos[2];
+
+            const float strScale = std::clamp(cfgCumStrength_, 0.55f, 1.65f);
+            auto detachAnalDrop = [&](float initVz, bool spawnSatellite) {
+                if (droplets_.size() >= 115) droplets_.erase(droplets_.begin());
+                BallisticDroplet3D drop{};
+                drop.pos[0] = drop.prevPos[0] = cp.hangWorldTip[0];
+                drop.pos[1] = drop.prevPos[1] = cp.hangWorldTip[1];
+                drop.pos[2] = drop.prevPos[2] = cp.hangWorldTip[2];
+                drop.vel[0] = std::clamp(cp.hangTipVel[0] * 0.65f, -0.35f, 0.35f) + (nextRng01() - 0.5f) * 0.03f;
+                drop.vel[1] = std::clamp(cp.hangTipVel[1] * 0.65f, -0.35f, 0.35f) + (nextRng01() - 0.5f) * 0.03f;
+                drop.vel[2] = initVz;
+                drop.targetPed       = rec.ped;
+                drop.hasTarget       = true;
+                drop.fromVulvaDrip   = true;
+                drop.viscoRecoil     = true;
+                drop.groundZ         = cp.hangGroundZ;
+                std::memcpy(drop.groundNorm, cp.hangGroundNorm, 12);
+                drop.emitterActorIdx = -1;
+                drop.streamId        = 0u;
+                drop.segIdx          = 0;
+                drop.delaySec        = 0.0f;
+                drop.radius          = std::clamp(cp.hangBulbRadM * 0.96f, 0.0054f, 0.0070f);
+                drop.age             = 0.0f;
+                drop.maxLife         = 1.25f;
+                drop.seed            = nextRng01() * 100.0f;
+                droplets_.push_back(drop);
+
+                if (spawnSatellite && droplets_.size() < 115) {
+                    BallisticDroplet3D sat = drop;
+                    sat.pos[2] = sat.prevPos[2] = cp.hangWorldTip[2] + 0.020f;
+                    sat.vel[2] = initVz * 0.55f;
+                    sat.radius = 0.0030f + 0.0008f * nextRng01();
+                    sat.seed   = nextRng01() * 100.0f;
+                    droplets_.push_back(sat);
+                }
+            };
+
+            if (cp.hangPhase == HangIdle) {
+                cp.hangVisible = false;
+                cp.hangIdleRemSec -= dt;
+                if (cp.hangIdleRemSec <= 0.0f && cp.reservoirVol > 0.08f) {
+                    cp.hangPhase       = HangAccumulating;
+                    cp.hangPhaseT      = 0.0f;
+                    cp.hangCurLenM     = 0.007f;
+                    cp.hangSideU       = (nextRng01() - 0.5f) * 0.006f;
+                    cp.hangFwdV        = isDoggy ? (0.008f + 0.006f * nextRng01()) : ((nextRng01() - 0.5f) * 0.006f);
+                    const float freshBonus = std::clamp(cp.reservoirVol * 0.016f, 0.0f, 0.024f);
+                    cp.hangRuptureLenM = 0.072f + 0.030f * nextRng01() + freshBonus;
+                    cp.hangBulbRadM    = 0.0034f;
+                    cp.hangSeed        = nextRng01() * 100.0f;
+                    cp.hangInitTip     = false;
+                    cp.hangTipVel[0]   = cp.hangTipVel[1] = cp.hangTipVel[2] = 0.0f;
+                }
+            } else if (cp.hangPhase == HangAccumulating) {
+                cp.hangVisible = true;
+                const float accumRate = (0.85f + 0.28f * downPull) * flowRate * std::clamp(0.75f + 0.25f * strScale, 0.6f, 1.35f);
+                cp.hangPhaseT += accumRate * dt;
+                const float t01 = std::clamp(cp.hangPhaseT, 0.0f, 1.0f);
+                const float ease = t01 * t01 * (3.0f - 2.0f * t01);
+                cp.hangCurLenM  = 0.007f + 0.017f * ease;
+                cp.hangBulbRadM = 0.0034f + 0.0031f * std::sqrt(t01);
+                cp.hangWorldTip[0] = cp.hangWorldTop[0];
+                cp.hangWorldTip[1] = cp.hangWorldTop[1];
+                cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                cp.hangInitTip = true;
+                if (cp.hangPhaseT >= 1.0f) {
+                    cp.hangPhase  = HangStretching;
+                    cp.hangPhaseT = 0.0f;
+                }
+            } else if (cp.hangPhase == HangStretching) {
+                cp.hangVisible = true;
+                const float stretchRate = (0.64f + 0.24f * downPull) * flowRate;
+                cp.hangPhaseT += stretchRate * dt;
+                const float s01  = std::clamp(cp.hangPhaseT, 0.0f, 1.0f);
+                const float ease = s01 * s01 * (0.45f + 0.55f * s01);
+                cp.hangCurLenM   = 0.024f + (cp.hangRuptureLenM - 0.024f) * ease;
+                cp.hangBulbRadM  = 0.0062f + 0.0010f * std::sin(s01 * phys::kPi * 0.65f);
+                if (!cp.hangInitTip) {
+                    cp.hangWorldTip[0] = cp.hangWorldTop[0];
+                    cp.hangWorldTip[1] = cp.hangWorldTop[1];
+                    cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                    cp.hangInitTip = true;
+                }
+                const float tgtX = cp.hangWorldTop[0];
+                const float tgtY = cp.hangWorldTop[1];
+                const float ax   = (tgtX - cp.hangWorldTip[0]) * 30.0f - cp.hangTipVel[0] * 7.5f;
+                const float ay   = (tgtY - cp.hangWorldTip[1]) * 30.0f - cp.hangTipVel[1] * 7.5f;
+                const float prevTipZ = cp.hangWorldTip[2];
+                cp.hangTipVel[0] += ax * dt;
+                cp.hangTipVel[1] += ay * dt;
+                cp.hangWorldTip[0] += cp.hangTipVel[0] * dt;
+                cp.hangWorldTip[1] += cp.hangTipVel[1] * dt;
+                const float dxS = cp.hangWorldTip[0] - tgtX;
+                const float dyS = cp.hangWorldTip[1] - tgtY;
+                const float maxSway = std::min(cp.hangCurLenM * 0.38f, 0.032f);
+                const float sLen = std::sqrt(dxS * dxS + dyS * dyS);
+                if (sLen > maxSway && sLen > 1e-5f) {
+                    cp.hangWorldTip[0] = tgtX + dxS * (maxSway / sLen);
+                    cp.hangWorldTip[1] = tgtY + dyS * (maxSway / sLen);
+                }
+                cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                cp.hangTipVel[2]   = (dt > 1e-4f) ? ((cp.hangWorldTip[2] - prevTipZ) / dt) : -0.18f;
+
+                const float midFrac = 0.74f;
+                cp.hangWorldMid[0] = cp.hangWorldTop[0] + (cp.hangWorldTip[0] - cp.hangWorldTop[0]) * (midFrac * 0.85f);
+                cp.hangWorldMid[1] = cp.hangWorldTop[1] + (cp.hangWorldTip[1] - cp.hangWorldTop[1]) * (midFrac * 0.85f);
+                cp.hangWorldMid[2] = cp.hangWorldTop[2] + (cp.hangWorldTip[2] - cp.hangWorldTop[2]) * midFrac;
+
+                const bool touchedFloor = (cp.hangGroundZ > -9000.0f && cp.hangWorldTip[2] <= cp.hangGroundZ + 0.015f);
+                if (touchedFloor || cp.hangPhaseT >= 1.0f) {
+                    if (touchedFloor) {
+                        const float hitP[3] = {cp.hangWorldTip[0], cp.hangWorldTip[1], cp.hangGroundZ};
+                        addOrMergeGroundPuddle(hitP, cp.hangGroundNorm, cp.hangBulbRadM);
+                    } else {
+                        const float dropVz = std::min(-0.28f, cp.hangTipVel[2] - 0.14f);
+                        detachAnalDrop(dropVz, nextRng01() < 0.60f);
+                    }
+                    cp.hangRecoilStartLenM = std::clamp(cp.hangCurLenM * 0.46f, 0.014f, 0.058f);
+                    cp.hangPhase           = HangRecoiling;
+                    cp.hangPhaseT          = 0.0f;
+                    cp.dropsPinched       += 1;
+                    cp.reservoirVol        = std::max(0.0f, cp.reservoirVol - 0.11f);
+                }
+            } else if (cp.hangPhase == HangRecoiling) {
+                cp.hangVisible = true;
+                cp.hangPhaseT += 2.65f * dt;
+                const float r01 = std::clamp(cp.hangPhaseT, 0.0f, 1.0f);
+                const float snap = std::max(0.0f, std::exp(-r01 * 4.8f) * std::cos(r01 * 4.4f));
+                cp.hangCurLenM = 0.005f + (cp.hangRecoilStartLenM - 0.005f) * snap;
+                cp.hangWorldTip[0] = cp.hangWorldTop[0] + (cp.hangWorldTip[0] - cp.hangWorldTop[0]) * (1.0f - std::min(1.0f, dt * 14.0f));
+                cp.hangWorldTip[1] = cp.hangWorldTop[1] + (cp.hangWorldTip[1] - cp.hangWorldTop[1]) * (1.0f - std::min(1.0f, dt * 14.0f));
+                cp.hangWorldTip[2] = cp.hangWorldTop[2] - cp.hangCurLenM;
+                if (cp.hangPhaseT >= 1.0f) {
+                    cp.hangPhase = HangIdle;
+                    const float emptySlowdown = std::clamp(0.95f - cp.reservoirVol * 0.35f, 0.28f, 0.95f);
+                    cp.hangIdleRemSec = emptySlowdown * (0.45f + 0.40f * nextRng01());
+                    cp.hangVisible = false;
+                }
+            }
+        } else {
+            cp.hangVisible = false;
+            cp.hangPhase   = HangIdle;
+            cp.hangPhaseT  = 0.0f;
+            cp.hangCurLenM = 0.0f;
+            cp.hangInitTip = false;
+        }
+    }
+
+    void addRealImpactSplat(PedPhysRecord& rec, phys::CumZone zone,
+                            float anchorT, float anchorB, float anchorN,
+                            const float locT[3], const float locB[3], const float locN[3],
+                            float dropRadM,
+                            float splashDirU, float splashDirV,
+                            float jawWeight, float curMouthOpen01,
+                            float addedMass = 0.65f, uint32_t streamId = 0u) {
+        const auto& zspec = kZoneSpecs_[static_cast<size_t>(zone)];
+        const bool isHair = zspec.isHair;
+
+        // 1. Extend sweeping curved Bezier ribbon if consecutive segments from the SAME stream land nearby on smooth skin!
+        int zoneCount = 0;
+        SkinSplat3D* nearest = nullptr;
+        float nearestD2 = 1e9f;
+        for (auto& ex : rec.splats) {
+            if (ex.zone != zone) continue;
+            ++zoneCount;
+            const float dx = anchorT - ex.anchorT;
+            const float dy = anchorB - ex.anchorB;
+            const float dz = anchorN - ex.anchorN;
+            const float d2 = dx*dx + dy*dy + dz*dz;
+            const float dist = std::sqrt(d2);
+            if (streamId != 0u && ex.streamId == streamId && dist < 0.085f && !isHair) {
+                const float nAlign = locN[0]*ex.locN[0] + locN[1]*ex.locN[1] + locN[2]*ex.locN[2];
+                if (nAlign > 0.68f && dist < 0.058f) {
+                    const float lu = dx*ex.locT[0] + dy*ex.locT[1] + dz*ex.locT[2];
+                    const float lv = dx*ex.locB[0] + dy*ex.locB[1] + dz*ex.locB[2];
+                    const float newLen2 = lu*lu + lv*lv;
+                    const float curLen2 = ex.p2U*ex.p2U + ex.p2V*ex.p2V;
+                    ex.flags |= ocum_gfx::kFluidFlagHasRibbon;
+                    // Only grow the sweeping Bezier ribbon — NEVER shrink an existing splash streak!
+                    if (newLen2 > curLen2) {
+                        ex.p1U = 0.5f * (ex.p0U + lu) + (nextRng01() - 0.5f) * 0.008f;
+                        ex.p1V = 0.5f * (ex.p0V + lv) + (nextRng01() - 0.5f) * 0.007f;
+                        ex.p2U = lu;
+                        ex.p2V = lv;
+                        ex.hx  = std::max(ex.hx, std::fabs(lu) + 0.034f);
+                        ex.hy  = std::max(ex.hy, std::fabs(lv) + 0.038f);
+                    }
+                }
+                ex.coreRadM = std::min(ex.coreRadM + 0.00045f, 0.0112f);
+                ex.mass     = std::min(ex.mass + 0.16f * cfgCumStrength_, 2.6f);
+                ex.initMass = std::max(ex.initMass, ex.mass);
+                return;
+            }
+            if (d2 < nearestD2) {
+                nearestD2 = d2;
+                nearest   = &ex;
+            }
+        }
+
+        // 2. Coalesce repeated hits onto the exact same spot -> builds fluid mass so heavy pools drip farther!
+        const float mergeRad = isHair ? 0.028f : 0.019f;
+        if (nearest && (nearestD2 < (mergeRad * mergeRad) || zoneCount >= 10)) {
+            nearest->coreRadM  = std::min(nearest->coreRadM + 0.0009f, 0.0112f);
+            nearest->intensity = std::min(nearest->intensity + 0.07f, 0.96f);
+            nearest->mass      = std::min(nearest->mass + (streamId ? 0.30f : 0.10f) * cfgCumStrength_, 2.6f);
+            nearest->initMass  = std::max(nearest->initMass, nearest->mass);
+            return;
+        }
+        if (rec.splats.size() >= 40) {
+            rec.splats.erase(rec.splats.begin());
+        }
+
+        SkinSplat3D s{};
+        s.zone           = zone;
+        s.anchorT        = anchorT;
+        s.anchorB        = anchorB;
+        s.anchorN        = anchorN;
+        std::memcpy(s.locT, locT, 12);
+        std::memcpy(s.locB, locB, 12);
+        std::memcpy(s.locN, locN, 12);
+        s.seed           = nextRng01() * 100.0f;
+        s.streamId       = streamId;
+        s.jawWeight      = jawWeight;
+        s.spawnMouthOpen = curMouthOpen01;
+        s.ageSec         = 0.0f;
+        s.maxLifeSec     = cfgCumDurationSec_;
+        s.intensity      = std::clamp(0.92f * cfgCumStrength_, 0.55f, 0.96f);
+
+        if (isHair) {
+            s.flags    = ocum_gfx::kFluidFlagHair;
+            s.coreRadM = std::clamp(0.0042f + dropRadM * 0.45f, 0.0038f, 0.0068f);
+            s.wetHalo  = 0.85f;
+            s.mass     = 0.26f;
+            s.initMass = s.mass;
+            s.p0U = 0.0f; s.p0V = 0.016f;
+            s.p1U = splashDirU * 0.008f; s.p1V = -0.026f;
+            s.hx  = 0.026f; s.hy = 0.044f; s.hz = zspec.baseHz;
+        } else if (streamId == 0u) {
+            // Discrete satellite micro-droplet: pinned by capillary tension (ZERO drip!)
+            s.flags    = ocum_gfx::kFluidFlagPool;
+            s.coreRadM = std::clamp(0.0024f + dropRadM * 0.55f, 0.0022f, 0.0044f);
+            s.wetHalo  = 0.52f;
+            s.mass     = 0.18f;
+            s.initMass = s.mass;
+            s.p0U = 0.0f; s.p0V = 0.0f;
+            s.p1U = splashDirU * 0.005f; s.p1V = splashDirV * 0.005f;
+            s.hx  = 0.024f; s.hy = 0.026f; s.hz = std::min(zspec.baseHz, 0.020f);
+        } else {
+            // Main arterial stream impact: lush whipped viscoelastic ribbon + coalesced pool + gravity rivulet!
+            s.flags    = ocum_gfx::kFluidFlagHasRibbon | ocum_gfx::kFluidFlagPool | ocum_gfx::kFluidFlagHasDrip;
+            s.coreRadM = std::clamp(0.0058f + dropRadM * 0.78f, 0.0058f, 0.0102f);
+            s.wetHalo  = 0.62f;
+            s.mass     = std::clamp((addedMass + 0.35f + 0.30f * nextRng01()) * cfgCumStrength_, 0.65f, 2.6f);
+            s.initMass = s.mass;
+            const float ribLen = 0.024f + 0.018f * nextRng01();
+            const float bend   = (nextRng01() - 0.5f) * 0.014f;
+            s.p0U = 0.0f; s.p0V = 0.0f;
+            s.p1U = splashDirU * (ribLen * 0.52f) - splashDirV * bend;
+            s.p1V = splashDirV * (ribLen * 0.52f) + splashDirU * bend;
+            s.p2U = splashDirU * ribLen;
+            s.p2V = splashDirV * ribLen;
+            s.hx  = std::max(0.048f, std::fabs(s.p2U) + 0.032f);
+            s.hy  = std::max(0.056f, std::fabs(s.p2V) + 0.036f);
+            s.hz  = zspec.baseHz;
+        }
+        rec.splats.push_back(s);
+    }
 
     PedPhysRecord& getOrCreate(Ped ped) {
         return records_[pedKey(ped)];
@@ -1012,175 +3418,135 @@ private:
         nat::requestNamedPtfxAssetHash(kPtfxAssetCodeCore);
     }
 
-    void emitCumPtfxBurst(Vector3 pos, const float dir[3], float scale) {
-        ensurePtfxAssetRequested();
-        float rotDeg[3] = {};
-        phys::dirToEulerDeg(dir, rotDeg);
-        const Vector3 rot{rotDeg[0], rotDeg[1], rotDeg[2]};
+    void emitCumPtfxBurst(Vector3 pos, const float dir[3], float scale,
+                          int emitterActorIdx = -1, Ped targetPed = Ped{}) {
+        // Launch strictly straight out of the urethra along `dir` (live MH_C_PenisTip axis) with real gravity!
+        float dx = dir[0], dy = dir[1], dz = dir[2];
+        const float dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dlen > 1e-4f) { dx /= dlen; dy /= dlen; dz /= dlen; }
+        else              { dx = 0.0f; dy = 1.0f; dz = 0.15f; }
 
-        const bool salivaReady    = nat::hasNamedPtfxAssetLoadedHash(kPtfxAssetSaliva);
-        const bool substanceReady = nat::hasNamedPtfxAssetLoadedHash(kPtfxAssetSubstance);
-        const bool codeCoreReady  = nat::hasNamedPtfxAssetLoadedHash(kPtfxAssetCodeCore);
-        const char* usedFx        = "none";
-        int loopedHandle          = 0;
-        float usedScale           = 0.0f;
+        // Orthonormal basis around urethra axis for tiny natural hydraulic cone jitter
+        float ux = 0.0f, uy = 0.0f, uz = 1.0f;
+        if (std::fabs(dz) > 0.92f) { ux = 1.0f; uy = 0.0f; uz = 0.0f; }
+        float rx = dy * uz - dz * uy;
+        float ry = dz * ux - dx * uz;
+        float rz = dx * uy - dy * ux;
+        const float rlen = std::sqrt(rx * rx + ry * ry + rz * rz);
+        if (rlen > 1e-4f) { rx /= rlen; ry /= rlen; rz /= rlen; }
+        const float bx = ry * dz - rz * dy;
+        const float by = rz * dx - rx * dz;
+        const float bz = rx * dy - ry * dx;
 
-        // Stop previous transient burst handles (keep persistent skin-drip handles with pedKey != 0)
-        for (size_t i = 0; i < loopedPtfx_.size();) {
-            if (loopedPtfx_[i].pedKey == 0) {
-                nat::stopParticleFxLooped(loopedPtfx_[i].handle);
-                loopedPtfx_.erase(loopedPtfx_.begin() + static_cast<ptrdiff_t>(i));
-            } else {
-                ++i;
+        auto nextRand01 = [&]() -> float {
+            dropRng_ ^= dropRng_ << 13;
+            dropRng_ ^= dropRng_ >> 17;
+            dropRng_ ^= dropRng_ << 5;
+            return static_cast<float>(dropRng_ & 0xFFFFu) / 65535.0f;
+        };
+
+        const uint32_t sid = nextStreamId_++;
+        if (nextStreamId_ == 0u) nextStreamId_ = 1u;
+
+        // 1. Continuous coherent 3D Volumetric Liquid Stream exiting straight out of the urethra along `dir`
+        const int streamSegs = std::clamp(static_cast<int>(std::lround(14.0f * std::clamp(scale, 0.80f, 1.30f))), 12, 16);
+        // Natural arterial ejection velocity (1.35..1.85 m/s) pulsing per spurt; pure ballistic gravity (-9.81 m/s^2)
+        const float baseSpd = (1.35f + 0.40f * nextRand01()) * std::clamp(scale, 0.80f, 1.25f);
+        const float streamVel[3] = {dx * baseSpd, dy * baseSpd, dz * baseSpd};
+        const float streamSeed   = nextRand01() * 100.0f;
+        // One smooth C1 pulse-level sweep vector (ZERO per-segment random lateral jitter -> ZERO zigzag kinks!)
+        const float pulseSweepX  = (nextRand01() - 0.5f) * 0.045f;
+        const float pulseSweepY  = (nextRand01() - 0.5f) * 0.028f;
+
+        for (int k = 0; k < streamSegs; ++k) {
+            if (droplets_.size() >= 120) {
+                droplets_.erase(droplets_.begin());
             }
+            const float tFrac = static_cast<float>(k) / static_cast<float>(std::max(1, streamSegs - 1));
+            const float velScale = 1.0f - 0.14f * tFrac;
+            const float sweepX   = (tFrac - 0.5f) * pulseSweepX;
+            const float sweepY   = (tFrac - 0.5f) * pulseSweepY;
+
+            BallisticDroplet3D d{};
+            d.pos[0] = d.prevPos[0] = pos.x - dx * 0.012f;
+            d.pos[1] = d.prevPos[1] = pos.y - dy * 0.012f;
+            d.pos[2] = d.prevPos[2] = pos.z - dz * 0.012f;
+            d.vel[0] = streamVel[0] * velScale + (rx * sweepX + bx * sweepY) * baseSpd;
+            d.vel[1] = streamVel[1] * velScale + (ry * sweepX + by * sweepY) * baseSpd;
+            d.vel[2] = streamVel[2] * velScale + (rz * sweepX + bz * sweepY) * baseSpd;
+            d.streamId        = sid;
+            d.segIdx          = k;
+            d.delaySec        = 0.001f + static_cast<float>(k) * 0.0085f;
+            d.emitterActorIdx = emitterActorIdx;
+            d.hasTarget       = targetPed.valid();
+            d.targetPed       = targetPed;
+            d.maxLife         = 1.05f;
+            const float headBoost = 1.0f - 0.34f * tFrac;
+            d.radius = (0.0052f * headBoost) * std::clamp(scale, 0.85f, 1.25f);
+            d.age    = 0.0f;
+            d.seed   = streamSeed + static_cast<float>(k) * 0.37f;
+            droplets_.push_back(d);
         }
 
-        // Use _START_PTFX_LOOPED_AT_COORD (verified visible in GTA VI 1.0.2.1; non-looped renders invisibly).
-        // Priority 1: Viscous liquid splash (anm_csc_eco_monk_substance_throw_splash)
-        if (substanceReady) {
-            usedScale = std::clamp(scale * 0.95f, 0.55f, 1.25f);
-            nat::useParticleFxAssetHash(kPtfxAssetSubstance);
-            loopedHandle = nat::startParticleFxLoopedAtCoord(
-                "anm_csc_eco_monk_substance_throw_splash", pos, rot, usedScale, false, false, false);
-            if (loopedHandle > 0) {
-                usedFx = "looped:substance:throw_splash";
+        // 2. Fine satellite spray droplets along the same urethra cone
+        const int satCount = std::clamp(static_cast<int>(std::lround(4.0f * std::clamp(scale, 0.5f, 1.4f))), 3, 6);
+        for (int i = 0; i < satCount; ++i) {
+            if (droplets_.size() >= 115) {
+                droplets_.erase(droplets_.begin());
             }
-        }
-        // Priority 2: Saliva spit squirt + droplets (anm_css_rmbdp_saliva_spit)
-        if (loopedHandle <= 0 && salivaReady) {
-            usedScale = std::clamp(scale * 1.85f, 1.15f, 2.40f);
-            nat::useParticleFxAssetHash(kPtfxAssetSaliva);
-            loopedHandle = nat::startParticleFxLoopedAtCoord(
-                "anm_css_rmbdp_saliva_spit", pos, rot, usedScale, false, false, false);
-            if (loopedHandle > 0) {
-                usedFx = "looped:saliva:spit";
-            }
-        }
-        // Note: code_core:water_cannon_jet renders as a rigid horizontal laser rod and
-        // code_core:water_cannon_spray expands into a 3m opaque grey fog cloud even at scale=0.09,
-        // so we intentionally do NOT fall back to either fire-truck water cannon effect.
-        if (loopedHandle > 0) {
-            nat::setParticleFxLoopedColour(loopedHandle, 1.00f, 0.99f, 0.96f);
-            nat::setParticleFxLoopedAlpha(loopedHandle, 0.98f);
-            loopedPtfx_.push_back(LoopedPtfxEntry{loopedHandle, 0.42f, 0});
+            const float u1 = nextRand01();
+            const float u2 = nextRand01();
+            const float spread = 0.055f * std::sqrt(u1);
+            const float phi    = u2 * phys::kTau;
+            const float sx     = std::cos(phi) * spread;
+            const float sy     = std::sin(phi) * spread;
+
+            BallisticDroplet3D d{};
+            d.pos[0] = d.prevPos[0] = pos.x - dx * 0.012f;
+            d.pos[1] = d.prevPos[1] = pos.y - dy * 0.012f;
+            d.pos[2] = d.prevPos[2] = pos.z - dz * 0.012f;
+            d.vel[0] = streamVel[0] + (rx * sx + bx * sy) * baseSpd;
+            d.vel[1] = streamVel[1] + (ry * sx + by * sy) * baseSpd;
+            d.vel[2] = streamVel[2] + (rz * sx + bz * sy) * baseSpd;
+            d.streamId        = 0;
+            d.segIdx          = 0;
+            d.delaySec        = 0.012f + 0.05f * nextRand01();
+            d.emitterActorIdx = emitterActorIdx;
+            d.hasTarget       = targetPed.valid();
+            d.targetPed       = targetPed;
+            d.maxLife         = 0.95f;
+            d.radius          = (0.0026f + 0.0020f * nextRand01()) * std::clamp(scale, 0.80f, 1.25f);
+            d.age             = 0.0f;
+            d.seed            = nextRand01() * 100.0f;
+            droplets_.push_back(d);
         }
 
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "[OStimGTA] Physiology PTFX burst: sal=%d sub=%d cc=%d h=%d fx='%s' pos=(%.2f,%.2f,%.2f) scale=%.2f",
-                      salivaReady ? 1 : 0, substanceReady ? 1 : 0, codeCoreReady ? 1 : 0,
-                      loopedHandle, usedFx, pos.x, pos.y, pos.z, usedScale);
+                      "[OStimGTA] OCum 3D urethra stream: segs=%d sat=%d spd=%.2f dir=(%.2f,%.2f,%.2f)",
+                      streamSegs, satCount, baseSpd, dx, dy, dz);
         logLine(buf);
     }
 
     void applyPendingCumDecals(PedPhysRecord& rec) {
         if (!rec.ped.valid() || !nat::doesEntityExist(rec.ped)) return;
-        ensurePtfxAssetRequested();
-
-        // Map CumZone -> GTA VI bone name (for GET_ENTITY_BONE_INDEX_BY_NAME), fallback bone ID & offset
-        static constexpr struct BoneZoneMap {
-            const char* boneName;
-            int         boneId;
-            float       ox, oy, oz;
-            float       dripScale;
-            float       worldZOff;
-        } kBoneZones[static_cast<size_t>(phys::CumZone::COUNT)] = {
-            {"SKEL_Head",    31086, 0.04f,  0.10f, 0.00f, 1.15f,  0.58f},  // Face (cheeks/mouth/chin)
-            {"SKEL_Spine3",  24818, 0.00f,  0.13f, 0.02f, 1.25f,  0.34f},  // Chest
-            {"SKEL_Spine1",  24816, 0.00f,  0.13f, 0.00f, 1.25f,  0.14f},  // Belly
-            {"SKEL_Spine2",  24817, 0.00f, -0.13f, 0.00f, 1.25f,  0.22f},  // Back
-            {"SKEL_L_Thigh", 58271, 0.02f,  0.09f, 0.00f, 1.10f, -0.25f},  // Thighs
-            {"SKEL_Pelvis",  11816, 0.00f,  0.10f, -0.02f, 1.10f, -0.05f}, // Pelvis
-        };
-
-        const uint64_t pk         = pedKey(rec.ped);
-        const bool substanceReady = nat::hasNamedPtfxAssetLoadedHash(kPtfxAssetSubstance);
-        const bool codeCoreReady  = nat::hasNamedPtfxAssetLoadedHash(kPtfxAssetCodeCore);
-
         bool appliedAny = false;
         for (size_t i = 0; i < static_cast<size_t>(phys::CumZone::COUNT); ++i) {
             if (!rec.cum.dirtyDecalApply[i]) continue;
             rec.cum.dirtyDecalApply[i] = false;
             appliedAny = true;
-
-            const auto& bm = kBoneZones[i];
-            const auto& zl = rec.cum.zones[i];
-            int boneIdx = nat::getEntityBoneIndexByName(rec.ped, bm.boneName);
-            if (boneIdx < 0) boneIdx = nat::getPedBoneIndex(rec.ped, bm.boneId);
-
-            const Vector3 off{bm.ox, bm.oy, bm.oz};
-            const Vector3 rot{0.0f, 0.0f, 0.0f};
-            const float layerMult = 0.90f + 0.18f * static_cast<float>(zl.layers);
-
-            // Replace any prior drip emitter on this ped so we don't stack unbounded handles
-            for (size_t j = 0; j < loopedPtfx_.size();) {
-                if (loopedPtfx_[j].pedKey == pk) {
-                    nat::stopParticleFxLooped(loopedPtfx_[j].handle);
-                    loopedPtfx_.erase(loopedPtfx_.begin() + static_cast<ptrdiff_t>(j));
-                } else {
-                    ++j;
-                }
-            }
-
-            int dripH = 0;
-            const char* dripFx = "none";
-            if (boneIdx >= 0) {
-                // Attach persistent looped white drips directly to the target skin bone
-                if (substanceReady) {
-                    nat::useParticleFxAssetHash(kPtfxAssetSubstance);
-                    dripH = nat::startParticleFxLoopedOnEntityBone(
-                        "anm_csc_eco_monk_substance_drips",
-                        rec.ped, boneIdx, off, rot, bm.dripScale * layerMult);
-                    if (dripH > 0) dripFx = "bone:substance:drips";
-                }
-                if (dripH <= 0 && codeCoreReady) {
-                    nat::useParticleFxAssetHash(kPtfxAssetCodeCore);
-                    dripH = nat::startParticleFxLoopedOnEntityBone(
-                        "ped_blood_drips",
-                        rec.ped, boneIdx, off, rot, bm.dripScale * layerMult);
-                    if (dripH > 0) dripFx = "bone:code_core:ped_blood_drips";
-                }
-            } else {
-                // World-coord fallback if bone index didn't resolve
-                Vector3 wp = nat::getEntityCoords(rec.ped);
-                wp.z += bm.worldZOff;
-                if (substanceReady) {
-                    nat::useParticleFxAssetHash(kPtfxAssetSubstance);
-                    dripH = nat::startParticleFxLoopedAtCoord(
-                        "anm_csc_eco_monk_substance_drips", wp, rot, bm.dripScale * layerMult);
-                    if (dripH > 0) dripFx = "coord:substance:drips";
-                }
-                if (dripH <= 0 && codeCoreReady) {
-                    nat::useParticleFxAssetHash(kPtfxAssetCodeCore);
-                    dripH = nat::startParticleFxLoopedAtCoord(
-                        "ped_blood_drips", wp, rot, bm.dripScale * layerMult);
-                    if (dripH > 0) dripFx = "coord:code_core:ped_blood_drips";
-                }
-            }
-
-            if (dripH > 0) {
-                nat::setParticleFxLoopedColour(dripH, 1.00f, 0.99f, 0.97f);
-                nat::setParticleFxLoopedAlpha(dripH, 0.98f);
-                const float persistSec = std::clamp(cfgCumDurationSec_, 15.0f, 60.0f);
-                loopedPtfx_.push_back(LoopedPtfxEntry{dripH, persistSec, pk});
-            }
-
-            char buf[256];
+            char buf[192];
             std::snprintf(buf, sizeof(buf),
-                          "[OStimGTA] Physiology skin drip: zone=%zu bone=%d h=%d fx='%s' scale=%.2f",
-                          i, boneIdx, dripH, dripFx, bm.dripScale * layerMult);
+                          "[OStimGTA] OCum 3D skin fluid layer committed: ped=%016llX zone=%zu layers=%d intensity=%.2f",
+                          static_cast<unsigned long long>(rec.ped.a), i,
+                          rec.cum.zones[i].layers, rec.cum.zones[i].intensity);
             logLine(buf);
         }
 
-        // 3. Boost visible wet skin sheen on the receiver (cleared cleanly by CLEAN_ACTORS / water wash)
-        if (appliedAny) {
-            nat::setPedSweat(rec.ped, 95.0f);
-            nat::setPedWetnessHeight(rec.ped, 1.0f);
-            nat::setPedWetnessAmount(rec.ped, 0.92f);
-            nat::startPedWetnessEffect(rec.ped);
-            rec.sb.appliedWetness   = true;
-            rec.sb.lastAppliedSweat = 0.95f;
-        }
+        // OSweat v2.0 renders all glossy sweat & wet-skin specular directly in Pre-DoF Linear HDR!
+        // NEVER invoke RAGE9's swimming wetness (`SET_PED_WETNESS_HEIGHT` / `SET_PED_WETNESS_AMOUNT`) or
+        // overdriven `SET_PED_SWEAT(32.0)` — those soak clothes and draw heavy rain/water runoff streaks!
+        (void)appliedAny;
     }
 
     void clearPedCumDecals(PedPhysRecord& rec) {
@@ -1199,6 +3565,9 @@ private:
             }
         }
         rec.cum.clearAll();
+        rec.splats.clear();
+        rec.creampie.reset();
+        rec.analCreampie.reset();
     }
 
     void spawnGroundCumDecal(Vector3 pos) {
@@ -1219,25 +3588,14 @@ private:
     void applySweatAndBlushNatives(PedPhysRecord& rec, bool inWater) {
         logNativeSupportOnce();
 
-        // Sweat & Wetness specular
-        if (rec.sb.sweat01 > 0.02f) {
-            if (std::fabs(rec.sb.sweat01 - rec.sb.lastAppliedSweat) > 0.02f || !rec.sb.appliedWetness) {
-                nat::setPedSweat(rec.ped, rec.sb.sweat01 * 100.0f);
-                if (!inWater) {
-                    const float wetH = phys::computeWetnessHeight(rec.sb.sweat01);
-                    if (wetH > -0.90f) {
-                        nat::setPedWetnessHeight(rec.ped, wetH);
-                        rec.sb.appliedWetness = true;
-                    }
-                }
-                rec.sb.lastAppliedSweat = rec.sb.sweat01;
-            }
-            if (!inWater && rec.sb.appliedWetness && rec.sb.sweat01 > 0.14f) {
-                nat::setPedWetnessEnabledThisFrame(rec.ped);
-            }
-        } else if (rec.sb.appliedWetness || rec.sb.lastAppliedSweat > 0.0f) {
-            nat::setPedSweat(rec.ped, 0.0f);
-            if (!inWater) nat::clearPedWetness(rec.ped);
+        // OSweat v2.0 renders photorealistic pore-level micro-film, 3D refractive sweat beads, and sparse
+        // live-gravity rollers directly in GTA VI's Pre-DoF Linear HDR pipeline (`PSSweatMain`).
+        // Clear RAGE9's native swimming wetness & water-runoff sweat once when dry so actors NEVER look
+        // like they just climbed out of a pool with heavy water drip streaks or soaked clothes!
+        if (!inWater && !rec.clearedNativeWet) {
+            nat::clearPedSweat(rec.ped);
+            nat::clearPedWetness(rec.ped);
+            rec.clearedNativeWet    = true;
             rec.sb.appliedWetness   = false;
             rec.sb.lastAppliedSweat = 0.0f;
         }
