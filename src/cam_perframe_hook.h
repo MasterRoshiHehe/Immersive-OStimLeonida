@@ -120,6 +120,16 @@ struct CamHookState {
     std::atomic<int32_t>    fbLookPitchMicro{0};
     std::atomic<uint32_t>   fbLookUses{0};
 
+    // Lock-free gamepad analog axes published by scriptMain -> consumed at 80+ FPS by FreeCam & POV
+    std::atomic<float>      gpMoveFwd{0.0f};
+    std::atomic<float>      gpMoveSide{0.0f};
+    std::atomic<float>      gpMoveUp{0.0f};
+    std::atomic<float>      gpLookX{0.0f};
+    std::atomic<float>      gpLookY{0.0f};
+    std::atomic<float>      gpFovRate{0.0f};
+    std::atomic<float>      gpSens{1.0f};
+    std::atomic<bool>       gpActive{false};
+
     // Latest FreeCam pose written back to scriptMain for setFocusPosAndVel / UI
     std::atomic<float>      fcOutPosX{0.0f};
     std::atomic<float>      fcOutPosY{0.0f};
@@ -570,6 +580,17 @@ inline void __fastcall onCamPreUpdate(uintptr_t /*unused*/) {
                     g_camHook.povGlancePitch += static_cast<float>(fbPitchMicro) * 1e-6f;
                     g_camHook.fbLookUses.fetch_add(1u, std::memory_order_relaxed);
                 }
+                if (g_camHook.gpActive.load(std::memory_order_relaxed)) {
+                    const float gSens = std::clamp(g_camHook.gpSens.load(std::memory_order_relaxed), 0.25f, 3.0f);
+                    const float gLx   = g_camHook.gpLookX.load(std::memory_order_relaxed);
+                    const float gLy   = g_camHook.gpLookY.load(std::memory_order_relaxed);
+                    if (std::fabs(gLx) > 0.001f || std::fabs(gLy) > 0.001f) {
+                        const float povRate = 1.85f * gSens * dt;
+                        g_camHook.povGlanceYaw   -= gLx * povRate;
+                        g_camHook.povGlancePitch += gLy * povRate;
+                        usedRawThisFrame = true;
+                    }
+                }
                 g_camHook.povGlanceYaw   = cine_math::wrapPi(g_camHook.povGlanceYaw);
                 g_camHook.povGlancePitch = std::clamp(g_camHook.povGlancePitch, -2.10f, 1.80f);
             }
@@ -739,6 +760,25 @@ inline void __fastcall onCamPreUpdate(uintptr_t /*unused*/) {
             if (keyDownFast('X')) g_camHook.fcFovCur = std::clamp(g_camHook.fcFovCur + 35.0f * dt, 20.0f, 100.0f);
             if (keyDownFast(VK_SHIFT)) spdMult *= 3.0f;
             if (keyDownFast(VK_MENU))  spdMult *= 0.25f;
+        }
+
+        // Per-frame 80-FPS gamepad analog sticks & triggers
+        if (g_camHook.gpActive.load(std::memory_order_relaxed)) {
+            const float gSens = std::clamp(g_camHook.gpSens.load(std::memory_order_relaxed), 0.25f, 3.0f);
+            if (s.fcAllowLook) {
+                const float lookRate = 2.10f * gSens * dt;
+                dYaw   -= g_camHook.gpLookX.load(std::memory_order_relaxed) * lookRate;
+                dPitch += g_camHook.gpLookY.load(std::memory_order_relaxed) * lookRate;
+            }
+            if (s.fcAllowMove) {
+                fwdIn  += g_camHook.gpMoveFwd.load(std::memory_order_relaxed);
+                sideIn += g_camHook.gpMoveSide.load(std::memory_order_relaxed);
+                upIn   += g_camHook.gpMoveUp.load(std::memory_order_relaxed);
+                const float fovR = g_camHook.gpFovRate.load(std::memory_order_relaxed);
+                if (std::fabs(fovR) > 0.01f) {
+                    g_camHook.fcFovCur = std::clamp(g_camHook.fcFovCur + fovR * 38.0f * dt, 20.0f, 100.0f);
+                }
+            }
         }
 
         if (g_camHook.fcCurOrbit) {
@@ -921,6 +961,18 @@ inline void publishFreeCam(int camHandle,
     dst.fcInitOrbRad  = initOrbRad;
     dst.fcOrbitPivotZ = orbitPivotZ;
     dst.seq.store((s + 2u) & ~1u, std::memory_order_release);
+}
+
+inline void publishGamepadAxes(bool active, float moveFwd, float moveSide, float moveUp,
+                               float lookX, float lookY, float fovRate, float sens) {
+    g_camHook.gpMoveFwd.store(active ? moveFwd : 0.0f, std::memory_order_relaxed);
+    g_camHook.gpMoveSide.store(active ? moveSide : 0.0f, std::memory_order_relaxed);
+    g_camHook.gpMoveUp.store(active ? moveUp : 0.0f, std::memory_order_relaxed);
+    g_camHook.gpLookX.store(active ? lookX : 0.0f, std::memory_order_relaxed);
+    g_camHook.gpLookY.store(active ? lookY : 0.0f, std::memory_order_relaxed);
+    g_camHook.gpFovRate.store(active ? fovRate : 0.0f, std::memory_order_relaxed);
+    g_camHook.gpSens.store(std::clamp(sens, 0.25f, 3.0f), std::memory_order_relaxed);
+    g_camHook.gpActive.store(active, std::memory_order_relaxed);
 }
 
 }  // namespace ostim::cam_hook
