@@ -43,6 +43,7 @@
 #include "natives.h"
 #include "hook_stub.h"
 #include "config.h"
+#include "gamepad_input.h"
 #include "i18n.h"
 #include "oanim.h"
 #include "skeleton_engine.h"
@@ -68,6 +69,7 @@
 #include "facial_expressions.h"
 #include "audio_engine.h"
 #include "ui_overlay.h"
+#include "external_api.h"
 
 namespace {
 
@@ -168,6 +170,9 @@ static_assert(face_driver::kMaxActors == skel::kMaxActors, "face and skeleton ac
 static AudioEngine                  g_audio;
 static phys_rt::PhysiologyDriver    g_phys;
 static ui::UiOverlay                g_ui;
+static gamepad::GamepadController   g_gamepad;
+static gamepad::GamepadCamAxes      g_gamepadCamAxes;
+static std::atomic<bool>            g_gamepadEnabledAtomic{true};
 
 static std::string                  g_gameDir;
 static std::string                  g_dllDir;
@@ -260,6 +265,21 @@ static const char* detectModLoaderHost() {
     }
     return "ViceHook";
 #endif
+}
+
+static std::string pjoin(const std::string& a, const char* b) {
+    std::string r = a;
+#ifdef OSTIM_PENGVIN
+    const char sep = '/';
+    for (char& c : r) if (c == '\\') c = '/';
+#else
+    const char sep = '\\';
+#endif
+    if (!r.empty() && r.back() != '/' && r.back() != '\\') r.push_back(sep);
+    for (const char* p = b; *p; ++p) {
+        r.push_back((*p == '\\' || *p == '/') ? sep : *p);
+    }
+    return r;
 }
 
 static void ensureDirRecursive(const std::string& dir) {
@@ -820,9 +840,9 @@ static void dumpPlayerSkeleton() {
     }
 
     const std::string outDir = !g_dllDir.empty() ? g_dllDir
-                             : (!g_gameDir.empty() ? (g_gameDir + "\\mods") : std::string("."));
+                             : (!g_gameDir.empty() ? pjoin(g_gameDir, "mods") : std::string("."));
     ensureDirRecursive(outDir);
-    const std::string outPath = outDir + "\\OStimGTA_skeleton_dump.json";
+    const std::string outPath = pjoin(outDir, "OStimGTA_skeleton_dump.json");
 
     int boneCount = 0;
     const bool ok = skel::dumpSkeletonToJson(player, outPath, &boneCount);
@@ -972,7 +992,7 @@ static void tickPoseRecorder(ULONGLONG nowMs) {
             showNotification("Запись поз: скелет игрока не найден");
             return;
         }
-        const std::string path = g_dllDir + "\\OStimGTA_pose_rec.csv";
+        const std::string path = pjoin(g_dllDir, "OStimGTA_pose_rec.csv");
         if (fopen_s(&f, path.c_str(), "w") != 0) f = nullptr;
         if (!f) { showNotification("Запись поз: не удалось открыть файл"); return; }
         std::fprintf(f, "ms");
@@ -1009,7 +1029,7 @@ static void tickPoseRecorder(ULONGLONG nowMs) {
             cr.skelBuf = sv.buf;
             cr.nSlots  = sv.n;
             cr.comps   = 0;
-            const std::string cpath = g_dllDir + "\\OStimGTA_collider_rec.csv";
+            const std::string cpath = pjoin(g_dllDir, "OStimGTA_collider_rec.csv");
             if (fopen_s(&fc, cpath.c_str(), "w") != 0) fc = nullptr;
             if (fc) {
                 std::fprintf(fc, "ms,comp,count");
@@ -1091,7 +1111,7 @@ static void tickAutoSkeletonDump(ULONGLONG nowMs) {
     if (s_done || !g_engineReady || nowMs < s_nextMs) return;
     s_nextMs = nowMs + 1000ULL;
 
-    const std::string outPath = g_dllDir + "\\OStimGTA_skeleton_dump.json";
+    const std::string outPath = pjoin(g_dllDir, "OStimGTA_skeleton_dump.json");
     if (g_dllDir.empty() || GetFileAttributesA(outPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
         s_done = true;
         return;
@@ -1853,6 +1873,28 @@ static cine_math::ShotContext buildCineShotContext() {
     return ctx;
 }
 
+static bool    g_savedWaypointActive = false;
+static Vector3 g_savedWaypointPos{};
+
+static void suppressWaypointForScene() {
+    if (g_savedWaypointActive) return;
+    if (nat::isWaypointActive()) {
+        g_savedWaypointPos    = nat::getActiveWaypointCoords();
+        g_savedWaypointActive = true;
+        nat::setWaypointOff();
+        logf("Waypoint hidden for scene (saved %.1f, %.1f, %.1f)",
+             g_savedWaypointPos.x, g_savedWaypointPos.y, g_savedWaypointPos.z);
+    }
+}
+
+static void restoreWaypointAfterScene() {
+    if (!g_savedWaypointActive) return;
+    nat::setNewWaypointAtCoord(g_savedWaypointPos.x, g_savedWaypointPos.y, g_savedWaypointPos.z, 0);
+    logf("Waypoint restored after scene (%.1f, %.1f, %.1f)",
+         g_savedWaypointPos.x, g_savedWaypointPos.y, g_savedWaypointPos.z);
+    g_savedWaypointActive = false;
+}
+
 static void stopActiveScene(bool redress) {
     if (g_freeCam.isActive()) {
         g_freeCam.disable();
@@ -1874,6 +1916,7 @@ static void stopActiveScene(bool redress) {
     }
     restoreHiddenPlayer(true);
     restoreHiddenSceneNpcs();
+    restoreWaypointAfterScene();
     nat::hidePedWeaponForCutscene(nat::playerPedId(), false);
     if (g_scriptedSceneCamMode) {
         nat::setScriptedSceneMode(false);
@@ -1976,6 +2019,7 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
     g_sceneActive.store(true, std::memory_order_relaxed);
     nat::setScriptedSceneMode(true);
     g_scriptedSceneCamMode = true;
+    suppressWaypointForScene();
 
     if (g_cfg.enableAutoModeDefault && !g_thread.isAutoMode()) {
         g_thread.toggleAutoMode();
@@ -2274,6 +2318,7 @@ static void applyAllConfigToEngines() {
     ppa::g_strength.store(std::clamp(g_cfg.ppaStrength, 0.0f, 2.0f), std::memory_order_relaxed);
     g_phys.applyConfig(g_cfg);
     hair_fix::g_enabled.store(false, std::memory_order_relaxed);
+    g_gamepadEnabledAtomic.store(g_cfg.gamepadEnabled, std::memory_order_relaxed);
 }
 
 // Resolves an index from the Actors Menu Saved Characters list (user-saved entries in g_savedChars only).
@@ -4008,6 +4053,9 @@ static void publishUiViewState() {
         }
     }
 
+    v.gamepadConnected  = g_cfg.gamepadEnabled && g_gamepad.isConnected();
+    v.gamepadChordLabel = gamepad::menuChordLabel(g_cfg.gamepadMenuChord);
+
     g_ui.setViewState(std::move(v));
 }
 
@@ -4107,6 +4155,14 @@ static void tickDiag(uint64_t nowMs) {
 static void onKey(DWORD key, WORD /*repeats*/, BYTE /*scanCode*/, BOOL /*isExtended*/,
                   BOOL isWithAlt, BOOL wasDownBefore, BOOL isUpNow) {
     if (g_stopping.load(std::memory_order_relaxed)) return;
+
+    // When our dedicated GamepadController pipeline is enabled, it owns all controller input
+    // (XInput + ViceHook getPadState + synthetic injection) with unified deadzones, chords,
+    // and auto-repeat. Ignore ViceHook's raw VK_GAMEPAD_* duplicates to prevent double-firing.
+    if (g_gamepadEnabledAtomic.load(std::memory_order_relaxed) &&
+        key >= 0xC3u && key <= 0xDAu) {
+        return;
+    }
 
     if (isUpNow && g_navRepeatKey.load(std::memory_order_relaxed) == key) {
         g_navRepeatKey.store(0, std::memory_order_relaxed);
@@ -4367,8 +4423,240 @@ static void refreshDetectedLanguageFromGame() {
 }
 
 // ============================================================================
+//  Gamepad / Controller Per-Tick Handler (runs strictly on scriptMain fiber)
+// ============================================================================
+static void tickGamepad(uint64_t nowMs) {
+    g_gamepadCamAxes = {};
+    const gamepad::GamepadFrame gf = g_gamepad.poll(
+        nowMs, g_cfg.gamepadEnabled, g_cfg.gamepadMenuChord,
+        g_cfg.gamepadDeadzone, g_cfg.gamepadInvertY);
+
+    const bool menuOpen = g_ui.isMenuOpen();
+    const bool inScene  = g_thread.isActive();
+
+    if (!gf.connected) {
+        if (cam_hook::isInstalled()) {
+            cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+        }
+        return;
+    }
+
+    // ---- 1. Suppress conflicting GTA native controls when OStim UI or FreeCam is active ----
+    if (menuOpen) {
+        g_gamepad.blockViceHookPadNav();
+        nat::disableAllControlActions(0);
+    } else if (inScene && g_freeCam.isActive()) {
+        g_gamepad.blockViceHookPadNav();
+        nat::disableAllControlActions(0);
+    }
+
+    // ---- 2. Menu Open Chord (default LB+RB; configurable in OStimGTA.ini) ----
+    if (gf.menuChordHoldFired && !inScene && !menuOpen) {
+        start1PSolo(nullptr);
+        g_viewDirty = true;
+    } else if (gf.menuChordJustPressed && (menuOpen || inScene)) {
+        const bool wasOpen = menuOpen;
+        g_ui.toggleMainMenu();
+        if (!wasOpen && g_ui.isMenuOpen()) {
+            g_needLangRefresh.store(true, std::memory_order_release);
+        }
+        syncKbFilterMode();
+        g_viewDirty = true;
+        if (cam_hook::isInstalled()) {
+            cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+        }
+        return;
+    } else if (gf.menuChordTap && !inScene && !menuOpen) {
+        g_sigOpenStartMenu.store(true, std::memory_order_relaxed);
+        g_viewDirty = true;
+        return;
+    }
+
+    // ---- 3. Blind scene-transition navigation while Hide-All-UI is active in-scene ----
+    if (!menuOpen && inScene && g_ui.isAllUiHidden()) {
+        if (gf.navUp)   g_ui.handleBlindSceneKey(VK_GAMEPAD_DPAD_UP, false);
+        if (gf.navDown) g_ui.handleBlindSceneKey(VK_GAMEPAD_DPAD_DOWN, false);
+        if (gf.justPressed & gamepad::kBtnA) g_ui.handleBlindSceneKey(VK_GAMEPAD_A, false);
+    }
+
+    // ---- 4. Active Menu Navigation ----
+    if (menuOpen) {
+        bool consumed = false;
+        auto sendNav = [&](DWORD vk) {
+            if (g_ui.handleMenuKey(vk, false)) consumed = true;
+        };
+        if (gf.navUp)    sendNav(VK_GAMEPAD_DPAD_UP);
+        if (gf.navDown)  sendNav(VK_GAMEPAD_DPAD_DOWN);
+        if (gf.navLeft)  sendNav(VK_GAMEPAD_DPAD_LEFT);
+        if (gf.navRight) sendNav(VK_GAMEPAD_DPAD_RIGHT);
+
+        if (gf.justPressed & gamepad::kBtnA) sendNav(VK_GAMEPAD_A);
+        if (gf.justPressed & gamepad::kBtnB) sendNav(VK_GAMEPAD_B);
+        if (gf.justPressed & gamepad::kBtnX) sendNav(VK_GAMEPAD_X);
+        if (gf.justPressed & gamepad::kBtnY) sendNav(VK_GAMEPAD_Y);
+        if (gf.justPressed & gamepad::kBtnLeftShoulder)  sendNav(VK_GAMEPAD_LEFT_SHOULDER);
+        if (gf.justPressed & gamepad::kBtnRightShoulder) sendNav(VK_GAMEPAD_RIGHT_SHOULDER);
+
+        if (gf.ltRepeat) {
+            if (g_ui.currentPanel() == ui::UiPanel::SEARCH_MENU) {
+                sendNav(VK_GAMEPAD_LEFT_TRIGGER);
+            } else if (inScene) {
+                g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, -1});
+                consumed = true;
+            }
+        }
+        if (gf.rtRepeat) {
+            if (g_ui.currentPanel() == ui::UiPanel::SEARCH_MENU) {
+                sendNav(VK_GAMEPAD_RIGHT_TRIGGER);
+            } else if (inScene) {
+                g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, +1});
+                consumed = true;
+            }
+        }
+
+        if (consumed) {
+            syncKbFilterMode();
+            g_viewDirty = true;
+        }
+        if (cam_hook::isInstalled()) {
+            cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+        }
+        return;
+    }
+
+    // ---- 5. Active Scene Controls (STRICTLY when menu is CLOSED) ----
+    if (!inScene) {
+        if (cam_hook::isInstalled()) {
+            cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+        }
+        return;
+    }
+
+    // Deliberate End Scene: LB+B chord OR View/Back hold >= 0.8s
+    if (gf.endSceneChordPressed || gf.backHoldFired) {
+        g_ui.pushCommand({ui::UiCommandType::END_SCENE});
+        g_viewDirty = true;
+        return;
+    }
+
+    // D-Pad quick controls (work in both Normal Scene and FreeCam)
+    if (gf.justPressed & gamepad::kBtnDpadLeft) {
+        if (g_photoFrozen.load(std::memory_order_relaxed)) {
+            ui::UiCommand cmd{};
+            cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
+            cmd.floatArg = -0.05f;
+            g_ui.pushCommand(std::move(cmd));
+        } else {
+            g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, -1});
+        }
+        g_viewDirty = true;
+    }
+    if (gf.justPressed & gamepad::kBtnDpadRight) {
+        if (g_photoFrozen.load(std::memory_order_relaxed)) {
+            ui::UiCommand cmd{};
+            cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
+            cmd.floatArg = +0.05f;
+            g_ui.pushCommand(std::move(cmd));
+        } else {
+            g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, +1});
+        }
+        g_viewDirty = true;
+    }
+    if (gf.justPressed & gamepad::kBtnDpadUp) {
+        g_ui.pushCommand({ui::UiCommandType::TOGGLE_AUTOMODE});
+        g_viewDirty = true;
+    }
+    if (gf.justPressed & gamepad::kBtnDpadDown) {
+        g_ui.pushCommand({ui::UiCommandType::TRIGGER_PULLOUT});
+        g_viewDirty = true;
+    }
+
+    if (g_freeCam.isActive()) {
+        // FreeCam analog axes: Left Stick move/pan, Right Stick look/orbit, LT/RT down/up (LB+LT/RT FOV)
+        const bool lbHeld = (gf.held & gamepad::kBtnLeftShoulder) != 0;
+        g_gamepadCamAxes.active   = true;
+        g_gamepadCamAxes.sens     = g_cfg.gamepadStickSensitivity;
+        g_gamepadCamAxes.moveFwd  = gf.ly;
+        g_gamepadCamAxes.moveSide = gf.lx;
+        g_gamepadCamAxes.moveUp   = lbHeld ? 0.0f : (gf.rt - gf.lt);
+        g_gamepadCamAxes.lookX    = gf.rx;
+        g_gamepadCamAxes.lookY    = gf.ry;
+        g_gamepadCamAxes.fovRate  = lbHeld ? (gf.rt - gf.lt) : 0.0f;
+
+        if (gf.justPressed & gamepad::kBtnY) {
+            g_sigToggleFreeCamOrbit.store(true, std::memory_order_relaxed);
+            g_viewDirty = true;
+        }
+        if ((gf.justPressed & gamepad::kBtnB) || (gf.justPressed & gamepad::kBtnRightShoulder)) {
+            g_ui.pushCommand({ui::UiCommandType::TOGGLE_FREECAM});
+            g_viewDirty = true;
+        }
+    } else {
+        // Normal Scene / Cinematic / POV mode
+        if (gf.ltJustPress) {
+            if (g_photoFrozen.load(std::memory_order_relaxed)) {
+                ui::UiCommand cmd{};
+                cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
+                cmd.floatArg = -0.05f;
+                g_ui.pushCommand(std::move(cmd));
+            } else {
+                g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, -1});
+            }
+            g_viewDirty = true;
+        }
+        if (gf.rtJustPress) {
+            if (g_photoFrozen.load(std::memory_order_relaxed)) {
+                ui::UiCommand cmd{};
+                cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
+                cmd.floatArg = +0.05f;
+                g_ui.pushCommand(std::move(cmd));
+            } else {
+                g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, +1});
+            }
+            g_viewDirty = true;
+        }
+        if (gf.justPressed & gamepad::kBtnRightShoulder) {
+            g_ui.pushCommand({ui::UiCommandType::TOGGLE_FREECAM});
+            g_viewDirty = true;
+        }
+        if (gf.justPressed & gamepad::kBtnLeftShoulder) {
+            ui::UiCommand cmd{};
+            cmd.type     = ui::UiCommandType::TOGGLE_CINEMATIC_CAM;
+            cmd.intValue = +1;
+            g_ui.pushCommand(std::move(cmd));
+            g_viewDirty = true;
+        }
+        if (gf.justPressed & gamepad::kBtnY) {
+            g_ui.pushCommand({ui::UiCommandType::SWAP_ROLES, +1});
+            g_viewDirty = true;
+        }
+        if (gf.justPressed & gamepad::kBtnX) {
+            g_sigToggleSearchMenu.store(true, std::memory_order_relaxed);
+            g_viewDirty = true;
+        }
+
+        // Right Stick POV glance look when First-Person POV is active
+        if (g_cineCam.isActive() && g_cineCam.mode() == CineMode::FirstPersonPOV) {
+            g_gamepadCamAxes.active = true;
+            g_gamepadCamAxes.sens   = g_cfg.gamepadStickSensitivity;
+            g_gamepadCamAxes.lookX  = gf.rx;
+            g_gamepadCamAxes.lookY  = gf.ry;
+        }
+    }
+
+    if (cam_hook::isInstalled()) {
+        cam_hook::publishGamepadAxes(g_gamepadCamAxes.active,
+                                     g_gamepadCamAxes.moveFwd, g_gamepadCamAxes.moveSide, g_gamepadCamAxes.moveUp,
+                                     g_gamepadCamAxes.lookX, g_gamepadCamAxes.lookY, g_gamepadCamAxes.fovRate,
+                                     g_gamepadCamAxes.sens);
+    }
+}
+
+// ============================================================================
 //  Fiber 1: Core Game Logic, Native Calls & Simulation (scriptMain)
 // ============================================================================
+#include "external_api_engine.inc"
+
 static void scriptMainImpl() {
     g_gameDir = dirOfModule(GetModuleHandleW(nullptr));
     g_dllDir  = normalizePluginDir(dirOfModule(g_module));
@@ -4393,6 +4681,8 @@ static void scriptMainImpl() {
     if (!g_engineReady && addr::g_resolution.decision == addr::Decision::SignatureResolved) {
         addr::g_resolution.decision = addr::Decision::Refused;  // validation failed: trust none of the addresses
     }
+#if !defined(OSTIM_PENGVIN)
+    bool camHookAttempted = true;
     if (g_engineReady) {
         const bool camHookOk = cam_hook::install(gameBase);
         const uintptr_t updIdxAddr = cam_hook::getUpdateBufIdxAddr();
@@ -4408,7 +4698,6 @@ static void scriptMainImpl() {
              static_cast<unsigned long long>(updIdxAddr ? (updIdxAddr - gameBase) : 0u),
              static_cast<unsigned long long>(renIdxAddr ? (renIdxAddr - gameBase) : 0u));
     }
-#if !defined(OSTIM_PENGVIN)
     ocum_gfx::D3D12FluidRenderer::instance().install(&logLine);
     ocum_gfx::D3D12FluidRenderer::instance().setRenderFrameSeqCallback(&cam_hook::getLatestRenderFrameSeq);
     ocum_gfx::D3D12FluidRenderer::instance().setPresentSyncCallback(
@@ -4585,22 +4874,9 @@ static void scriptMainImpl() {
                 }
             }
         });
-#endif
-
-    auto pjoin = [](const std::string& a, const char* b) -> std::string {
-        std::string r = a;
-#ifdef OSTIM_PENGVIN
-        const char sep = '/';
-        for (char& c : r) if (c == '\\') c = '/';
 #else
-        const char sep = '\\';
+    bool camHookAttempted = false;
 #endif
-        if (!r.empty() && r.back() != '/' && r.back() != '\\') r.push_back(sep);
-        for (const char* p = b; *p; ++p) {
-            r.push_back((*p == '\\' || *p == '/') ? sep : *p);
-        }
-        return r;
-    };
     if (g_cfg.dumpSignatureBytes && !g_dllDir.empty()) {
         addr::dumpKnownBytes(gameBase, pjoin(g_dllDir, "OStimGTA_signature_bytes.txt"), &skel::skelLog);
     }
@@ -4666,6 +4942,8 @@ static void scriptMainImpl() {
 
     // 7. Initialize zero-external-lib XAudio2 3D WAV engine & push full config to all engines
     const bool audioOk = g_audio.init(g_cfg.dataDir);
+    g_gamepad.init(pjoin(g_dllDir, "OStimGTA_gamepad_inject.json"),
+                   [](const char* msg) { logf("%s", msg); });
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
@@ -4720,6 +4998,7 @@ static void scriptMainImpl() {
     }
 
     publishUiViewState();
+    extapi_engine::onLoaded();
 
     double    lastTickSec    = skel::math::qpcSeconds();
     ULONGLONG lastNpcScanMs  = 0;
@@ -4749,6 +5028,9 @@ static void scriptMainImpl() {
                 start1PSolo(nullptr);
             }
         }
+
+        // ---- 1b. Poll Gamepad / Controller (dynamic XInput + ViceHook + synthetic inject) ----
+        tickGamepad(nowMs);
 
         // ---- 2. Process lightweight hotkey signals ----
         if (g_sigOpenStartMenu.exchange(false, std::memory_order_relaxed)) {
@@ -4857,6 +5139,7 @@ static void scriptMainImpl() {
 
         // ---- 3. Drain UI Commands FIRST (prevents overwriting fresh settings) ----
         processUiCommands();
+        extapi_engine::processCommands();
 
         // ---- 4. Tick active OStim scene simulation + dynamic skeleton rebind + AFK cam guard ----
         if (g_thread.isActive()) {
@@ -4884,6 +5167,8 @@ static void scriptMainImpl() {
                 }
             }
         }
+
+        extapi_engine::publish(nowMs);
 
 #ifdef OSTIM_DIAG
         tickDiag(nowMs);
@@ -5135,6 +5420,11 @@ static void scriptMainImpl() {
         const bool menuOpen        = (curPanel != ui::UiPanel::NONE && curPanel != ui::UiPanel::HUD_ONLY);
         const bool typingOrRebind  = g_ui.isTextInputActive() || (g_ui.rebindCaptureIndex() >= 0);
         const int  wheelDelta      = hooks::kb_filter::consumeWheelDelta();
+        if (g_engineReady && !camHookAttempted && (g_freeCam.isActive() || g_cineCam.isActive())) {
+            camHookAttempted = true;
+            const bool ok = cam_hook::install(gameBase);
+            logf("CamPerFrameHook: installed=%d (rva=0x%08X)", ok ? 1 : 0, cam_hook::kCamUpdateRva);
+        }
         const bool camHookActive = cam_hook::isInstalled();
 
         // Feed gameplay-camera rotation deltas as a resilient look fallback for CamPerFrameHook
@@ -5216,7 +5506,8 @@ static void scriptMainImpl() {
                                                curPanel != ui::UiPanel::PHOTO_STUDIO_MENU);
             g_freeCam.tick(dtSec, camCenter, /*allowLookInput=*/true,
                            /*allowMoveInput=*/!typingOrRebind,
-                           /*allowArrowLook=*/!menuOpen, allowQE, camHookActive);
+                           /*allowArrowLook=*/!menuOpen, allowQE, camHookActive,
+                           g_gamepadCamAxes.active ? &g_gamepadCamAxes : nullptr);
             if (camHookActive && g_freeCam.isActive()) {
                 const Vector3 fp = g_freeCam.getCamPos();
                 cam_hook::publishFreeCam(
@@ -5412,9 +5703,9 @@ static void scriptMainImpl() {
         // ---- 6. Keep keyboard filter mode synchronized ----
         syncKbFilterMode();
 
-        // ---- 7. Maintain MetaPed donor pins if anatomy assets were streamed ----
+        // ---- 7. Maintain MetaPed donor pins & active-scene undress enforcement ----
         tickDonorPins();
-        tickUndressDiag();  // TEMPORARY DIAGNOSTICS
+        tickUndressEnforcement(g_thread.isActive());
 
         // ---- 8. Refresh nearby NPC distance & count while START_MENU is open ----
         if (!g_thread.isActive() && g_ui.currentPanel() == ui::UiPanel::START_MENU &&
@@ -5440,6 +5731,7 @@ static void scriptMainImpl() {
         g_scriptedSceneCamMode = false;
     }
     g_phys.shutdown();
+    g_gamepad.shutdown();
     g_audio.stopAll();
     g_audio.shutdown(false);
 }
@@ -5464,6 +5756,9 @@ static void uiScriptMain() {
         if (g_stopping.load(std::memory_order_relaxed)) break;
         pollNavAutoRepeat();  // own accelerated menu scroll while a key is held
         active = g_ui.renderFrame() || g_sceneActive.load(std::memory_order_relaxed);
+#ifdef OSTIM_PENGVIN
+        pv_commit_ui_frame();
+#endif
     }
 }
 
@@ -5472,6 +5767,15 @@ static void uiScriptMain() {
 // ============================================================================
 //  Entry Points (Windows DllMain / PengVIn Native Linux attach & detach)
 // ============================================================================
+// External integration API (sdk/ostim_external_api.h). Null when this build doesn't have the wanted version.
+#if defined(_WIN32)
+extern "C" __declspec(dllexport) const OStimExternalApi* OSTIM_API_CALL OStimGTA_GetExternalApi(uint32_t wantedVersion) {
+#else
+extern "C" __attribute__((visibility("default"))) const OStimExternalApi* OStimGTA_GetExternalApi(uint32_t wantedVersion) {
+#endif
+    return wantedVersion == OSTIM_EXTERNAL_API_VERSION ? ostim::extapi::table() : nullptr;
+}
+
 #ifdef OSTIM_PENGVIN
 extern "C" void ostim_pengvin_attach(void* modHandle) {
     HMODULE hModule = static_cast<HMODULE>(modHandle);
@@ -5485,8 +5789,10 @@ extern "C" void ostim_pengvin_attach(void* modHandle) {
 extern "C" void ostim_pengvin_detach(void* modHandle, bool processTerminating) {
     HMODULE hModule = static_cast<HMODULE>(modHandle);
     g_stopping.store(true, std::memory_order_release);
+    if (!processTerminating) ostim::extapi::hub().shutdown();
     SetEnvironmentVariableA("__OSTIMGTA_MENU_OPEN", "0");
     SetEnvironmentVariableA("__OSTIMGTA_SCENE_ACTIVE", "0");
+    if (ostim::cam_hook::isInstalled()) ostim::cam_hook::shutdown(ostim::skel::g_base, processTerminating);
     ostim::cloth::shutdown(ostim::skel::g_base, processTerminating);
     ostim::hair_fix::shutdown(ostim::skel::g_base, processTerminating);
     ostim::smh::shutdown(ostim::skel::g_base, processTerminating);
@@ -5511,6 +5817,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
     } else if (reason == DLL_PROCESS_DETACH) {
         const bool processTerminating = (lpReserved != nullptr);
         g_stopping.store(true, std::memory_order_release);
+        if (!processTerminating) ostim::extapi::hub().shutdown();
 
         // Atomically detach persistent trampoline callbacks & wait for inFlight == 0
         SetEnvironmentVariableA("__OSTIMGTA_MENU_OPEN", "0");

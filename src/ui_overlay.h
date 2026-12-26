@@ -344,6 +344,10 @@ struct UiViewState {
     OStimConfig   settings;
     KeyHintLabels keyHints;
 
+    // Gamepad live indicator & chord label
+    bool        gamepadConnected   = false;
+    std::string gamepadChordLabel  = "LB+RB";
+
     // Appearance / Anatomy state & presets
     bool                          rememberAppearance = false;
     FemaleAppearance              defaultFemale{};
@@ -1358,6 +1362,10 @@ private:
             {Str::SetShowExcBars,      SettingKind::Bool,        &OStimConfig::showExcitementBars,      nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetMatchBarColor,    SettingKind::Bool,        &OStimConfig::matchBarColorToGender,   nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetShowKeyHints,     SettingKind::Bool,        &OStimConfig::showKeyHints,            nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetGamepadEnabled,   SettingKind::Bool,        &OStimConfig::gamepadEnabled,          nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetGamepadStickSens, SettingKind::FloatMult,   nullptr, &OStimConfig::gamepadStickSensitivity, 0.25f, 3.0f, 0.1f},
+            {Str::SetGamepadDeadzone,  SettingKind::FloatMult,   nullptr, &OStimConfig::gamepadDeadzone,         0.25f, 2.0f, 0.1f},
+            {Str::SetGamepadInvertY,   SettingKind::Bool,        &OStimConfig::gamepadInvertY,          nullptr, 0.0f, 0.0f, 0.0f},
         };
 
         switch (tab) {
@@ -3629,10 +3637,16 @@ private:
                           k.autoLight.c_str(), k.hideAllUi.c_str(), k.photoMode.c_str());
         } else if (st.freeCamActive) {
             ctxAccent = col::kAccentTeal;
-            std::snprintf(ctxStrip, sizeof(ctxStrip),
-                          ru ? "FreeCam:  [WASD] Полёт  [Q/E] Верх/Низ  [N/M] Крен (0 Сброс)  [Tab] Орбита  [Колёсико/[ ]] Зум  [%s] Фото  [%s] Выход"
-                             : "FreeCam:  [WASD] Move  [Q/E] Up/Down  [N/M] Roll (0 Reset)  [Tab] Orbit  [Wheel/[ ]] Zoom  [%s] Photo  [%s] Exit",
-                          k.photoMode.c_str(), k.freeCam.c_str());
+            if (st.gamepadConnected) {
+                std::snprintf(ctxStrip, sizeof(ctxStrip),
+                              ru ? "FreeCam [Pad]:  [LS] Полёт  [RS] Обзор  [LT/RT] Низ/Верх  [LB+LT/RT] FOV  [Y] Орбита  [B/RB] Выход"
+                                 : "FreeCam [Pad]:  [LS] Move  [RS] Look/Orbit  [LT/RT] Down/Up  [LB+LT/RT] FOV  [Y] Orbit  [B/RB] Exit");
+            } else {
+                std::snprintf(ctxStrip, sizeof(ctxStrip),
+                              ru ? "FreeCam:  [WASD] Полёт  [Q/E] Верх/Низ  [N/M] Крен (0 Сброс)  [Tab] Орбита  [Колёсико/[ ]] Зум  [%s] Фото  [%s] Выход"
+                                 : "FreeCam:  [WASD] Move  [Q/E] Up/Down  [N/M] Roll (0 Reset)  [Tab] Orbit  [Wheel/[ ]] Zoom  [%s] Photo  [%s] Exit",
+                              k.photoMode.c_str(), k.freeCam.c_str());
+            }
         } else if (st.cinematicCamMode == 1) {
             ctxAccent = col::kAccentPurple;
             std::snprintf(ctxStrip, sizeof(ctxStrip),
@@ -3675,19 +3689,32 @@ private:
 
         // ---- 2. General Scene Controls Bar (Bottom Center) ----
         char strip[384];
-        std::snprintf(strip, sizeof(strip),
-                      "[%s] %s  [%s] %s  [%s] FreeCam  [%s][%s] %s  [%s] %s  [%s] %s  [%s] %s  [%s] %s  [%s] HUD  [%s] %s  [%s] %s",
-                      k.menuStart.c_str(), tr(Str::HudMenu),
-                      k.cinematicCam.c_str(), tr(Str::HudCine),
-                      k.freeCam.c_str(),
-                      k.speedDown.c_str(), k.speedUp.c_str(), tr(Str::HudSpeed),
-                      k.alignMenu.c_str(), tr(Str::HudAlign),
-                      k.searchMenu.c_str(), tr(Str::HudSearch),
-                      k.autoMode.c_str(), tr(Str::HudAuto),
-                      k.pullout.c_str(), tr(Str::HudPullout),
-                      k.toggleHud.c_str(),
-                      k.hideAllUi.c_str(), ru ? "Скрыть UI" : "Hide UI",
-                      k.endScene.c_str(), tr(Str::HudStop));
+        if (st.gamepadConnected) {
+            std::snprintf(strip, sizeof(strip),
+                          ru ? "[%s] %s  [LT/RT] %s  [RB] FreeCam  [LB] %s  [Y] Роли  [X] %s  [D-Up] %s  [D-Dn] %s  [LB+B] %s"
+                             : "[%s] %s  [LT/RT] %s  [RB] FreeCam  [LB] %s  [Y] Swap  [X] %s  [D-Up] %s  [D-Dn] %s  [LB+B] %s",
+                          st.gamepadChordLabel.c_str(), tr(Str::HudMenu),
+                          tr(Str::HudSpeed),
+                          tr(Str::HudCine),
+                          tr(Str::HudSearch),
+                          tr(Str::HudAuto),
+                          tr(Str::HudPullout),
+                          tr(Str::HudStop));
+        } else {
+            std::snprintf(strip, sizeof(strip),
+                          "[%s] %s  [%s] %s  [%s] FreeCam  [%s][%s] %s  [%s] %s  [%s] %s  [%s] %s  [%s] %s  [%s] HUD  [%s] %s  [%s] %s",
+                          k.menuStart.c_str(), tr(Str::HudMenu),
+                          k.cinematicCam.c_str(), tr(Str::HudCine),
+                          k.freeCam.c_str(),
+                          k.speedDown.c_str(), k.speedUp.c_str(), tr(Str::HudSpeed),
+                          k.alignMenu.c_str(), tr(Str::HudAlign),
+                          k.searchMenu.c_str(), tr(Str::HudSearch),
+                          k.autoMode.c_str(), tr(Str::HudAuto),
+                          k.pullout.c_str(), tr(Str::HudPullout),
+                          k.toggleHud.c_str(),
+                          k.hideAllUi.c_str(), ru ? "Скрыть UI" : "Hide UI",
+                          k.endScene.c_str(), tr(Str::HudStop));
+        }
 
         const float pad   = iconWidthForHeight(0.026f) * 1.8f;
         const float textW = static_cast<float>(utf8Codepoints(strip)) * iconWidthForHeight(0.0114f) * 0.72f;

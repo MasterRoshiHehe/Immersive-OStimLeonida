@@ -462,6 +462,10 @@ enum class Str : uint16_t {
     SetShowExcBars,
     SetMatchBarColor,
     SetShowKeyHints,
+    SetGamepadEnabled,
+    SetGamepadStickSens,
+    SetGamepadDeadzone,
+    SetGamepadInvertY,
 
     // KEYBINDS_MENU
     KeybindsTitle,
@@ -1398,6 +1402,14 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Gender bar colors", "Couleur par genre", "Balkenfarbe nach Geschl.", "Colori barre per sesso", "Color barras por sexo", "Cor barras por gênero", "Kolor pasków wg płci", "Цвет полос по полу", "성별별 게이지 색상", "性別ごとのバー色", "按性别着色进度条", "按性別著色進度條"},
     /* SetShowKeyHints */
     {"Key hints (65%)", "Aide touches (65%)", "Tastenhinweise (65%)", "Suggerimenti tasti (65%)", "Ayuda de teclas (65%)", "Dicas de teclas (65%)", "Podpowiedzi klawiszy", "Подсказки клавиш (65%)", "단축키 힌트 (65%)", "キーヒント (65%)", "按键提示 (65%)", "按鍵提示 (65%)"},
+    /* SetGamepadEnabled */
+    {"Gamepad support", "Manette", "Controller", "Controller", "Mando", "Controle", "Kontroler", "Поддержка геймпада", "게임패드 지원", "コントローラー対応", "手柄支持", "手把支援"},
+    /* SetGamepadStickSens */
+    {"Gamepad stick sens.", "Sensibilité stick", "Stick-Empfindl.", "Sensibilità stick", "Sensib. stick", "Sensib. analógico", "Czułość drążka", "Чувствит. стика", "스틱 감도", "スティック感度", "摇杆灵敏度", "搖桿靈敏度"},
+    /* SetGamepadDeadzone */
+    {"Gamepad deadzone", "Zone morte stick", "Stick-Totzone", "Zona morta stick", "Zona muerta", "Zona morta", "Martwa strefa", "Мёртвая зона стика", "스틱 데드존", "デッドゾーン", "摇杆死区", "搖桿死區"},
+    /* SetGamepadInvertY */
+    {"Gamepad invert Y", "Inverser axe Y", "Y-Achse invertieren", "Inverti asse Y", "Invertir eje Y", "Inverter eixo Y", "Odwróć oś Y", "Инверсия оси Y", "Y축 반전", "Y軸反転", "反转Y轴", "反轉Y軸"},
 
     // ---- KEYBINDS_MENU ----
     /* KeybindsTitle */

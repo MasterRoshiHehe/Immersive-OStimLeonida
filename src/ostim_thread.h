@@ -121,6 +121,7 @@ struct ThreadActorState {
 
     float            moanCooldown  = 2.0f;
     bool             undressed     = false;
+    bool             vsuAutoHold   = false;  // set on explicit redress so VSU doesn't immediately re-strip
     uint32_t         strippedMask  = 0;
     vsu::ActorVsuController vsu{};
     FemaleAppearance femaleApp{};
@@ -286,6 +287,7 @@ public:
     AutoModeStage autoStage() const { return autoStage_; }
     int speedIndex() const { return speedIdx_; }
     int speedCount() const { return currentNode_ ? std::max(1, static_cast<int>(currentNode_->speeds.size())) : 1; }
+    float sceneElapsedSec() const { return sceneElapsedSec_; }
     float climaxDurationSec() const { return climaxDurationSec_; }
     float afterglowDurationSec() const { return 7.5f; }
     bool  edgingEnabled() const { return enableEdging_; }
@@ -458,6 +460,7 @@ public:
         }
 
         active_              = true;
+        sceneElapsedSec_     = 0.0f;
         resetRolePermutations();
         autoMode_            = false;
         autoStage_           = AutoModeStage::None;
@@ -548,6 +551,7 @@ public:
 
         active_             = false;
         paused_             = false;
+        sceneElapsedSec_    = 0.0f;
         currentNode_        = nullptr;
         rolePermIndex_      = 0;
         autoFloorLiftZ_     = 0.0f;
@@ -573,6 +577,7 @@ public:
         if (!active_ || !currentNode_ || !graph_) return;
         dtSec = std::clamp(dtSec, 0.0f, 0.25f);
         if (dtSec <= 0.0f) return;
+        sceneElapsedSec_ += dtSec;
 
         // 1. Validate actors are still alive and valid
         for (const ThreadActorState& a : actors_) {
@@ -1096,11 +1101,13 @@ public:
             if (!nat::doesEntityExist(a.ped)) continue;
             if (anyUndressed) {
                 a.undressed    = false;
+                a.vsuAutoHold  = true;
                 a.strippedMask = 0u;
                 a.vsu.reset();
                 if (cb_.onRedress) cb_.onRedress(a.ped);
             } else {
                 a.undressed         = true;
+                a.vsuAutoHold       = false;
                 a.strippedMask      = 0xFFFFFFFFu;
                 a.vsu.currentStage  = static_cast<uint8_t>(vsu::UndressStage::Nude);
                 a.vsu.pendingStage  = static_cast<uint8_t>(vsu::UndressStage::Nude);
@@ -1117,6 +1124,27 @@ public:
         if (cb_.onNotify) {
             cb_.onNotify(i18n::tr(anyUndressed ? i18n::Str::MsgThreadDressed : i18n::Str::MsgThreadUndressed));
         }
+    }
+
+    // Idempotent redress of all actors that are partially or fully undressed, holding VSU so
+    // auto-undress cannot immediately re-strip them (safe for delayed Aftercare redress as well).
+    void redressAllActors() {
+        if (!active_ || actors_.empty()) return;
+        bool anyChanged = false;
+        for (ThreadActorState& a : actors_) {
+            if (!nat::doesEntityExist(a.ped)) continue;
+            const bool wasStripped = a.undressed || a.strippedMask != 0u || a.vsu.currentStage > 0u;
+            a.undressed    = false;
+            a.vsuAutoHold  = true;
+            a.strippedMask = 0u;
+            a.vsu.reset();
+            if (wasStripped && cb_.onRedress) {
+                cb_.onRedress(a.ped);
+                a.hasAppliedPos = false;
+                anyChanged      = true;
+            }
+        }
+        if (anyChanged) publishSnapshot();
     }
 
     bool setActorAppearance(int slotIdx, const FemaleAppearance& f, const MaleAppearance& m, bool applyLive = true) {
@@ -1489,6 +1517,7 @@ private:
     int                           speedIdx_         = 0;
     float                         phaseSec_         = 0.0f;
     float                         sceneDurationSec_ = 2.0f;
+    float                         sceneElapsedSec_  = 0.0f;
     std::string                   activeSoundKind_  = "none";
 
     bool                          autoMode_                    = false;
@@ -2447,6 +2476,7 @@ private:
                                          currentNode_->actors[static_cast<size_t>(i)].noStrip;
                     if (noStrip) continue;
                     ThreadActorState& a = actors_[static_cast<size_t>(i)];
+                    if (a.vsuAutoHold) continue;
                     const vsu::VsuSceneSignals sig = buildVsuSignals(
                         a, pendingStripMask[static_cast<size_t>(i)], pendingFullStrip[static_cast<size_t>(i)]);
                     const vsu::UndressStage desired = vsu::computeDesiredStage(vsuMode_, sig);
@@ -2465,6 +2495,7 @@ private:
                                          currentNode_->actors[static_cast<size_t>(i)].noStrip;
                     if (noStrip) continue;
                     ThreadActorState& a = actors_[static_cast<size_t>(i)];
+                    if (a.vsuAutoHold) continue;
                     const uint32_t reqMask  = pendingStripMask[static_cast<size_t>(i)];
                     const bool     wantFull = pendingFullStrip[static_cast<size_t>(i)] ||
                                               (!partialUndressing_ && reqMask != 0u);
@@ -2529,6 +2560,7 @@ private:
                                  currentNode_->actors[static_cast<size_t>(i)].noStrip;
             if (noStrip) continue;
             ThreadActorState& a = actors_[static_cast<size_t>(i)];
+            if (a.vsuAutoHold) continue;
             const vsu::VsuSceneSignals sig = buildVsuSignals(a);
             const vsu::UndressStage desired = vsu::computeDesiredStage(vsuMode_, sig);
             a.vsu.requestStage(desired, enableUndressAnim_, !enableUndressAnim_);
@@ -2745,6 +2777,7 @@ private:
         }
         if (text == "OStimRedress" || text.rfind("OStimRedressPartial.", 0) == 0) {
             a.undressed    = false;
+            a.vsuAutoHold  = true;
             a.strippedMask = 0;
             a.vsu.reset();
             if (cb_.onRedress) cb_.onRedress(a.ped);
