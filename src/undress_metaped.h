@@ -2642,24 +2642,27 @@ inline int undressPedVsuStage(Ped ped, vsu::UndressStage stage, bool bottomOnly,
     const bool isPlayer = nat::isPedAPlayer(ped);
     const bool skinBody = hasSkinBody(worn);
     const bool bodySafe = isPlayer || hasBodyLayers(worn);
+    const uint32_t keyGender = (readBodyGender(ped) == 1) ? 1u : 0u;
+    const bool     isFemale  = !nat::isPedMale(ped);
     const vsu::StageCategoryFlags fl = vsu::computeStageFlags(stage, bottomOnly);
 
     // Check whether the ped actually wears separate underwear beneath outer/mid layers.
-    // Most GTA VI peds have no separate panties/boxers under shorts/pants; at Stage 2 (Underwear),
-    // never strip lower garments (or one-piece dresses/costumes) unless underwear is actually worn,
-    // so Stage 2 stays genuinely half-undressed instead of accidentally stripping 100% nude.
+    // Most GTA VI peds have no separate panties/boxers under shorts/pants, and many female
+    // outfits have no separate bra under tanktops/t-shirts; at Stage 2 (Underwear), never strip
+    // mid garments (or one-piece dresses/costumes) unless underwear is actually worn underneath,
+    // so Stage 2 stays genuinely half-undressed instead of stripping bare without anatomy.
+    bool hasUnderUpper = false;
     bool hasUnderLower = false;
     for (const auto& x : worn) {
-        if (inList(kUnderLowerCats, std::size(kUnderLowerCats), x.cat)) {
-            hasUnderLower = true;
-            break;
-        }
+        if (inList(kUnderUpperCats, std::size(kUnderUpperCats), x.cat)) hasUnderUpper = true;
+        if (inList(kUnderLowerCats, std::size(kUnderLowerCats), x.cat)) hasUnderLower = true;
     }
     static constexpr uint32_t kOnePieceCats[] = {
         0xE067789Fu, 0xF6DA9DB6u, 0x98647411u, // dress
         0x596DBAB8u, 0x9C8E8332u, 0xA5314752u, // costume
         0xF6D4976Du, 0xF9DC7A39u, 0xC97D976Au, // cycling
     };
+    const bool allowUpperMidStrip = fl.stripMidUpper && (!isFemale || fl.stripUnderUpper || hasUnderUpper);
     const bool allowLowerMidStrip = fl.stripMidLower && (fl.stripUnderLower || hasUnderLower);
 
     std::vector<uint32_t> catsToRemove;
@@ -2674,7 +2677,7 @@ inline int undressPedVsuStage(Ped ped, vsu::UndressStage stage, bool bottomOnly,
 
         if (bodySafe) {
             if (fl.stripOuterUpper && inList(kOuterUpperCats, std::size(kOuterUpperCats), x.cat)) take = true;
-            if (fl.stripMidUpper && inList(kMidUpperCats, std::size(kMidUpperCats), x.cat)) {
+            if (allowUpperMidStrip && inList(kMidUpperCats, std::size(kMidUpperCats), x.cat)) {
                 if (!inList(kOnePieceCats, std::size(kOnePieceCats), x.cat) || fl.stripUnderLower || hasUnderLower) {
                     take = true;
                 }
@@ -2712,8 +2715,6 @@ inline int undressPedVsuStage(Ped ped, vsu::UndressStage stage, bool bottomOnly,
         }
     }
 
-    const uint32_t keyGender = (readBodyGender(ped) == 1) ? 1u : 0u;
-    const bool     isFemale  = !nat::isPedMale(ped);
     const bool hasWrongFemAnatomy = !isFemale && (
         hasCategory(worn, kCatFemaleNipples) ||
         hasCategory(worn, kCatAreolaA) ||
@@ -2936,23 +2937,19 @@ inline int redressPed(Ped ped) {
     if (!nat::doesEntityExist(ped)) return 0;
     metaped_detail::g_lowerUndressCache.erase(metaped_detail::pedLiftKey(ped));
 
-    // Remove anatomy pieces (both added ones and any pre-existing genitals/nipples when restoring
-    // covering garments) so they never clip through restored shorts/pants/shirts.
+    // Remove anatomy pieces that OStimGTA itself added (saved.addedAnatomyCats), plus male
+    // genitals when restoring lower garments so an equipped penis never clips through shorts/pants.
+    // NEVER strip pre-existing female nipples/areolas/genitals that were already on the ped before
+    // OStimGTA undressed them (e.g. Lucia's vanilla MetaPed / BodyDetails anatomy), otherwise
+    // nipple meshes and textures vanish until the player reloads the outfit in a car.
     bool restoringLower = false;
-    bool restoringUpper = false;
     for (const auto& sp : saved.removedItems) {
         if (inList(kMidLowerCats, std::size(kMidLowerCats), sp.cat) ||
             inList(kUnderLowerCats, std::size(kUnderLowerCats), sp.cat) ||
             inList(kSkinBackedLowerCats, std::size(kSkinBackedLowerCats), sp.cat) ||
             inList(kSkinBackedFullCats, std::size(kSkinBackedFullCats), sp.cat)) {
             restoringLower = true;
-        }
-        if (inList(kMidUpperCats, std::size(kMidUpperCats), sp.cat) ||
-            inList(kUnderUpperCats, std::size(kUnderUpperCats), sp.cat) ||
-            inList(kOuterUpperCats, std::size(kOuterUpperCats), sp.cat) ||
-            inList(kSkinBackedUpperCats, std::size(kSkinBackedUpperCats), sp.cat) ||
-            inList(kSkinBackedFullCats, std::size(kSkinBackedFullCats), sp.cat)) {
-            restoringUpper = true;
+            break;
         }
     }
     std::vector<uint32_t> anatToRemove = saved.addedAnatomyCats;
@@ -2961,14 +2958,8 @@ inline int redressPed(Ped ped) {
             anatToRemove.push_back(c);
         }
     };
-    if (restoringLower) {
+    if (restoringLower && !saved.isFemale) {
         pushUniqueAnat(kCatMaleGenitals);
-        pushUniqueAnat(kCatFemaleGenitals);
-    }
-    if (restoringUpper && saved.isFemale) {
-        pushUniqueAnat(kCatFemaleNipples);
-        pushUniqueAnat(kCatAreolaA);
-        pushUniqueAnat(kCatAreolaB);
     }
 
     bool removedAnatomy = false;
@@ -3063,7 +3054,7 @@ inline int redressPed(Ped ped) {
                       static_cast<unsigned long long>(ped.a),
                       readyBefore ? 1 : 0,
                       readyMid,
-                      removedAnatomy ? saved.addedAnatomyCats.size() : 0u,
+                      removedAnatomy ? anatToRemove.size() : 0u,
                       restored,
                       saved.removedItems.size());
         logLine(logBuf);
