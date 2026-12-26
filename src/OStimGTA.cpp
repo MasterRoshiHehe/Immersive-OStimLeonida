@@ -1862,6 +1862,28 @@ static cine_math::ShotContext buildCineShotContext() {
     return ctx;
 }
 
+static bool    g_savedWaypointActive = false;
+static Vector3 g_savedWaypointPos{};
+
+static void suppressWaypointForScene() {
+    if (g_savedWaypointActive) return;
+    if (nat::isWaypointActive()) {
+        g_savedWaypointPos    = nat::getActiveWaypointCoords();
+        g_savedWaypointActive = true;
+        nat::setWaypointOff();
+        logf("Waypoint hidden for scene (saved %.1f, %.1f, %.1f)",
+             g_savedWaypointPos.x, g_savedWaypointPos.y, g_savedWaypointPos.z);
+    }
+}
+
+static void restoreWaypointAfterScene() {
+    if (!g_savedWaypointActive) return;
+    nat::setNewWaypointAtCoord(g_savedWaypointPos.x, g_savedWaypointPos.y, g_savedWaypointPos.z, 0);
+    logf("Waypoint restored after scene (%.1f, %.1f, %.1f)",
+         g_savedWaypointPos.x, g_savedWaypointPos.y, g_savedWaypointPos.z);
+    g_savedWaypointActive = false;
+}
+
 static void stopActiveScene(bool redress) {
     if (g_freeCam.isActive()) {
         g_freeCam.disable();
@@ -1883,6 +1905,7 @@ static void stopActiveScene(bool redress) {
     }
     restoreHiddenPlayer(true);
     restoreHiddenSceneNpcs();
+    restoreWaypointAfterScene();
     nat::hidePedWeaponForCutscene(nat::playerPedId(), false);
     if (g_scriptedSceneCamMode) {
         nat::setScriptedSceneMode(false);
@@ -1985,6 +2008,7 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
     g_sceneActive.store(true, std::memory_order_relaxed);
     nat::setScriptedSceneMode(true);
     g_scriptedSceneCamMode = true;
+    suppressWaypointForScene();
 
     if (g_cfg.enableAutoModeDefault && !g_thread.isAutoMode()) {
         g_thread.toggleAutoMode();
