@@ -1989,10 +1989,8 @@ static void stopActiveScene(bool redress) {
     restoreWaypointAfterScene();
     restoreNearbyWorldBlipsAfterScene();
     nat::hidePedWeaponForCutscene(nat::playerPedId(), false);
-    if (g_scriptedSceneCamMode) {
-        nat::setScriptedSceneMode(false);
-        g_scriptedSceneCamMode = false;
-    }
+    nat::setScriptedSceneMode(false);
+    g_scriptedSceneCamMode = false;
     g_photoMode.resetOnSceneEnd();
     g_lighting.resetOnSceneEnd();
     g_photoFrozen.store(false, std::memory_order_relaxed);
@@ -2005,7 +2003,7 @@ static void stopActiveScene(bool redress) {
     g_ui.setHeadMarker({});
     g_sceneActive.store(false, std::memory_order_relaxed);
     setSceneActiveEnv(false);
-    g_ui.closeMenu();
+    g_ui.closeMenuOnSceneEnd();
     syncKbFilterMode();
     g_viewDirty = true;
 }
@@ -2082,14 +2080,20 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
         return false;
     }
 
+    if (g_thread.isActive()) {
+        stopActiveScene(false);
+    }
+
     const bool ok = g_thread.start(peds, furnPtr, startNode, g_graph, g_alignDB, makeThreadCallbacks());
     if (!ok) {
         return false;
     }
 
     g_sceneActive.store(true, std::memory_order_relaxed);
-    nat::setScriptedSceneMode(true);
-    g_scriptedSceneCamMode = true;
+    if (!g_scriptedSceneCamMode) {
+        nat::setScriptedSceneMode(true);
+        g_scriptedSceneCamMode = true;
+    }
     suppressWaypointForScene();
     suppressNearbyWorldBlipsForScene(g_thread.anchorPos());
 

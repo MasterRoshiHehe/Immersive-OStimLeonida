@@ -542,7 +542,7 @@ public:
                     if (redress && cb_.onRedress) {
                         cb_.onRedress(a.ped);
                     }
-                    unlockPedAfterScene(a, resetPositionOnEnd_);
+                    unlockPedAfterScene(a, resetPositionOnEnd_, furniture_);
                 }
             }
         }
@@ -1750,13 +1750,60 @@ private:
         nat::taskStandStill(ped, -1);
     }
 
-    static void unlockPedAfterScene(const ThreadActorState& a, bool resetPosition) {
+    static void unlockPedAfterScene(const ThreadActorState& a, bool resetPosition, const FurnitureSpot& furn) {
         // Restore ped to standing height at savedPos before re-enabling collision & gravity
         // (origBodySize has already been restored, so use original pre-scene originZOffset)
-        if (resetPosition) {
-            const Vector3 standCmd{a.savedPos.x, a.savedPos.y, a.savedPos.z - a.originZOffset};
-            nat::setEntityCoords(a.ped, standCmd, false, false, false, false, -1.0f);
-            nat::setEntityHeading(a.ped, a.savedHeading);
+        const std::string fType = strutil::canonicalFurniture(furn.type);
+        const bool usedFurniture = furn.valid && !fType.empty();
+
+        Vector3 targetPos = resetPosition
+                                ? Vector3{a.savedPos.x, a.savedPos.y, a.savedPos.z - a.originZOffset}
+                                : nat::getEntityCoords(a.ped);
+        bool needMove = resetPosition;
+
+        // Prevent the "invisible wall" trap after furniture scenes (e.g., safehouse couch/bed):
+        // if the exit position overlaps the furniture footprint (either because resetPosition==false
+        // or the player started the scene sitting/standing inside the couch bbox), step the ped
+        // onto a valid floor point outside the furniture before re-enabling entity collision.
+        if (usedFurniture) {
+            const float dx = targetPos.x - furn.pos.x;
+            const float dy = targetPos.y - furn.pos.y;
+            const float d2 = dx * dx + dy * dy;
+            constexpr float kMinClearDist = 1.15f;
+            if (d2 < kMinClearDist * kMinClearDist) {
+                float baseDx = -std::sin(furn.headingRad);
+                float baseDy =  std::cos(furn.headingRad);
+                if (d2 > 0.04f) {
+                    const float invLen = 1.0f / std::sqrt(d2);
+                    baseDx = dx * invLen;
+                    baseDy = dy * invLen;
+                }
+                const float dirs[4][2] = {
+                    { baseDx,  baseDy},
+                    {-baseDy,  baseDx},
+                    { baseDy, -baseDx},
+                    {-baseDx, -baseDy},
+                };
+                constexpr float kEscapeDist = 1.25f;
+                for (const auto& dir : dirs) {
+                    const float cx = furn.pos.x + dir[0] * kEscapeDist;
+                    const float cy = furn.pos.y + dir[1] * kEscapeDist;
+                    float gz = furn.pos.z;
+                    if (nat::getGroundZAndNormal({cx, cy, furn.surfaceZ + 1.2f}, gz) &&
+                        std::fabs(gz - furn.pos.z) <= 1.2f) {
+                        targetPos = {cx, cy, gz};
+                        needMove  = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (needMove) {
+            nat::setEntityCoords(a.ped, targetPos, false, false, false, false, -1.0f);
+            if (resetPosition) {
+                nat::setEntityHeading(a.ped, a.savedHeading);
+            }
         }
         nat::freezeEntityPosition(a.ped, false);
         nat::setEntityCollision(a.ped, true, true, false);
@@ -1767,7 +1814,9 @@ private:
         nat::setPedKeepTask(a.ped, false);
         nat::setPedCanUseAutoConversationLookat(a.ped, true);
         nat::hidePedWeaponForCutscene(a.ped, false);
-        nat::clearPedTasks(a.ped, true, true);
+        // Immediately abort infinite TASK_STAND_STILL(-1) so contextual game prompts
+        // (phone, safehouse sleep/bed, world interactions) are never left task-locked.
+        nat::clearPedTasksImmediately(a.ped, false, true);
         nat::setEntityVelocity(a.ped, {0.0f, 0.0f, 0.0f});
     }
 

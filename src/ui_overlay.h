@@ -819,9 +819,22 @@ public:
 
     void closeMenu() {
         std::lock_guard<std::mutex> lk(stateMtx_);
+        rebindCapture_ = -1;
         leaveSearchPanelLocked();
         setRenamingSavedLocked(false);
         panel_ = (view_.sceneActive && view_.hudVisible) ? UiPanel::HUD_ONLY : UiPanel::NONE;
+        updateHighlightedActorLocked();
+    }
+
+    void closeMenuOnSceneEnd() {
+        std::lock_guard<std::mutex> lk(stateMtx_);
+        view_.sceneActive = false;
+        allUiHidden_ = false;
+        allUiHiddenAtomic_.store(false, std::memory_order_relaxed);
+        rebindCapture_ = -1;
+        leaveSearchPanelLocked();
+        setRenamingSavedLocked(false);
+        panel_ = UiPanel::NONE;
         updateHighlightedActorLocked();
     }
 
