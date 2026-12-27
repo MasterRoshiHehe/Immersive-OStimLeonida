@@ -27,6 +27,18 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(OSTIM_PENGVIN)
+namespace ostim::ocum_gfx {
+static constexpr uint32_t kFluidFlagHair         = 1u << 0;
+static constexpr uint32_t kFluidFlagHasRibbon    = 1u << 1;
+static constexpr uint32_t kFluidFlagHasDrip      = 1u << 2;
+static constexpr uint32_t kFluidFlagPool         = 1u << 3;
+static constexpr uint32_t kFluidFlagCreampiePool = 1u << 4;
+static constexpr uint32_t kFluidFlagCreampieFlow = 1u << 5;
+static constexpr uint32_t kFluidFlagFloorPuddle  = 1u << 6;
+}  // namespace ostim::ocum_gfx
+#endif
+
 namespace ostim::phys {
 
 constexpr float kPi       = 3.14159265358979323846f;

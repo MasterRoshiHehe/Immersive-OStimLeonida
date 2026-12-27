@@ -18,10 +18,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "5.0.0.1"
+VERSION = "5.5.0"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
-RELEASE_V5_DIR = REPO_ROOT / "release" / "OStimGTA_v5.0.0"
 OUT_STAGE_DIR = REPO_ROOT / "release" / f"OStimGTA_v{VERSION}"
 OUT_ZIP_PATH = REPO_ROOT / "release" / f"OStimGTA_v{VERSION}.zip"
 
@@ -265,11 +264,13 @@ def sha256_file(path: Path) -> str:
 
 
 def package_release_zip(stage_dir: Path, out_zip: Path) -> None:
-    # Copy existing v5.0.0 release docs + OStimGTA.asi
-    for fn in ("OStimGTA.asi", "README.md", "LICENSE", "NOTICE.md"):
-        src = RELEASE_V5_DIR / fn
+    # Copy freshly built OStimGTA.asi and current release docs from repo root
+    for fn in ("OStimGTA.asi", "README.md", "README.ru.md", "LICENSE", "NOTICE.md"):
+        src = REPO_ROOT / fn
         if src.is_file():
             shutil.copy2(src, stage_dir / fn)
+        elif fn == "OStimGTA.asi":
+            raise FileNotFoundError(f"Missing freshly built {src}; run build.bat first")
 
     # Generate fresh SHA256SUMS.txt
     sums_lines = []
@@ -293,7 +294,7 @@ def package_release_zip(stage_dir: Path, out_zip: Path) -> None:
         f"{sha256_file(stage_dir / 'OStimGTA.asi')}  OStimGTA.asi",
         f"{sha256_file(out_zip)}  {out_zip.name}",
     ]
-    pengvin = REPO_ROOT / "release" / "OStimGTA_PengVIn_v5.0.0.zip"
+    pengvin = REPO_ROOT / "release" / f"OStimGTA_PengVIn_v{VERSION}.zip"
     if pengvin.is_file():
         gh_sums.append(f"{sha256_file(pengvin)}  {pengvin.name}")
     (REPO_ROOT / "release" / "SHA256SUMS.txt").write_text("\n".join(gh_sums) + "\n", encoding="utf-8")
