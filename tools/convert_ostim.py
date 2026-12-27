@@ -370,7 +370,12 @@ def scan_external_pack_files(root: str) -> Tuple[List[str], List[str]]:
 
 
 def count_generic_pack(root: str) -> Tuple[int, int]:
-    """(clips, scenes) an add-on would contribute (OStim .hkx, Sims 4 WW .package, or VaM .var/.bvh)."""
+    """(clips, scenes) an add-on would contribute (OStim/SLAL .hkx, Sims 4 WW .package, or VaM .var/.bvh)."""
+    try:
+        import bsa_extract  # type: ignore
+        bsa_extract.ensure_bsas_extracted(root)
+    except Exception:
+        pass
     layout = scan_generic_pack_layout(root)
     excl = make_generic_excluder(root)
     hkx = scenes = 0
@@ -383,6 +388,12 @@ def count_generic_pack(root: str) -> Tuple[int, int]:
             dn[:] = [d for d in dn if not excl(os.path.join(dp, d))]
             if "scenes" in [p.lower() for p in re.split(r"[\\/]+", os.path.relpath(dp, od))]:
                 scenes += sum(1 for f in fn if f.lower().endswith(".json"))
+    if scenes == 0:
+        try:
+            import convert_slal  # type: ignore
+            scenes += convert_slal.count_slal_pack(root, excl=excl)
+        except Exception:
+            pass
     if hkx > 0 or scenes > 0:
         return hkx, scenes
 
@@ -1376,6 +1387,11 @@ def discover_all_pack_sources(
         groot = os.path.join(packs_dir, folder)
         if not os.path.isdir(groot):
             continue
+        try:
+            import bsa_extract  # type: ignore
+            bsa_extract.ensure_bsas_extracted(groot)
+        except Exception:
+            pass
         layout = scan_generic_pack_layout(groot)
         gexcl = make_generic_excluder(groot)
         for dp, dns, fns in os.walk(groot):             # timed annotations shipped anywhere inside the pack
@@ -1394,6 +1410,7 @@ def discover_all_pack_sources(
             for ev, tgt, lp in al:
                 all_aliases.append((ev, tgt, pack_label, lp))
                 g_aliases.append((ev, tgt, pack_label, lp))
+        pack_ostim_scenes = 0
         for od in layout["ostim"]:
             found = collect_scenes_from_dir(pack_label, os.path.join(od, "scenes"), excl=gexcl)
             for mod_name in sorted(os.listdir(od)):
@@ -1402,7 +1419,24 @@ def discover_all_pack_sources(
                     found.extend(collect_scenes_from_dir(pack_label, mod_scenes, prefix_sub=mod_name, excl=gexcl))
             scene_sources.extend(found)
             g_scenes.extend(found)
+            pack_ostim_scenes += len(found)
             ostim_data_roots.append((pack_label, od))
+        # SLAL / SexLab pack support: synthesize OStim scenes from SLAnims/json/*.json
+        if pack_ostim_scenes == 0:
+            try:
+                import convert_slal  # type: ignore
+                slal_scenes, slal_aliases = convert_slal.build_slal_scenes(
+                    pack_label, groot, set(clips.keys()), excl=gexcl
+                )
+                for sid, src_jf, rel_sub, sdata in slal_scenes:
+                    ss = SceneSource(sid, pack_label, src_jf, rel_sub, sdata)
+                    scene_sources.append(ss)
+                    g_scenes.append(ss)
+                for ev, tgt, pl, lp in slal_aliases:
+                    all_aliases.append((ev, tgt, pl, lp))
+                    g_aliases.append((ev, tgt, pl, lp))
+            except Exception:
+                pass
         icon_roots.extend((pack_label, d) for d in layout["icons"])
         sound_roots.extend((pack_label, d) for d in layout["sounds"])
         tr_roots.extend((pack_label, d) for d in layout["translations"])
@@ -2289,8 +2323,18 @@ def run_conversion(
     log(f"      {'Pack':<12s} | {'Clips':>6s} | {'Scenes':>6s} | {'1P':>4s} | {'2P':>5s} | {'3P':>4s} | {'4P':>4s} | {'5P+':>4s} | {'Furn':>5s} | {'Trans':>5s}")
     log("      " + "-" * 78)
     final_pack_clips = Counter(m.get("pack", "OStim") for m in manifest_anims.values())
+    # Identify external-format packs (Sims 4 WW / VaM) that are converted in Step 6b
+    ext_pack_labels: Set[str] = set()
+    if packs_dir_abs and GENERIC_PACKS:
+        for pack_label, folder in GENERIC_PACKS:
+            ww_f, vam_f = scan_external_pack_files(os.path.join(packs_dir_abs, folder))
+            if ww_f or vam_f:
+                ext_pack_labels.add(pack_label)
     for p in PACK_ORDER:
         ps = pack_stats.get(p, {"total": 0, "1P": 0, "2P": 0, "3P": 0, "4P": 0, "5P+": 0, "furniture": 0, "transitions": 0})
+        if ps["total"] == 0 and final_pack_clips[p] == 0 and p in ext_pack_labels:
+            log(f"      {p:<12s} | (external WW/VaM pack — converted in step [6b] below)")
+            continue
         log(
             f"      {p:<12s} | {final_pack_clips[p]:6d} | {ps['total']:6d} | {ps['1P']:4d} | {ps['2P']:5d} | "
             f"{ps['3P']:4d} | {ps['4P']:4d} | {ps['5P+']:4d} | {ps['furniture']:5d} | {ps['transitions']:5d}"
@@ -2308,6 +2352,37 @@ def run_conversion(
         with open(os.path.join(out_dir_abs, "skipped_scenes_report.json"), "w", encoding="utf-8", newline="\n") as f:
             json.dump(skipped_scenes, f, indent=2)
         log("")
+
+    # Clear per-pack diagnostics for any enabled pack that produced 0 playable scenes
+    enabled_check = {str(x).strip().lower() for x in enabled_list} if enabled_list is not None else None
+    for p in PACK_ORDER:
+        if enabled_check is not None and p.lower() not in enabled_check:
+            continue
+        if p in ext_pack_labels:
+            continue
+        ps = pack_stats.get(p, {"total": 0})
+        if ps["total"] > 0:
+            continue
+        p_skipped = [x for x in skipped_scenes if x["pack"] == p]
+        p_missing = [x for x in p_skipped if x["reason"] == "missing_clips"]
+        if p_missing:
+            sample_clips = sorted({c for x in p_missing for c in x.get("missing", [])})[:6]
+            log(
+                f"      [WARNING] Pack '{p}' produced 0 playable scenes: {len(p_missing)} scene(s) require "
+                f"missing .hkx animation clip(s) (e.g. {', '.join(sample_clips)}). "
+                "Install the required base animation pack alongside it."
+            )
+        elif final_pack_clips[p] > 0:
+            log(
+                f"      [WARNING] Pack '{p}' brought {final_pack_clips[p]} .hkx clip(s) but 0 OStim/SLAL scene JSONs. "
+                "This appears to be an animation-only resource pack (needs a matching OStim/SLAL scene pack)."
+            )
+        else:
+            log(
+                f"      [WARNING] Pack '{p}' produced 0 clips and 0 scenes. "
+                "Verify the archive contains OStim Standalone (SKSE/Plugins/OStim/scenes + meshes/*.hkx), "
+                "SLAL (SLAnims/json + meshes/*.hkx), Sims 4 WW (.package), or VaM (.var/.bvh) files."
+            )
 
     # Step 5: Convert DDS/PNG icons across all packs
     _check_cancel(cancel_event)

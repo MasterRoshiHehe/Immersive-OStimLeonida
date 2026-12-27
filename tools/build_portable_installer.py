@@ -19,7 +19,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "5.6.0.2"
+VERSION = "5.6.0.3"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 PREBUILT_STUB_EXE = TOOLS_DIR / "prebuilt" / "OStimGTA_Installer.exe"
@@ -106,6 +106,8 @@ TOOL_SCRIPTS = [
     "launcher.py",
     "convert_ostim.py",
     "ostim_retarget.py",
+    "bsa_extract.py",
+    "convert_slal.py",
     "convert_sims4_ww.py",
     "convert_vam.py",
     "inspect_hkx.py",

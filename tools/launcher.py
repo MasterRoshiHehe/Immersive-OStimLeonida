@@ -74,7 +74,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "OStimGTA Installer"
-APP_VERSION = "5.6.0.2"
+APP_VERSION = "5.6.0.3"
 VICEHOOK_RELEASES_URL = "https://github.com/0x000NULL/vicehook/releases"
 OSTIMGTA_RELEASES_API = "https://api.github.com/repos/charleskleinman/OStimGTA/releases/latest"
 SUPPORT_FUNDING_YML_URL = "https://raw.githubusercontent.com/charleskleinman/OStimGTA/main/.github/FUNDING.yml"
@@ -1255,13 +1255,13 @@ def find_7z_executable() -> Optional[str]:
     return None
 
 
-def extract_archive(
+def _extract_single_archive(
     archive_path: str,
     dest_dir: str,
     progress_cb: Callable[[int, int], None],
     cancel_event: threading.Event,
 ) -> None:
-    """Extract .zip (stdlib zipfile) or .7z (py7zr -> 7z.exe fallback) safely."""
+    """Extract one .zip, .7z, .rar (via 7z.exe), .bsa, or direct pack file safely."""
     os.makedirs(dest_dir, exist_ok=True)
     ext = os.path.splitext(archive_path)[1].lower()
 
@@ -1317,13 +1317,104 @@ def extract_archive(
             "Cannot extract .7z archive: install 7-Zip (7z.exe) or py7zr, or re-pack as .zip."
         )
 
+    if ext == ".rar":
+        seven_z = find_7z_executable()
+        if seven_z:
+            progress_cb(0, 1)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            res = subprocess.run(
+                [seven_z, "x", "-y", f"-o{dest_dir}", archive_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                creationflags=creationflags,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"7z.exe failed on .rar (code {res.returncode}): {res.stdout[-400:]}")
+            progress_cb(1, 1)
+            return
+        raise RuntimeError(
+            "Cannot extract .rar archive: install 7-Zip (7z.exe) or re-pack as .zip."
+        )
+
+    if ext == ".bsa":
+        try:
+            import bsa_extract  # type: ignore
+        except ImportError:
+            from tools import bsa_extract  # type: ignore
+        progress_cb(0, 1)
+        bsa_extract.extract_bsa_pack_assets(archive_path, dest_dir)
+        progress_cb(1, 1)
+        return
+
     if ext in (".package", ".var", ".bvh", ".vap", ".json"):
         progress_cb(0, 1)
         shutil.copy2(archive_path, os.path.join(dest_dir, os.path.basename(archive_path)))
         progress_cb(1, 1)
         return
 
-    raise RuntimeError(f"Unsupported archive format: {ext} (expected .zip, .7z, .package, .var, .bvh, .json, or .vap)")
+    raise RuntimeError(
+        f"Unsupported archive format: {ext} "
+        "(expected .zip, .7z, .rar, .bsa, .package, .var, .bvh, .json, or .vap)"
+    )
+
+
+def _extract_nested_and_bsa(
+    root_dir: str,
+    cancel_event: threading.Event,
+    *,
+    max_depth: int = 2,
+) -> None:
+    """Auto-extract nested .zip/.7z/.rar archives (up to max_depth) and Skyrim .bsa files."""
+    nested_exts = (".zip", ".7z", ".rar")
+    seen: set[str] = set()
+    for _depth in range(max_depth):
+        found_nested: List[str] = []
+        for dp, dn, fn in os.walk(root_dir):
+            dn[:] = [d for d in sorted(dn) if d not in ("__MACOSX", ".git") and d.lower() != "fomod"]
+            for f in sorted(fn):
+                fl = f.lower()
+                if fl.endswith(nested_exts):
+                    full = os.path.abspath(os.path.join(dp, f))
+                    if full not in seen:
+                        found_nested.append(full)
+        if not found_nested:
+            break
+        for full in found_nested:
+            if cancel_event.is_set():
+                raise convert_ostim.ConversionCancelled("Extraction cancelled")
+            seen.add(full)
+            stem = os.path.splitext(os.path.basename(full))[0]
+            sub_dest = os.path.join(os.path.dirname(full), f"_nested_{stem}")
+            try:
+                _extract_single_archive(full, sub_dest, lambda _c, _t: None, cancel_event)
+            except convert_ostim.ConversionCancelled:
+                raise
+            except Exception:
+                # Non-fatal: e.g. corrupt/password-protected/unsupported nested archive
+                continue
+
+    try:
+        try:
+            import bsa_extract  # type: ignore
+        except ImportError:
+            from tools import bsa_extract  # type: ignore
+        bsa_extract.ensure_bsas_extracted(root_dir)
+    except Exception:
+        pass
+
+
+def extract_archive(
+    archive_path: str,
+    dest_dir: str,
+    progress_cb: Callable[[int, int], None],
+    cancel_event: threading.Event,
+) -> None:
+    """Extract .zip/.7z/.rar/.bsa (and any nested archives or BSAs inside) safely."""
+    _extract_single_archive(archive_path, dest_dir, progress_cb, cancel_event)
+    ext = os.path.splitext(archive_path)[1].lower()
+    if ext in (".zip", ".7z", ".rar"):
+        _extract_nested_and_bsa(dest_dir, cancel_event, max_depth=2)
 
 
 def find_ostimng_data_dir(base_cache_dir: str) -> Optional[str]:
@@ -2219,7 +2310,7 @@ class OStimLauncherApp:
         chosen = filedialog.askopenfilename(
             title=self.tr("imp_archive"),
             filetypes=[
-                ("Animation packs (*.zip, *.7z, *.package, *.var, *.bvh, *.json, *.vap)", "*.zip *.7z *.package *.var *.bvh *.json *.vap"),
+                ("Animation packs (*.zip, *.7z, *.rar, *.bsa, *.package, *.var, *.bvh, *.json, *.vap)", "*.zip *.7z *.rar *.bsa *.package *.var *.bvh *.json *.vap"),
                 ("All files", "*.*"),
             ],
         )
@@ -2725,7 +2816,7 @@ class OStimLauncherApp:
         chosen = filedialog.askopenfilename(
             title=self.tr("select_archive_title", pack=pack_id),
             filetypes=[
-                ("Animation packs (*.zip, *.7z, *.package, *.var, *.bvh, *.json, *.vap)", "*.zip *.7z *.package *.var *.bvh *.json *.vap"),
+                ("Animation packs (*.zip, *.7z, *.rar, *.bsa, *.package, *.var, *.bvh, *.json, *.vap)", "*.zip *.7z *.rar *.bsa *.package *.var *.bvh *.json *.vap"),
                 ("All files", "*.*"),
             ],
         )
