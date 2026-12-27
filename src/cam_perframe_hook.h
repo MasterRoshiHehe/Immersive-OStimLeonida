@@ -79,6 +79,7 @@ struct RenderedViewportState {
 // Plain-POD snapshot of one actor's 20 OCum bone zones captured atomically alongside grcViewport
 // on RAGE9's Render Thread at RenderDrawList entry (0x043C38A0), strictly BEFORE FlipRenderBufIdx (0x023CF3E0)!
 struct RenderFrameZonePod {
+    uint64_t pedKey    = 0;
     uint32_t validMask = 0;
     float    pos[skel::kOcumZoneCount][3]   = {};
     float    fwd[skel::kOcumZoneCount][3]   = {};
@@ -94,12 +95,17 @@ struct RenderFrameZonePod {
     float    mouthOpenRadM    = 0.0f;
 };
 
+static constexpr int kMaxPostSceneActors = 4;
+using PostSceneZoneCaptureFn = int(*)(double nowQpcSec, RenderFrameZonePod* outPods, int maxPods);
+
 struct alignas(64) RenderFrameSnapshot {
     std::atomic<uint32_t> seq{0};
     uint64_t              rtFrameId = 0;
     double                qpcSec    = 0.0;
     RenderedViewportState vp{};
     RenderFrameZonePod    actors[skel::kMaxActors]{};
+    int                   postActorCount = 0;
+    RenderFrameZonePod    postActors[kMaxPostSceneActors]{};
 };
 
 static constexpr int kRtRingSize = 16;
@@ -177,9 +183,10 @@ struct CamHookState {
     std::atomic<uint32_t>   calls{0};
     std::atomic<uint32_t>   writes{0};
     std::atomic<uint32_t>   faults{0};
-    std::atomic<uint64_t>   rtFrameSeq{0};
-    std::atomic<uint32_t>   rtHookCalls{0};
-    RenderFrameSnapshot     rtRing[kRtRingSize]{};
+    std::atomic<uint64_t>               rtFrameSeq{0};
+    std::atomic<uint32_t>               rtHookCalls{0};
+    std::atomic<PostSceneZoneCaptureFn> postSceneCaptureFn{nullptr};
+    RenderFrameSnapshot                 rtRing[kRtRingSize]{};
 
     // Pending wheel/FOV/Roll impulses from scriptMain -> per-frame hook
     std::atomic<int>        fcWheelDelta{0};
@@ -1234,8 +1241,18 @@ inline void onRenderDrawListPre(uintptr_t /*drawListMgr*/) {
         }
     }
 
+    dst.postActorCount = 0;
+    if (auto postFn = g_camHook.postSceneCaptureFn.load(std::memory_order_acquire)) {
+        const int nPost = postFn(nowS, dst.postActors, kMaxPostSceneActors);
+        dst.postActorCount = (nPost > 0) ? ((nPost <= kMaxPostSceneActors) ? nPost : kMaxPostSceneActors) : 0;
+    }
+
     dst.seq.store((s + 2u) & ~1u, std::memory_order_release);
     g_camHook.rtFrameSeq.store(nextId, std::memory_order_release);
+}
+
+inline void setPostSceneZoneCaptureCallback(PostSceneZoneCaptureFn fn) {
+    g_camHook.postSceneCaptureFn.store(fn, std::memory_order_release);
 }
 
 inline uint64_t getLatestRenderFrameSeq() {
@@ -1246,7 +1263,9 @@ inline bool readRenderFrameSnapshot(uint64_t targetSeq,
                                     RenderedViewportState& outVp,
                                     RenderFrameZonePod* outActors = nullptr,
                                     uint64_t* outActualSeq = nullptr,
-                                    double* outQpcSec = nullptr) {
+                                    double* outQpcSec = nullptr,
+                                    RenderFrameZonePod* outPostActors = nullptr,
+                                    int* outPostActorCount = nullptr) {
     const uint64_t latest = g_camHook.rtFrameSeq.load(std::memory_order_acquire);
     if (latest == 0u) return false;
     uint64_t want = (targetSeq > 0u && targetSeq <= latest && (latest - targetSeq) < static_cast<uint64_t>(kRtRingSize - 1))
@@ -1261,14 +1280,20 @@ inline bool readRenderFrameSnapshot(uint64_t targetSeq,
         }
         const uint64_t fid = src.rtFrameId;
         const double   qpc = src.qpcSec;
+        const int      pCnt = src.postActorCount;
         outVp = src.vp;
         if (outActors) {
             std::memcpy(outActors, src.actors, sizeof(src.actors));
         }
+        if (outPostActors && pCnt > 0) {
+            const int n = (pCnt <= kMaxPostSceneActors) ? pCnt : kMaxPostSceneActors;
+            std::memcpy(outPostActors, src.postActors, static_cast<size_t>(n) * sizeof(RenderFrameZonePod));
+        }
         std::atomic_thread_fence(std::memory_order_acquire);
         if (src.seq.load(std::memory_order_acquire) == s0 && fid == want) {
-            if (outActualSeq) *outActualSeq = fid;
-            if (outQpcSec)    *outQpcSec    = qpc;
+            if (outActualSeq)      *outActualSeq      = fid;
+            if (outQpcSec)         *outQpcSec         = qpc;
+            if (outPostActorCount) *outPostActorCount = (pCnt > 0 && pCnt <= kMaxPostSceneActors) ? pCnt : 0;
             return true;
         }
         _mm_pause();
@@ -1307,6 +1332,7 @@ inline void shutdown(uintptr_t gameBase, bool processTerminating) {
     g_camHook.renderDlInstalled.store(false, std::memory_order_release);
 
     hooks::job_hook::detachSlot(g_camSlot, gameBase, !processTerminating);
+    g_camHook.postSceneCaptureFn.store(nullptr, std::memory_order_release);
     g_camHook.installed.store(false, std::memory_order_release);
 }
 

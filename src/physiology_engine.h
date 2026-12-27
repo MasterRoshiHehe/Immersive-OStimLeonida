@@ -1164,6 +1164,7 @@ public:
             float                  burstScale       = 1.0f;
             float                  decayFactor      = 1.0f;
             int                    actorIdx         = -1;
+            int                    spurtOrdinal     = 0;
             Ped                    emitterPed{};
             Ped                    receiverPed{};
             bool                   hasTip           = false;
@@ -1176,6 +1177,7 @@ public:
             bool             needVagGround  = false;
             bool             needAnalGround = false;
             bool             needPostRig    = false;
+            uint32_t         activeZoneMask = 0u;
             PostSceneZoneRig prevPostRig{};
         };
 
@@ -1208,6 +1210,7 @@ public:
                     sa.burstScale       = res.burstScale;
                     sa.decayFactor      = res.decayFactor;
                     sa.actorIdx         = i;
+                    sa.spurtOrdinal     = sp.spurtsFired;
                     sa.emitterPed       = spurtEmitterPed_[i];
                     sa.receiverPed      = spurtReceiverPed_[i];
                     sa.hasTip           = hasTips[i];
@@ -1229,10 +1232,8 @@ public:
                 ts.needAnalGround = rec.analCreampie.active &&
                                     (rec.analCreampie.hangGroundZ < -9000.0f ||
                                      (nowQpcSec - rec.analCreampie.lastGroundProbeQpc) >= 0.45);
-                ts.needPostRig    = !rec.splats.empty() || rec.cum.hasAny() ||
-                                    rec.creampie.active || rec.analCreampie.active ||
-                                    rec.creampie.hangVisible || rec.analCreampie.hangVisible ||
-                                    (cfgEnableSweat_ && rec.sb.sweat01 > 0.05f);
+                ts.activeZoneMask = computeActiveZoneMaskLocked(rec);
+                ts.needPostRig    = (ts.activeZoneMask != 0u);
                 if (ts.needPostRig && rec.postRig.valid) {
                     ts.prevPostRig = rec.postRig;
                 }
@@ -1249,6 +1250,7 @@ public:
             float   groundZ       = -9999.0f;
             float   groundNorm[3] = {0.0f, 0.0f, 1.0f};
             int     actorIdx      = -1;
+            int     spurtOrdinal  = 0;
             Ped     recvPed{};
         };
         std::vector<PendingBurst> pendingBursts;
@@ -1260,10 +1262,11 @@ public:
 
             if (sa.firePtfx && enableCumEffects && emitterExists) {
                 PendingBurst pb{};
-                pb.scale       = sa.burstScale;
-                pb.decayFactor = sa.decayFactor;
-                pb.actorIdx    = sa.actorIdx;
-                pb.recvPed     = recvExists ? sa.receiverPed : Ped{};
+                pb.scale        = sa.burstScale;
+                pb.decayFactor  = sa.decayFactor;
+                pb.actorIdx     = sa.actorIdx;
+                pb.spurtOrdinal = sa.spurtOrdinal;
+                pb.recvPed      = recvExists ? sa.receiverPed : Ped{};
                 if (sa.hasTip) {
                     pb.pos    = Vector3{sa.tip.tipPos[0], sa.tip.tipPos[1], sa.tip.tipPos[2]};
                     pb.dir[0] = sa.tip.tipDir[0];
@@ -1361,7 +1364,7 @@ public:
         probes.reserve(activeActors.size() + trackedSnaps.size());
 
         auto populateProbe = [&](NativePedProbe& pr, bool needWater, bool needVagGnd, bool needAnalGnd,
-                                 bool needPostRig, const PostSceneZoneRig* prevRig) {
+                                 bool needPostRig, uint32_t postZoneMask, const PostSceneZoneRig* prevRig) {
             if (!pr.exists) return;
             pr.populated = true;
             pr.entPos = nat::getEntityCoords(pr.ped);
@@ -1376,11 +1379,13 @@ public:
                 pr.inWater      = nat::isEntityInWater(pr.ped);
             }
 
-            // Post-scene live bone tracking: bind/validate ped's live RAGE9 crSkeleton so body-attached OCum
-            // stays 1:1 bone-locked (at full 60-120 FPS in PresentSync + 11-16 Hz here) as peds walk around!
+            // Post-scene live bone tracking: bind/validate ped's live RAGE9 crSkeleton once per tick,
+            // and evaluate ONLY zones present in postZoneMask (eliminates 40+ VirtualQuery syscalls/tick!).
             const PostSceneZoneRig* activePostRig = nullptr;
             skel::LiveHipFrame postHip{};
             bool hasPostHip = false;
+            static constexpr uint32_t kHipZoneMask =
+                (1u << 4) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15);
             if (!pr.inScene && needPostRig) {
                 skel::SkelView sv{};
                 if (skel::isReady() && skel::openSkeleton(pr.ped, sv)) {
@@ -1399,8 +1404,8 @@ public:
                 } else {
                     pr.postRigInvalidate = true;
                 }
-                if (activePostRig) {
-                    postHip    = computePostSceneHipFrame(*activePostRig);
+                if (activePostRig && (postZoneMask & kHipZoneMask) != 0u) {
+                    postHip    = computePostSceneHipFrame(*activePostRig, /*skipSafeCheck=*/true);
                     hasPostHip = true;
                 }
             }
@@ -1408,9 +1413,10 @@ public:
             for (int zIdx = 0; zIdx < static_cast<int>(phys::CumZone::COUNT); ++zIdx) {
                 if (zoneQuery && zoneQuery(pr.ped, zIdx, pr.zones[zIdx])) {
                     pr.hasZone[zIdx] = true;
-                } else if (!pr.inScene) {
+                } else if (!pr.inScene && (postZoneMask & (1u << zIdx)) != 0u) {
                     if (activePostRig &&
-                        evaluatePostSceneZonePose(*activePostRig, zIdx, hasPostHip ? &postHip : nullptr, pr.zones[zIdx])) {
+                        evaluatePostSceneZonePose(*activePostRig, zIdx, hasPostHip ? &postHip : nullptr,
+                                                  pr.zones[zIdx], /*skipSafeCheck=*/true)) {
                         pr.hasZone[zIdx] = true;
                     } else {
                         // Last-resort upright entity-space fallback only if live crSkeleton is unavailable
@@ -1472,15 +1478,15 @@ public:
                 NativePedProbe pr{};
                 pr.ped    = ts.ped;
                 pr.exists = ts.ped.valid() && nat::doesEntityExist(ts.ped);
-                populateProbe(pr, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround, ts.needPostRig, prevRigPtr);
+                populateProbe(pr, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround, ts.needPostRig, ts.activeZoneMask, prevRigPtr);
                 probes.emplace(ts.key, pr);
             } else {
-                populateProbe(it->second, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround, ts.needPostRig, prevRigPtr);
+                populateProbe(it->second, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround, ts.needPostRig, ts.activeZoneMask, prevRigPtr);
             }
         }
         for (auto& kv : probes) {
             if (kv.second.exists && !kv.second.populated) {
-                populateProbe(kv.second, false, false, false, false, nullptr);
+                populateProbe(kv.second, false, false, false, false, 0u, nullptr);
             }
         }
 
@@ -1510,8 +1516,20 @@ public:
             std::lock_guard<std::mutex> lk(fluidMtx_);
 
             for (const auto& pb : pendingBursts) {
+                const ZonePoseInfo* recvFace  = nullptr;
+                const ZonePoseInfo* recvChest = nullptr;
+                const ZonePoseInfo* recvBelly = nullptr;
+                if (pb.recvPed.valid()) {
+                    auto rpit = probes.find(pedKey(pb.recvPed));
+                    if (rpit != probes.end() && rpit->second.exists) {
+                        if (rpit->second.hasZone[0]) recvFace  = &rpit->second.zones[0];
+                        if (rpit->second.hasZone[1]) recvChest = &rpit->second.zones[1];
+                        if (rpit->second.hasZone[2]) recvBelly = &rpit->second.zones[2];
+                    }
+                }
                 emitCumPtfxBurstLocked(pb.pos, pb.dir, pb.scale, pb.decayFactor,
-                                       pb.groundZ, pb.groundNorm, pb.actorIdx, pb.recvPed, pendingLogs);
+                                       pb.groundZ, pb.groundNorm, pb.actorIdx, pb.spurtOrdinal,
+                                       pb.recvPed, recvFace, recvChest, recvBelly, pendingLogs);
             }
             for (const Ped rp : pendingInflations) {
                 PedPhysRecord& rec = getOrCreate(rp);
@@ -1728,6 +1746,9 @@ public:
             for (uint64_t k : toErase) {
                 records_.erase(k);
             }
+
+            // Publish lock-free post-scene rig snapshot for RAGE9 RenderDrawList Frame-K bone capture!
+            publishPostSceneRigTableLocked();
         }
 
         // ---- Phase C: Execute all native writes & log lines OUTSIDE fluidMtx_ ----
@@ -1841,6 +1862,7 @@ public:
             if (resetInflation) {
                 records_.clear();
             }
+            publishPostSceneRigTableLocked();
         }
 #if !defined(OSTIM_PENGVIN)
         ocum_gfx::D3D12FluidRenderer::instance().clearFrame();
@@ -1857,6 +1879,7 @@ public:
             kv.second.inSceneCached = false;
             kv.second.actorSlotIdx  = -1;
         }
+        publishPostSceneRigTableLocked();
     }
 
     void shutdown() {
@@ -1872,6 +1895,7 @@ public:
             groundPuddles_.clear();
             activeActorsFast_.clear();
             simClock_.reset();
+            publishPostSceneRigTableLocked();
         }
     }
 
@@ -2009,23 +2033,111 @@ public:
         r.publishFrame(cb, camState, count, syncMeta, forceActive);
     }
 
+    // Lock-free Frame-K post-scene bone capture called on RAGE9's Render Thread inside
+    // dlDrawListMgr::RenderDrawList (strictly BEFORE FlipRenderBufIdx), pairing post-scene OCum/OSweat
+    // bit-for-bit with Frame-K grcViewport & gSceneDepth with ZERO VirtualQuery syscalls and ZERO fluidMtx_ lock!
+    template <typename PodT>
+    int capturePostSceneRenderZones(double nowQpcSec, PodT* outPods, int maxPods) const {
+        if (!outPods || maxPods <= 0 || !skel::isReady()) return 0;
+        if (postRigCountFast_.load(std::memory_order_acquire) == 0) return 0;
+
+        PostRigEntry localEntries[kMaxPostRigEntries]{};
+        int localCount = 0;
+        for (int att = 0; att < 3; ++att) {
+            const uint32_t s0 = postRigSeq_.load(std::memory_order_acquire);
+            if (s0 == 0u || (s0 & 1u) != 0u) continue;
+            const int cnt = std::clamp(postRigCount_, 0, kMaxPostRigEntries);
+            for (int i = 0; i < cnt; ++i) localEntries[i] = postRigEntries_[i];
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (postRigSeq_.load(std::memory_order_acquire) == s0) {
+                localCount = cnt;
+                break;
+            }
+        }
+        if (localCount <= 0) return 0;
+
+        static constexpr uint32_t kHipZoneMask =
+            (1u << 4) | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15);
+        int outCount = 0;
+        for (int i = 0; i < localCount && outCount < maxPods; ++i) {
+            const auto& e = localEntries[i];
+            if (e.activeZoneMask == 0u || !e.rig.valid) continue;
+            if (nowQpcSec > 0.0 && e.rig.lastValidatedQpc > 0.0 &&
+                (nowQpcSec - e.rig.lastValidatedQpc) > 0.75) {
+                continue;
+            }
+            if (!isPostSkelObjSafeFast(e.rig)) continue;
+
+            PodT& pod = outPods[outCount];
+            pod.pedKey    = e.pedKey;
+            pod.validMask = 0u;
+            pod.faceFwdDist = 0.074f;
+            pod.mouthOpen01 = 0.0f;
+            pod.mouthLocalU = 0.0f;
+            pod.mouthLocalV = -0.34f;
+            pod.mouthHalfW  = 0.0f;
+            pod.mouthHalfH  = 0.0f;
+            pod.mouthWorldPos[0] = pod.mouthWorldPos[1] = pod.mouthWorldPos[2] = 0.0f;
+            pod.mouthOpenRadM = 0.0f;
+
+            skel::LiveHipFrame hip{};
+            const bool hasHip = ((e.activeZoneMask & kHipZoneMask) != 0u);
+            if (hasHip) {
+                hip = computePostSceneHipFrame(e.rig, /*skipSafeCheck=*/true);
+            }
+
+            uint32_t mask = e.activeZoneMask;
+            for (int z = 0; z < static_cast<int>(phys::CumZone::COUNT) && mask != 0u; ++z) {
+                if ((mask & (1u << z)) == 0u) continue;
+                mask &= ~(1u << z);
+                ZonePoseInfo zp{};
+                if (!evaluatePostSceneZonePose(e.rig, z, hasHip ? &hip : nullptr, zp, /*skipSafeCheck=*/true)) {
+                    continue;
+                }
+                pod.validMask |= (1u << z);
+                pod.pos[z][0]   = zp.pos.x;   pod.pos[z][1]   = zp.pos.y;   pod.pos[z][2]   = zp.pos.z;
+                pod.fwd[z][0]   = zp.fwd.x;   pod.fwd[z][1]   = zp.fwd.y;   pod.fwd[z][2]   = zp.fwd.z;
+                pod.right[z][0] = zp.right.x; pod.right[z][1] = zp.right.y; pod.right[z][2] = zp.right.z;
+                pod.up[z][0]    = zp.up.x;    pod.up[z][1]    = zp.up.y;    pod.up[z][2]    = zp.up.z;
+                if (z == 0) {
+                    pod.faceFwdDist      = zp.faceFwdDist;
+                    pod.mouthOpen01      = zp.mouthOpen01;
+                    pod.mouthLocalU      = zp.mouthLocalU;
+                    pod.mouthLocalV      = zp.mouthLocalV;
+                    pod.mouthHalfW       = zp.mouthHalfW;
+                    pod.mouthHalfH       = zp.mouthHalfH;
+                    pod.mouthWorldPos[0] = zp.mouthWorldPos.x;
+                    pod.mouthWorldPos[1] = zp.mouthWorldPos.y;
+                    pod.mouthWorldPos[2] = zp.mouthWorldPos.z;
+                    pod.mouthOpenRadM    = zp.mouthOpenRadM;
+                }
+            }
+            if (pod.validMask != 0u) {
+                ++outCount;
+            }
+        }
+        return outCount;
+    }
+
     // Full native render-FPS (30-120+ FPS) fluid physics stepper & exact Frame-K primitive packer!
     // Called inside D3D12 PresentSync on every GPU frame with exact Frame-K RenderDrawList qpcSec & skeleton bones.
-    // ZERO GTA natives, ZERO disk I/O (< 25 us under fluidMtx_).
-    template <typename QueryZoneBySlotFn>
+    // ZERO GTA natives, ZERO VirtualQuery, ZERO disk I/O (< 25 us under fluidMtx_).
+    template <typename QueryZoneBySlotFn, typename QueryPostZoneByKeyFn>
     void stepAndPackRenderFrame(double frameQpcSec, bool frozen,
                                 const ocum_gfx::FluidCamState& cam,
                                 ocum_gfx::FluidFrameCB& ioCB,
                                 int& ioPrimCount,
-                                QueryZoneBySlotFn&& queryZoneBySlot) {
+                                QueryZoneBySlotFn&& queryZoneBySlot,
+                                QueryPostZoneByKeyFn&& queryPostZoneByKey) {
         std::lock_guard<std::mutex> lk(fluidMtx_);
         if (simEpochQpc_ <= 0.0 && frameQpcSec > 0.0) {
             simEpochQpc_ = frameQpcSec;
         }
 
-        // Per-frame stack cache for post-scene live ped skeleton reads (60-120 FPS zero-lag tracking!)
+        // Per-frame stack cache for post-scene fallback (only used if RenderDrawList hook is unavailable).
         struct PostPedFrameCache {
             uint64_t           key        = 0;
+            bool               safeOk     = false;
             bool               hipChecked = false;
             skel::LiveHipFrame hip{};
             bool               zChecked[static_cast<size_t>(phys::CumZone::COUNT)]{};
@@ -2051,8 +2163,13 @@ public:
             if (slotIdx >= 0 && queryZoneBySlot(slotIdx, zIdx, out)) {
                 return true;
             }
-            // Post-scene (slotIdx < 0): read live 60-120 FPS bone-locked transforms directly from the ped's
-            // validated RAGE9 crSkeleton (SEH-guarded), eliminating 11-16 Hz walking lag & depth-buffer misses!
+            // Post-scene PRIMARY (0-frame lag, 0 syscalls, 0 cross-thread crSkeleton calls):
+            // Read the exact Frame-K RenderDrawList snapshot captured atomically with grcViewport & gSceneDepth!
+            if (queryPostZoneByKey(pk, zIdx, out)) {
+                return true;
+            }
+            // Post-scene FALLBACK (only when RenderDrawList snapshot has no entry for this ped/zone):
+            // Validate crSkeleton ONCE per ped per frame using fast SEH-only check (ZERO VirtualQuery!).
             if (it != records_.end() && !it->second.inSceneCached && it->second.postRig.valid) {
                 const auto& rig = it->second.postRig;
                 const bool fresh = (frameQpcSec <= 0.0 || rig.lastValidatedQpc <= 0.0 ||
@@ -2064,9 +2181,10 @@ public:
                     }
                     if (!pc && postCacheCount < 8) {
                         pc = &postCache[postCacheCount++];
-                        pc->key = pk;
+                        pc->key    = pk;
+                        pc->safeOk = isPostSkelObjSafeFast(rig);
                     }
-                    if (pc) {
+                    if (pc && pc->safeOk) {
                         if (pc->zChecked[zIdx]) {
                             if (pc->zValid[zIdx]) {
                                 out = pc->zones[zIdx];
@@ -2078,16 +2196,15 @@ public:
                                                   zIdx == 12 || zIdx == 13 || zIdx == 14 || zIdx == 15);
                             if (needHip && !pc->hipChecked) {
                                 pc->hipChecked = true;
-                                pc->hip = computePostSceneHipFrame(rig);
+                                pc->hip = computePostSceneHipFrame(rig, /*skipSafeCheck=*/true);
                             }
-                            if (evaluatePostSceneZonePose(rig, zIdx, pc->hipChecked ? &pc->hip : nullptr, pc->zones[zIdx])) {
+                            if (evaluatePostSceneZonePose(rig, zIdx, pc->hipChecked ? &pc->hip : nullptr,
+                                                          pc->zones[zIdx], /*skipSafeCheck=*/true)) {
                                 pc->zValid[zIdx] = true;
                                 out = pc->zones[zIdx];
                                 return true;
                             }
                         }
-                    } else if (evaluatePostSceneZonePose(rig, zIdx, nullptr, out)) {
-                        return true;
                     }
                 }
             }
@@ -2158,17 +2275,68 @@ private:
         }
     }
 
-    static bool isPostSkelObjSafe(const PostSceneZoneRig& rig) {
+    static bool isPostSkelObjSafeFast(const PostSceneZoneRig& rig) {
         if (!rig.valid || rig.skelObj < 0x10000 || !skel::isReady()) return false;
-        if (!hooks::isReadable(rig.skelObj, 0x1E0)) return false;
         uintptr_t buf = 0;
         uint32_t totalBones = 0;
         int posedSlots = 0;
         if (!skel::rd(rig.skelObj + 0x00, buf) || buf < 0x10000) return false;
         if (!skel::rd(rig.skelObj + 0x1D4, totalBones) || totalBones != rig.totalBones) return false;
         if (!skel::rd(rig.skelObj + 0x1D8, posedSlots) || posedSlots != rig.posedSlots) return false;
-        if (!hooks::isReadable(buf, 48)) return false;
         return true;
+    }
+
+    uint32_t computeActiveZoneMaskLocked(const PedPhysRecord& rec) const {
+        uint32_t mask = 0u;
+        for (const auto& s : rec.splats) {
+            const int zi = static_cast<int>(s.zone);
+            if (zi >= 0 && zi < static_cast<int>(phys::CumZone::COUNT)) {
+                mask |= (1u << zi);
+            }
+        }
+        if (rec.creampie.active || rec.creampie.hangVisible) {
+            mask |= (1u << static_cast<int>(phys::CumZone::Vulva));
+            mask |= (1u << static_cast<int>(phys::CumZone::Thighs));
+            mask |= (1u << static_cast<int>(phys::CumZone::RightThigh));
+        }
+        if (rec.analCreampie.active || rec.analCreampie.hangVisible) {
+            mask |= (1u << static_cast<int>(phys::CumZone::Perineum));
+            mask |= (1u << static_cast<int>(phys::CumZone::Buttocks));
+        }
+        const float swMin = rec.inSceneCached ? 0.05f : 0.14f;
+        if (cfgEnableSweat_ && rec.sb.sweat01 > swMin) {
+            for (int sz = 0; sz < kSweatZoneCount; ++sz) {
+                const auto& sw = kSweatZoneTable_[sz];
+                if (sw.reqUpper && !rec.upperUndressed) continue;
+                if (sw.reqOuter && !rec.outerStripped && !rec.upperUndressed) continue;
+                if (sw.reqLower && !rec.lowerUndressed) continue;
+                if (rec.sb.sweat01 * sw.regionWeight <= swMin) continue;
+                mask |= (1u << static_cast<int>(sw.zone));
+            }
+        }
+        return mask;
+    }
+
+    void publishPostSceneRigTableLocked() {
+        PostRigEntry tmp[kMaxPostRigEntries]{};
+        int cnt = 0;
+        for (const auto& kv : records_) {
+            if (cnt >= kMaxPostRigEntries) break;
+            const auto& rec = kv.second;
+            if (rec.inSceneCached || !rec.pedExistsCached || !rec.postRig.valid) continue;
+            const uint32_t mask = computeActiveZoneMaskLocked(rec);
+            if (mask == 0u) continue;
+            tmp[cnt].pedKey         = kv.first;
+            tmp[cnt].activeZoneMask = mask;
+            tmp[cnt].rig            = rec.postRig;
+            ++cnt;
+        }
+        const uint32_t s = postRigSeq_.load(std::memory_order_relaxed);
+        postRigSeq_.store((s + 1u) | 1u, std::memory_order_release);
+        postRigCount_ = cnt;
+        for (int i = 0; i < cnt; ++i) postRigEntries_[i] = tmp[i];
+        postRigSeq_.store((s + 2u) & ~1u, std::memory_order_release);
+        postRigCountFast_.store(cnt, std::memory_order_release);
     }
 
     static bool bindPostSceneZoneRig(const skel::SkelView& sv, PostSceneZoneRig& out, double nowQpcSec) {
@@ -2313,9 +2481,9 @@ private:
         return out.valid;
     }
 
-    static skel::LiveHipFrame computePostSceneHipFrame(const PostSceneZoneRig& rig) {
+    static skel::LiveHipFrame computePostSceneHipFrame(const PostSceneZoneRig& rig, bool skipSafeCheck = false) {
         skel::LiveHipFrame h{};
-        if (!isPostSkelObjSafe(rig) || rig.pelvisBoneIdx < 0) return h;
+        if ((!skipSafeCheck && !isPostSkelObjSafeFast(rig)) || rig.pelvisBoneIdx < 0) return h;
         float qp[4] = {}, qChar[4] = {};
         if (!skel::guardedWorldRot(rig.skelObj, rig.pelvisBoneIdx, qp)) return h;
         skel::math::qmul(qp, rig.aimPelvBindToChar, qChar);
@@ -2347,16 +2515,17 @@ private:
 
     static bool evaluatePostSceneZonePose(const PostSceneZoneRig& rig, int z,
                                           const skel::LiveHipFrame* optHip,
-                                          ZonePoseInfo& out) {
+                                          ZonePoseInfo& out,
+                                          bool skipSafeCheck = false) {
         out = ZonePoseInfo{};
         if (z < 0 || z >= static_cast<int>(phys::CumZone::COUNT)) return false;
-        if (!isPostSkelObjSafe(rig)) return false;
+        if (!skipSafeCheck && !isPostSkelObjSafeFast(rig)) return false;
         const uintptr_t skelObj = rig.skelObj;
 
         skel::LiveHipFrame localHip{};
         const skel::LiveHipFrame* hipPtr = optHip;
         if (!hipPtr && (z == 4 || z == 10 || z == 11 || z == 12 || z == 13 || z == 14 || z == 15)) {
-            localHip = computePostSceneHipFrame(rig);
+            localHip = computePostSceneHipFrame(rig, /*skipSafeCheck=*/true);
             hipPtr   = &localHip;
         }
 
@@ -2774,7 +2943,7 @@ private:
                 d.pos[1] += d.vel[1] * subDt;
                 d.pos[2] += d.vel[2] * subDt;
 
-                if (d.age >= 0.010f) {
+                if (d.age >= 0.002f) {
                     static constexpr int kTestOrder[static_cast<size_t>(phys::CumZone::COUNT)] = {
                         0, 9, 6, 1, 2, 5, 3, 13, 7, 8, 14, 15, 4, 10, 16, 17, 18, 19, 11, 12
                     };
@@ -2833,8 +3002,9 @@ private:
 
                         for (int oi = 0; oi < static_cast<int>(phys::CumZone::COUNT); ++oi) {
                             const int zIdx = kTestOrder[oi];
-                            // Only skip the emitter's own groin/pubis origin for the first 45ms of launch so droplets
-                            // immediately collide with the emitter's own thighs, calves, belly, chest, arms & all partners!
+                            // Skip emitter's own body for the first 12ms and groin/pubis for 45ms so close-up
+                            // partner hits register immediately from 2ms while emitter never self-hits at launch!
+                            if (!d.fromVulvaDrip && isEmitterPed && d.age < 0.012f) continue;
                             if (!d.fromVulvaDrip && isEmitterPed && d.age < 0.045f &&
                                 (zIdx == 5 || zIdx == 11 || zIdx == 12)) continue;
                             if (d.fromVulvaDrip && isSelfReceiver && (zIdx == 11 || zIdx == 12)) continue;
@@ -3826,7 +3996,7 @@ private:
     };
     static constexpr ZoneBoneSpec kZoneSpecs_[static_cast<size_t>(phys::CumZone::COUNT)] = {
         // boneName           id     fwdOff   upOff   halfU   halfV   Rx      Ry      baseHz  maxDrip upTilt frontPad inv    hair   cyl
-        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.076f, 0.095f, 0.068f, 0.096f, 0.028f, 0.068f, 0.00f, 0.024f, false, false, false}, // 0: Face
+        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.088f, 0.106f, 0.074f, 0.102f, 0.028f, 0.068f, 0.00f, 0.034f, false, false, false}, // 0: Face
         {"SKEL_Spine4",     24818,  0.098f,  0.025f, 0.178f, 0.135f, 0.155f, 0.195f, 0.078f, 0.145f, 0.08f, 0.078f, false, false, false}, // 1: Chest & Breasts
         {"SKEL_Spine1",     24816,  0.082f,  0.042f, 0.165f, 0.082f, 0.150f, 0.280f, 0.056f, 0.145f, 0.00f, 0.050f, false, false, false}, // 2: Belly / Navel (SKEL_Spine1 + BM_Stomach)
         {"SKEL_Spine4",     24817, -0.098f,  0.000f, 0.175f, 0.185f, 0.160f, 0.205f, 0.064f, 0.145f, 0.00f, 0.048f, true,  false, false}, // 3: Back
@@ -3932,6 +4102,17 @@ private:
     double                                simEpochQpc_   = 0.0;
     mutable std::mutex                    fluidMtx_;
     std::atomic<uint32_t>                 renderFluidSteps_{0u};
+
+    static constexpr int kMaxPostRigEntries = 4;
+    struct PostRigEntry {
+        uint64_t         pedKey         = 0;
+        uint32_t         activeZoneMask = 0u;
+        PostSceneZoneRig rig{};
+    };
+    mutable std::atomic<uint32_t>         postRigSeq_{0u};
+    mutable std::atomic<int>              postRigCountFast_{0};
+    int                                   postRigCount_ = 0;
+    PostRigEntry                          postRigEntries_[kMaxPostRigEntries]{};
     std::atomic<uint32_t>                 renderDropSteps_{0u};
     std::atomic<uint32_t>                 renderHangSteps_{0u};
     std::atomic<uint32_t>                 scriptFallbackSteps_{0u};
@@ -4937,25 +5118,17 @@ private:
 
     void emitCumPtfxBurstLocked(Vector3 pos, const float dir[3], float scale, float decayFactor,
                                 float groundZ, const float groundNorm[3],
-                                int emitterActorIdx, Ped targetPed,
+                                int emitterActorIdx, int spurtOrdinal, Ped targetPed,
+                                const ZonePoseInfo* recvFace,
+                                const ZonePoseInfo* recvChest,
+                                const ZonePoseInfo* recvBelly,
                                 std::vector<std::string>& outLogs) {
-        // Launch strictly straight out of the urethra along `dir` (live MH_C_PenisTip axis) with real gravity!
+        // Launch along `dir` (live MH_C_PenisTip axis) with real gravity, plus gentle symmetric ballistic
+        // aim-assist when already aimed toward partner's face/chest/belly so streams don't miss or skew left!
         float dx = dir[0], dy = dir[1], dz = dir[2];
         const float dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (dlen > 1e-4f) { dx /= dlen; dy /= dlen; dz /= dlen; }
         else              { dx = 0.0f; dy = 1.0f; dz = 0.15f; }
-
-        // Orthonormal basis around urethra axis for tiny natural hydraulic cone jitter
-        float ux = 0.0f, uy = 0.0f, uz = 1.0f;
-        if (std::fabs(dz) > 0.92f) { ux = 1.0f; uy = 0.0f; uz = 0.0f; }
-        float rx = dy * uz - dz * uy;
-        float ry = dz * ux - dx * uz;
-        float rz = dx * uy - dy * ux;
-        const float rlen = std::sqrt(rx * rx + ry * ry + rz * rz);
-        if (rlen > 1e-4f) { rx /= rlen; ry /= rlen; rz /= rlen; }
-        const float bx = ry * dz - rz * dy;
-        const float by = rz * dx - rx * dz;
-        const float bz = rx * dy - ry * dx;
 
         auto nextRand01 = [&]() -> float {
             dropRng_ ^= dropRng_ << 13;
@@ -4979,6 +5152,93 @@ private:
         const float baseSpd = (1.55f + 0.45f * nextRand01()) *
                               (0.56f + 0.44f * decayClp) *
                               (0.48f + 0.52f * jetInt);
+
+        // Symmetric ballistic aim-assist when urethra is in front of partner's face/chest/belly.
+        // Eliminates off-axis misses and anim-induced left-side face bias by distributing spurts evenly L/R!
+        const char* aimTag  = "none";
+        int         aimIdx  = -1;
+        float       aimOffR = 0.0f;
+        float       aimCos  = 0.0f;
+        float       aimW    = 0.0f;
+        auto tryAimAssist = [&](const char* tag, const ZonePoseInfo* zp, float fwdOff, float upOff,
+                                float maxDist, float minDot, float blendClose, float blendFar,
+                                bool isFace) -> bool {
+            if (!zp) return false;
+            const float cx = zp->pos.x + zp->fwd.x * fwdOff + zp->up.x * upOff;
+            const float cy = zp->pos.y + zp->fwd.y * fwdOff + zp->up.y * upOff;
+            const float cz = zp->pos.z + zp->fwd.z * fwdOff + zp->up.z * upOff;
+            const float vx = cx - pos.x, vy = cy - pos.y, vz = cz - pos.z;
+            const float dist = std::sqrt(vx * vx + vy * vy + vz * vz);
+            if (dist < 0.03f || dist > maxDist) return false;
+            // Must be on the front side of the target surface (never aim through back of head/torso)
+            const float frontDot = -(vx * zp->fwd.x + vy * zp->fwd.y + vz * zp->fwd.z);
+            if (frontDot < -0.02f) return false;
+            const float invD = 1.0f / dist;
+            const float cosA = (vx * dx + vy * dy + vz * dz) * invD;
+            if (cosA < minDot) return false;
+
+            float offR = 0.0f, offU = 0.0f;
+            int idx = (spurtOrdinal >= 0 ? spurtOrdinal : 0);
+            if (isFace) {
+                static constexpr float kFacePattern[7][2] = {
+                    { 0.044f,  0.008f},  // right cheek
+                    {-0.042f,  0.006f},  // left cheek
+                    { 0.002f, -0.008f},  // center / nose & lips
+                    { 0.032f,  0.036f},  // right forehead / brow
+                    {-0.030f, -0.032f},  // left chin / jaw
+                    { 0.032f, -0.028f},  // right chin / jaw
+                    {-0.032f,  0.034f},  // left forehead / brow
+                };
+                idx = idx % 7;
+                offR = kFacePattern[idx][0] + (nextRand01() - 0.5f) * 0.012f;
+                offU = kFacePattern[idx][1] + (nextRand01() - 0.5f) * 0.012f;
+            } else {
+                const float sgn = ((idx & 1) == 0) ? 1.0f : -1.0f;
+                idx = idx & 1;
+                offR = sgn * (0.022f + 0.042f * nextRand01());
+                offU = (nextRand01() - 0.5f) * 0.055f;
+            }
+            const float tFlight = dist / std::max(baseSpd, 0.85f);
+            const float gravLead = std::min(0.5f * 9.81f * tFlight * tFlight, 0.18f);
+            float tx = cx + zp->right.x * offR + zp->up.x * offU - pos.x;
+            float ty = cy + zp->right.y * offR + zp->up.y * offU - pos.y;
+            float tz = cz + zp->right.z * offR + zp->up.z * offU + gravLead - pos.z;
+            const float tLen = std::sqrt(tx * tx + ty * ty + tz * tz);
+            if (tLen <= 1e-4f) return false;
+            tx /= tLen; ty /= tLen; tz /= tLen;
+            const float w = (dist < 0.45f) ? blendClose : blendFar;
+            dx = dx * (1.0f - w) + tx * w;
+            dy = dy * (1.0f - w) + ty * w;
+            dz = dz * (1.0f - w) + tz * w;
+            const float nLen = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (nLen > 1e-4f) { dx /= nLen; dy /= nLen; dz /= nLen; }
+            aimTag  = tag;
+            aimIdx  = idx;
+            aimOffR = offR;
+            aimCos  = cosA;
+            aimW    = w;
+            return true;
+        };
+
+        if (!tryAimAssist("face", recvFace, recvFace ? recvFace->faceFwdDist : 0.074f, 0.014f,
+                          0.80f, 0.15f, 0.96f, 0.86f, true)) {
+            if (!tryAimAssist("chest", recvChest, 0.098f, 0.025f, 0.78f, 0.25f, 0.84f, 0.72f, false)) {
+                tryAimAssist("belly", recvBelly, 0.082f, 0.042f, 0.78f, 0.25f, 0.80f, 0.68f, false);
+            }
+        }
+
+        // Orthonormal basis around urethra axis for tiny natural hydraulic cone jitter
+        float ux = 0.0f, uy = 0.0f, uz = 1.0f;
+        if (std::fabs(dz) > 0.92f) { ux = 1.0f; uy = 0.0f; uz = 0.0f; }
+        float rx = dy * uz - dz * uy;
+        float ry = dz * ux - dx * uz;
+        float rz = dx * uy - dy * ux;
+        const float rlen = std::sqrt(rx * rx + ry * ry + rz * rz);
+        if (rlen > 1e-4f) { rx /= rlen; ry /= rlen; rz /= rlen; }
+        const float bx = ry * dz - rz * dy;
+        const float by = rz * dx - rx * dz;
+        const float bz = rx * dy - ry * dx;
+
         const float streamVel[3] = {dx * baseSpd, dy * baseSpd, dz * baseSpd};
         const float streamSeed   = nextRand01() * 100.0f;
         // One smooth C1 pulse-level sweep vector (ZERO per-segment random lateral jitter -> ZERO zigzag kinks!)
@@ -5063,8 +5323,8 @@ private:
 
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "[OStimGTA] OCum 3D urethra stream: segs=%d sat=%d spd=%.2f jet=%.2f dir=(%.2f,%.2f,%.2f)",
-                      streamSegs, satCount, baseSpd, jetInt, dx, dy, dz);
+                      "[OStimGTA] OCum 3D urethra stream: segs=%d sat=%d spd=%.2f jet=%.2f dir=(%.2f,%.2f,%.2f) aim=%s(%d,offR=%.3f,cos=%.2f,w=%.2f)",
+                      streamSegs, satCount, baseSpd, jetInt, dx, dy, dz, aimTag, aimIdx, aimOffR, aimCos, aimW);
         outLogs.emplace_back(buf);
     }
 

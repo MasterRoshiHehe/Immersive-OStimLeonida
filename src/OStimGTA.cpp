@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0.1) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -4879,6 +4879,10 @@ static void scriptMainImpl() {
     }
     ocum_gfx::D3D12FluidRenderer::instance().install(&logLine);
     ocum_gfx::D3D12FluidRenderer::instance().setRenderFrameSeqCallback(&cam_hook::getLatestRenderFrameSeq);
+    cam_hook::setPostSceneZoneCaptureCallback(
+        [](double nowQpcSec, cam_hook::RenderFrameZonePod* outPods, int maxPods) -> int {
+            return g_phys.capturePostSceneRenderZones(nowQpcSec, outPods, maxPods);
+        });
     ocum_gfx::D3D12FluidRenderer::instance().setPresentSyncCallback(
         [](ocum_gfx::FluidFrameCB& cb, ocum_gfx::FluidCamState& ioCam,
            const ocum_gfx::FluidPrimSyncMeta* /*meta*/, int& count, uint64_t recordedRtSeq) {
@@ -4888,9 +4892,12 @@ static void scriptMainImpl() {
             int renderBufSlot = -1;
             cam_hook::RenderedViewportState rvp{};
             cam_hook::RenderFrameZonePod rtActors[skel::kMaxActors]{};
+            cam_hook::RenderFrameZonePod rtPostActors[cam_hook::kMaxPostSceneActors]{};
+            int rtPostCount = 0;
             uint64_t usedRtSeq = 0u;
             double rtQpcSec = 0.0;
-            bool haveRtSnap = cam_hook::readRenderFrameSnapshot(recordedRtSeq, rvp, rtActors, &usedRtSeq, &rtQpcSec);
+            bool haveRtSnap = cam_hook::readRenderFrameSnapshot(
+                recordedRtSeq, rvp, rtActors, &usedRtSeq, &rtQpcSec, rtPostActors, &rtPostCount);
             bool haveVp = haveRtSnap;
             if (!haveVp) {
                 haveVp = cam_hook::readRenderThreadViewport(rvp, /*preferRenderSlot=*/true);
@@ -5017,7 +5024,30 @@ static void scriptMainImpl() {
                 }
                 return false;
             };
-            g_phys.stepAndPackRenderFrame(frameQpcSec, frozen, ioCam, cb, count, queryZoneBySlot);
+            auto queryPostZoneByKey = [&](uint64_t pedKey, int zIdx, phys_rt::ZonePoseInfo& out) -> bool {
+                if (!haveRtSnap || rtPostCount <= 0 || zIdx < 0 || zIdx >= skel::kOcumZoneCount) return false;
+                for (int pi = 0; pi < rtPostCount; ++pi) {
+                    const auto& za = rtPostActors[pi];
+                    if (za.pedKey != pedKey) continue;
+                    if ((za.validMask & (1u << zIdx)) == 0u) return false;
+                    out.pos           = Vector3{za.pos[zIdx][0],   za.pos[zIdx][1],   za.pos[zIdx][2]};
+                    out.fwd           = Vector3{za.fwd[zIdx][0],   za.fwd[zIdx][1],   za.fwd[zIdx][2]};
+                    out.right         = Vector3{za.right[zIdx][0], za.right[zIdx][1], za.right[zIdx][2]};
+                    out.up            = Vector3{za.up[zIdx][0],    za.up[zIdx][1],    za.up[zIdx][2]};
+                    out.faceFwdDist   = za.faceFwdDist;
+                    out.mouthOpen01   = za.mouthOpen01;
+                    out.mouthLocalU   = za.mouthLocalU;
+                    out.mouthLocalV   = za.mouthLocalV;
+                    out.mouthHalfW    = za.mouthHalfW;
+                    out.mouthHalfH    = za.mouthHalfH;
+                    out.mouthWorldPos = Vector3{za.mouthWorldPos[0], za.mouthWorldPos[1], za.mouthWorldPos[2]};
+                    out.mouthOpenRadM = za.mouthOpenRadM;
+                    return true;
+                }
+                return false;
+            };
+            g_phys.stepAndPackRenderFrame(frameQpcSec, frozen, ioCam, cb, count,
+                                          queryZoneBySlot, queryPostZoneByKey);
         });
 #else
     bool camHookAttempted = false;
@@ -5092,7 +5122,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.7.0 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.7.0.1 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),
