@@ -125,12 +125,16 @@ struct OStimConfig {
     float autoModePulloutThreshold    = 88.0f;  // 50.0 .. 98.0
 
     // ---- Audio ----
-    bool  enableAudio       = true;
-    float audioVolume       = 0.75f;  // 0.0 .. 1.0
-    float moanVolume        = 1.0f;   // 0.0 .. 1.0
-    float sfxVolume         = 1.0f;   // 0.0 .. 1.0
-    float moanIntervalScale = 1.0f;   // 0.3 .. 3.0
-    bool  enableStrokeFoley = true;
+    bool        enableAudio       = true;
+    float       audioVolume       = 0.75f;  // 0.0 .. 1.0
+    float       moanVolume        = 1.0f;   // 0.0 .. 1.0
+    float       femaleVoiceVolume = 1.0f;   // 0.0 .. 1.0 (global female voice scale; overridden by per-actor setting)
+    float       maleVoiceVolume   = 1.0f;   // 0.0 .. 1.0 (global male voice scale; overridden by per-actor setting)
+    float       sfxVolume         = 1.0f;   // 0.0 .. 1.0
+    float       moanIntervalScale = 1.0f;   // 0.3 .. 3.0
+    bool        enableStrokeFoley = true;
+    std::string voicePackFemale   = "default";  // "default", "random", or folder under sounds/voices
+    std::string voicePackMale     = "default";  // "default", "random", or folder under sounds/voices
 
     // ---- Facial ----
     bool  enableFacial         = true;
@@ -138,6 +142,8 @@ struct OStimConfig {
     float facialIntensity      = 1.0f;   // 0.2 .. 1.5
     bool  useJsonExpressions   = true;   // data\facial expressions\*.json; false = built-in presets only
     bool  enableAutoEyeContact = true;   // dynamic eye tracking toward closest partner's face
+    bool  enableAudioLipSync   = true;   // real-time mouth/jaw sync to vocal audio waveform
+    float lipSyncStrength      = 1.0f;   // 0.2 .. 2.0
 
     // ---- Camera ----
     bool  freeCamAutoOnStart      = false;
@@ -255,15 +261,21 @@ struct OStimConfig {
         enableAudio                 = def.enableAudio;
         audioVolume                 = def.audioVolume;
         moanVolume                  = def.moanVolume;
+        femaleVoiceVolume           = def.femaleVoiceVolume;
+        maleVoiceVolume             = def.maleVoiceVolume;
         sfxVolume                   = def.sfxVolume;
         moanIntervalScale           = def.moanIntervalScale;
         enableStrokeFoley           = def.enableStrokeFoley;
+        voicePackFemale             = def.voicePackFemale;
+        voicePackMale               = def.voicePackMale;
 
         enableFacial                = def.enableFacial;
         useNativeMood               = def.useNativeMood;
         facialIntensity             = def.facialIntensity;
         useJsonExpressions          = def.useJsonExpressions;
         enableAutoEyeContact        = def.enableAutoEyeContact;
+        enableAudioLipSync          = def.enableAudioLipSync;
+        lipSyncStrength             = def.lipSyncStrength;
 
         freeCamAutoOnStart          = def.freeCamAutoOnStart;
         freeCamStartOrbit           = def.freeCamStartOrbit;
@@ -753,15 +765,21 @@ struct OStimConfig {
                 if      (key == "ENABLEAUDIO")       enableAudio       = parseBool(val, enableAudio);
                 else if (key == "AUDIOVOLUME")       audioVolume       = parseFloat(val, audioVolume, 0.0f, 1.0f);
                 else if (key == "MOANVOLUME")        moanVolume        = parseFloat(val, moanVolume, 0.0f, 1.0f);
+                else if (key == "FEMALEVOICEVOLUME") femaleVoiceVolume = parseFloat(val, femaleVoiceVolume, 0.0f, 1.0f);
+                else if (key == "MALEVOICEVOLUME")   maleVoiceVolume   = parseFloat(val, maleVoiceVolume, 0.0f, 1.0f);
                 else if (key == "SFXVOLUME")         sfxVolume         = parseFloat(val, sfxVolume, 0.0f, 1.0f);
                 else if (key == "MOANINTERVALSCALE") moanIntervalScale = parseFloat(val, moanIntervalScale, 0.3f, 3.0f);
                 else if (key == "ENABLESTROKEFOLEY") enableStrokeFoley = parseBool(val, enableStrokeFoley);
+                else if (key == "VOICEPACKFEMALE")   voicePackFemale   = val.empty() ? "default" : val;
+                else if (key == "VOICEPACKMALE")     voicePackMale     = val.empty() ? "default" : val;
             } else if (section == "FACIAL") {
                 if      (key == "ENABLEFACIAL")         enableFacial         = parseBool(val, enableFacial);
                 else if (key == "USENATIVEMOOD")        useNativeMood        = parseBool(val, useNativeMood);
                 else if (key == "FACIALINTENSITY")      facialIntensity      = parseFloat(val, facialIntensity, 0.2f, 1.5f);
                 else if (key == "USEJSONEXPRESSIONS")   useJsonExpressions   = parseBool(val, useJsonExpressions);
                 else if (key == "ENABLEAUTOEYECONTACT") enableAutoEyeContact = parseBool(val, enableAutoEyeContact);
+                else if (key == "ENABLEAUDIOLIPSYNC")   enableAudioLipSync   = parseBool(val, enableAudioLipSync);
+                else if (key == "LIPSYNCSTRENGTH")      lipSyncStrength      = parseFloat(val, lipSyncStrength, 0.2f, 2.0f);
             } else if (section == "CAMERA") {
                 if      (key == "FREECAMAUTOONSTART")      freeCamAutoOnStart      = parseBool(val, freeCamAutoOnStart);
                 else if (key == "FREECAMSTARTORBIT")       freeCamStartOrbit       = parseBool(val, freeCamStartOrbit);
@@ -953,11 +971,17 @@ struct OStimConfig {
         f << "audioVolume=" << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(moanVolume, 0.0f, 1.0f));
         f << "moanVolume=" << fbuf << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(femaleVoiceVolume, 0.0f, 1.0f));
+        f << "femaleVoiceVolume=" << fbuf << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(maleVoiceVolume, 0.0f, 1.0f));
+        f << "maleVoiceVolume=" << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(sfxVolume, 0.0f, 1.0f));
         f << "sfxVolume=" << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(moanIntervalScale, 0.3f, 3.0f));
         f << "moanIntervalScale=" << fbuf << "\n";
-        f << "enableStrokeFoley=" << bstr(enableStrokeFoley) << "\n\n";
+        f << "enableStrokeFoley=" << bstr(enableStrokeFoley) << "\n";
+        f << "voicePackFemale=" << (voicePackFemale.empty() ? "default" : voicePackFemale) << "\n";
+        f << "voicePackMale="   << (voicePackMale.empty()   ? "default" : voicePackMale)   << "\n\n";
 
         f << "[Facial]\n";
         f << "enableFacial="         << bstr(enableFacial)         << "\n";
@@ -965,7 +989,10 @@ struct OStimConfig {
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(facialIntensity, 0.2f, 1.5f));
         f << "facialIntensity="      << fbuf << "\n";
         f << "useJsonExpressions="   << bstr(useJsonExpressions)   << "\n";
-        f << "enableAutoEyeContact=" << bstr(enableAutoEyeContact) << "\n\n";
+        f << "enableAutoEyeContact=" << bstr(enableAutoEyeContact) << "\n";
+        f << "enableAudioLipSync="   << bstr(enableAudioLipSync)   << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(lipSyncStrength, 0.2f, 2.0f));
+        f << "lipSyncStrength="      << fbuf << "\n\n";
 
         f << "[Camera]\n";
         f << "freeCamAutoOnStart="      << bstr(freeCamAutoOnStart) << "\n";

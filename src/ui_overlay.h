@@ -167,7 +167,8 @@ struct ActorHudView {
     float            excitement  = 0.0f;     // 0.0 .. 100.0
     bool             isClimaxing = false;
     bool             isAfterglow = false;
-    bool             isUndressed = false;
+    bool             isUndressed         = false;
+    float            voiceVolumeOverride = -1.0f;  // <0 = Default (global gender volume), 0..1 = manual per-actor override
     uint16_t         wornSlotMask     = 0;
     uint16_t         strippedSlotMask = 0;
     FemaleAppearance femaleApp{};
@@ -333,6 +334,10 @@ struct UiViewState {
     // Outbound navigation items for current scene
     std::vector<NavItemView>       navItems;
 
+    // Discovered voice packs for Settings UI ("default", custom folders, optional "random")
+    std::vector<std::string>       voicePacksFemale;
+    std::vector<std::string>       voicePacksMale;
+
     // Scene browser catalog & pack list (shared immutable pointers — zero per-frame deep copies/allocs!)
     std::shared_ptr<const std::vector<SceneEntryView>> allScenes;
     std::shared_ptr<const std::vector<PackOptionView>> availablePacks;
@@ -439,6 +444,7 @@ enum class UiCommandType : uint8_t {
     DELETE_SAVED_CHARACTER,     // intValue = savedCharIdx
     TOGGLE_SAVED_CHAR_GENDER,   // intValue = savedCharIdx (persists VicePeds override or saved char gender)
     SET_ACTOR_BODY_MORPH,       // intValue = actorSlot, subArg = channelIdx (0..11 or -1 reset), floatArg = val
+    SET_ACTOR_VOICE_VOLUME,     // intValue = actorSlot, floatArg = -1.0 (default/global) or 0.0..1.0 (manual override)
     SAVE_CAST_PRESET,           // captures all current scene actors 1:1 into a cast preset
     APPLY_CAST_PRESET,          // intValue = castPresetIdx
     RENAME_CAST_PRESET,         // intValue = castPresetIdx, strArg = new name
@@ -1274,6 +1280,8 @@ private:
         FloatRate,    // e.g. 0.35/s
         FloatRawPct,  // 0..100 stored as %, shown as %
         IntAutoCount, // 0 = Auto, 1..N = explicit integer count
+        VoicePackFemale,
+        VoicePackMale,
     };
 
     struct SettingItemDesc {
@@ -1291,6 +1299,7 @@ private:
         using i18n::Str;
         static const SettingItemDesc kGeneral[] = {
             {Str::SetLanguage,         SettingKind::Language,    nullptr,                               nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetAutoSpeedControl, SettingKind::Bool,        &OStimConfig::autoSpeedControl,        nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetResetPosOnEnd,    SettingKind::Bool,        &OStimConfig::resetPositionOnEnd,      nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetAutoScaleActors,  SettingKind::Bool,        &OStimConfig::autoScaleActors,         nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetContactIK,        SettingKind::Bool,        &OStimConfig::enableContactIK,         nullptr, 0.0f, 0.0f, 0.0f},
@@ -1354,16 +1363,22 @@ private:
             {Str::SetAutoPulloutThresh,SettingKind::FloatRawPct, nullptr, &OStimConfig::autoModePulloutThreshold,   50.0f, 98.0f, 2.0f},
         };
         static const SettingItemDesc kAudioFacial[] = {
-            {Str::SetEnableAudio,      SettingKind::Bool,        &OStimConfig::enableAudio,             nullptr, 0.0f, 0.0f, 0.0f},
-            {Str::SetAudioVolume,      SettingKind::FloatPct,    nullptr, &OStimConfig::audioVolume,             0.0f,  1.0f, 0.05f},
-            {Str::SetMoanVolume,       SettingKind::FloatPct,    nullptr, &OStimConfig::moanVolume,              0.0f,  1.0f, 0.05f},
-            {Str::SetSfxVolume,        SettingKind::FloatPct,    nullptr, &OStimConfig::sfxVolume,               0.0f,  1.0f, 0.05f},
-            {Str::SetMoanInterval,     SettingKind::FloatMult,   nullptr, &OStimConfig::moanIntervalScale,       0.3f,  3.0f, 0.1f},
-            {Str::SetStrokeFoley,      SettingKind::Bool,        &OStimConfig::enableStrokeFoley,       nullptr, 0.0f, 0.0f, 0.0f},
-            {Str::SetEnableFacial,     SettingKind::Bool,        &OStimConfig::enableFacial,            nullptr, 0.0f, 0.0f, 0.0f},
-            {Str::SetUseNativeMood,    SettingKind::Bool,        &OStimConfig::useNativeMood,           nullptr, 0.0f, 0.0f, 0.0f},
-            {Str::SetFacialIntensity,  SettingKind::FloatPct,    nullptr, &OStimConfig::facialIntensity,         0.2f,  1.5f, 0.1f},
-            {Str::SetAutoEyeContact,   SettingKind::Bool,        &OStimConfig::enableAutoEyeContact,    nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetEnableAudio,      SettingKind::Bool,            &OStimConfig::enableAudio,             nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetAudioVolume,      SettingKind::FloatPct,        nullptr, &OStimConfig::audioVolume,             0.0f,  1.0f, 0.05f},
+            {Str::SetMoanVolume,         SettingKind::FloatPct,        nullptr, &OStimConfig::moanVolume,              0.0f,  1.0f, 0.05f},
+            {Str::SetFemaleVoiceVolume,  SettingKind::FloatPct,        nullptr, &OStimConfig::femaleVoiceVolume,       0.0f,  1.0f, 0.05f},
+            {Str::SetMaleVoiceVolume,    SettingKind::FloatPct,        nullptr, &OStimConfig::maleVoiceVolume,         0.0f,  1.0f, 0.05f},
+            {Str::SetSfxVolume,          SettingKind::FloatPct,        nullptr, &OStimConfig::sfxVolume,               0.0f,  1.0f, 0.05f},
+            {Str::SetMoanInterval,     SettingKind::FloatMult,       nullptr, &OStimConfig::moanIntervalScale,       0.3f,  3.0f, 0.1f},
+            {Str::SetStrokeFoley,      SettingKind::Bool,            &OStimConfig::enableStrokeFoley,       nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetVoicePackFemale,  SettingKind::VoicePackFemale, nullptr, nullptr,                               0.0f, 0.0f, 0.0f},
+            {Str::SetVoicePackMale,    SettingKind::VoicePackMale,   nullptr, nullptr,                               0.0f, 0.0f, 0.0f},
+            {Str::SetEnableFacial,     SettingKind::Bool,            &OStimConfig::enableFacial,            nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetUseNativeMood,    SettingKind::Bool,            &OStimConfig::useNativeMood,           nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetFacialIntensity,  SettingKind::FloatPct,        nullptr, &OStimConfig::facialIntensity,         0.2f,  1.5f, 0.1f},
+            {Str::SetAutoEyeContact,   SettingKind::Bool,            &OStimConfig::enableAutoEyeContact,    nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetAudioLipSync,     SettingKind::Bool,            &OStimConfig::enableAudioLipSync,      nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetLipSyncStrength,  SettingKind::FloatMult,       nullptr, &OStimConfig::lipSyncStrength,         0.2f,  2.0f, 0.1f},
         };
         static const SettingItemDesc kCameraHud[] = {
             {Str::SetFreeCamAutoStart, SettingKind::Bool,        &OStimConfig::freeCamAutoOnStart,      nullptr, 0.0f, 0.0f, 0.0f},
@@ -1576,11 +1591,18 @@ private:
     }
 
     // Moves cursor normally, or jumps between divider-separated sections when Shift is held.
+    // In the last section Shift+Down jumps to the very end (total - 1); in the first section
+    // Shift+Up jumps to the very beginning (0).
     static void stepCursorSection(int& cursor, int& scroll, int total, bool up, bool down,
                                   bool shiftDown, const int* secStarts, int secCount) {
         if (total <= 0) return;
-        if (!shiftDown || (!up && !down) || secStarts == nullptr || secCount < 2) {
+        if (!shiftDown || (!up && !down)) {
             stepCursor(cursor, scroll, total, up, down);
+            return;
+        }
+        if (secStarts == nullptr || secCount < 2) {
+            cursor = down ? (total - 1) : 0;
+            clampScroll(cursor, scroll, total);
             return;
         }
         int curSec = 0;
@@ -1590,9 +1612,19 @@ private:
                 break;
             }
         }
-        if (down) curSec = (curSec + 1) % secCount;
-        else if (up) curSec = (curSec - 1 + secCount) % secCount;
-        cursor = std::clamp(secStarts[curSec], 0, total - 1);
+        if (down) {
+            if (curSec >= secCount - 1) {
+                cursor = total - 1;
+            } else {
+                cursor = std::clamp(secStarts[curSec + 1], 0, total - 1);
+            }
+        } else if (up) {
+            if (curSec <= 0) {
+                cursor = 0;
+            } else {
+                cursor = std::clamp(secStarts[curSec - 1], 0, total - 1);
+            }
+        }
         clampScroll(cursor, scroll, total);
     }
 
@@ -2639,6 +2671,25 @@ private:
             int curVal = std::clamp(c.*(desc.iField), lo, hi);
             const int stepI = std::max(1, static_cast<int>(std::lround(desc.step)));
             c.*(desc.iField) = std::clamp(curVal + d * stepI, lo, hi);
+        } else if (desc.kind == SettingKind::VoicePackFemale || desc.kind == SettingKind::VoicePackMale) {
+            const bool isFem = (desc.kind == SettingKind::VoicePackFemale);
+            const auto& opts = isFem ? view_.voicePacksFemale : view_.voicePacksMale;
+            std::string& field = isFem ? c.voicePackFemale : c.voicePackMale;
+            if (opts.size() <= 1) {
+                field = opts.empty() ? "default" : opts[0];
+            } else {
+                int curIdx = 0;
+                for (int oi = 0; oi < static_cast<int>(opts.size()); ++oi) {
+                    if (_stricmp(opts[static_cast<size_t>(oi)].c_str(), field.c_str()) == 0) {
+                        curIdx = oi;
+                        break;
+                    }
+                }
+                const int d = (dir != 0) ? dir : +1;
+                const int n = static_cast<int>(opts.size());
+                const int nextIdx = (curIdx + d + n) % n;
+                field = opts[static_cast<size_t>(nextIdx)];
+            }
         } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
             c.*(desc.bField) = !(c.*(desc.bField));
         } else if (desc.fField != nullptr) {
@@ -3156,6 +3207,7 @@ private:
         RenameCastPreset,
         DeleteCastPreset,
         SceneChar,
+        ActorVoiceVol,
         Save1to1,
         SavePlayer1to1,
         RemoveFromScene,
@@ -3168,7 +3220,7 @@ private:
         DeleteSaved,
     };
 
-    static int buildActorsRows(bool inScene, bool playerHidden, ActorsRowKind outRows[16]) {
+    static int buildActorsRows(bool inScene, bool playerHidden, ActorsRowKind outRows[18]) {
         int n = 0;
         // Top group: Scene Cast Presets (at the very top for convenience!)
         outRows[n++] = ActorsRowKind::CastPreset;
@@ -3181,6 +3233,7 @@ private:
 
         if (inScene) {
             outRows[n++] = ActorsRowKind::SceneChar;
+            outRows[n++] = ActorsRowKind::ActorVoiceVol;
             outRows[n++] = ActorsRowKind::Save1to1;
             outRows[n++] = ActorsRowKind::RemoveFromScene;
             if (playerHidden) {
@@ -3318,7 +3371,7 @@ private:
             return;
         }
 
-        ActorsRowKind rows[16];
+        ActorsRowKind rows[18];
         const int totalRows = buildActorsRows(inScene, view_.playerHiddenForScene, rows);
         int secs[3] = {0, 0, 0};
         int nSecs = 1;
@@ -3392,6 +3445,34 @@ private:
                     const int d = (dir != 0) ? dir : +1;
                     actorsMenuTargetIdx_ = (actorsMenuTargetIdx_ + d + actorCount) % actorCount;
                     updateHighlightedActorLocked();
+                }
+                break;
+
+            case ActorsRowKind::ActorVoiceVol:
+                if (inScene && actorsMenuTargetIdx_ >= 0 && actorsMenuTargetIdx_ < actorCount) {
+                    auto& act = view_.actors[static_cast<size_t>(actorsMenuTargetIdx_)];
+                    const float globalVol = act.isFemale ? view_.settings.femaleVoiceVolume : view_.settings.maleVoiceVolume;
+                    float nextVol = act.voiceVolumeOverride;
+                    if (select) {
+                        // Enter resets back to Default (use global gender volume)
+                        nextVol = -1.0f;
+                    } else if (dir != 0) {
+                        if (nextVol < 0.0f) {
+                            // Stepping from Default starts from current global volume
+                            nextVol = std::clamp(std::round((globalVol + 0.05f * static_cast<float>(dir)) * 20.0f) / 20.0f, 0.0f, 1.0f);
+                        } else if (dir < 0 && nextVol <= 0.001f) {
+                            // Stepping Left past 0% returns cleanly to Default
+                            nextVol = -1.0f;
+                        } else {
+                            nextVol = std::clamp(std::round((nextVol + 0.05f * static_cast<float>(dir)) * 20.0f) / 20.0f, 0.0f, 1.0f);
+                        }
+                    }
+                    act.voiceVolumeOverride = nextVol;
+                    UiCommand cmd{};
+                    cmd.type     = UiCommandType::SET_ACTOR_VOICE_VOLUME;
+                    cmd.intValue = actorsMenuTargetIdx_;
+                    cmd.floatArg = nextVol;
+                    pushCommand(std::move(cmd));
                 }
                 break;
 
@@ -4703,6 +4784,28 @@ private:
                     std::snprintf(val, sizeof(val), "◄ %d ►", iv);
                     vc = col::kAccentPink;
                 }
+            } else if (desc.kind == SettingKind::VoicePackFemale || desc.kind == SettingKind::VoicePackMale) {
+                const bool isFem = (desc.kind == SettingKind::VoicePackFemale);
+                const auto& opts = isFem ? view_.voicePacksFemale : view_.voicePacksMale;
+                const std::string& curPack = isFem ? c.voicePackFemale : c.voicePackMale;
+                const bool ru = (i18n::getLang() == i18n::Lang::RU);
+                if (opts.size() <= 1) {
+                    std::snprintf(val, sizeof(val), "%s", ru ? "По умолчанию (нет паков)" : "Default (no packs)");
+                    vc = col::kTextDim;
+                } else {
+                    std::string disp = curPack.empty() ? "default" : curPack;
+                    if (_stricmp(disp.c_str(), "default") == 0) {
+                        disp = ru ? "По умолчанию" : "Default";
+                        vc = col::kAccentTeal;
+                    } else if (_stricmp(disp.c_str(), "random") == 0) {
+                        disp = ru ? "Случайный" : "Random";
+                        vc = col::kAccentAmber;
+                    } else {
+                        disp = truncateUtf8(disp, 18);
+                        vc = col::kAccentPink;
+                    }
+                    std::snprintf(val, sizeof(val), "◄ %s ►", disp.c_str());
+                }
             } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
                 const bool bv = c.*(desc.bField);
                 std::snprintf(val, sizeof(val), "%s", boolTxt(bv));
@@ -5209,7 +5312,7 @@ private:
         const int  safeSaved  = (savedCount > 0) ? std::clamp(savedIdx, 0, savedCount - 1) : 0;
         const int  safeCast   = (castCount > 0)  ? std::clamp(castPresetIdx, 0, castCount - 1) : 0;
 
-        ActorsRowKind rows[16];
+        ActorsRowKind rows[18];
         const int totalRows = buildActorsRows(inScene, st.playerHiddenForScene, rows);
         clampScroll(cursor, scroll, totalRows);
 
@@ -5330,6 +5433,28 @@ private:
                     std::snprintf(val, sizeof(val), "◄ [%d/%d] %s ►",
                                   safeTarget + 1, actorCount, nm.c_str());
                     valCol = a.isFemale ? col::kAccentPink : col::kAccentBlue;
+                    break;
+                }
+
+                case ActorsRowKind::ActorVoiceVol: {
+                    lbl = tr(Str::ActorsRowVoiceVol);
+                    const ActorHudView& a = st.actors[static_cast<size_t>(safeTarget)];
+                    const float globalVol = a.isFemale ? st.settings.femaleVoiceVolume : st.settings.maleVoiceVolume;
+                    if (a.voiceVolumeOverride < 0.0f) {
+                        const int gPct = static_cast<int>(std::lround(std::clamp(globalVol, 0.0f, 1.0f) * 100.0f));
+                        std::snprintf(val, sizeof(val),
+                                      ru ? "◄ По умолчанию (%d%%) ►" : "◄ Default (%d%%) ►", gPct);
+                        valCol = col::kAccentTeal;
+                    } else if (a.voiceVolumeOverride <= 0.001f) {
+                        std::snprintf(val, sizeof(val),
+                                      ru ? "◄ Выкл (вручную) ►" : "◄ Muted (custom) ►");
+                        valCol = col::kAccentRed;
+                    } else {
+                        const int cPct = static_cast<int>(std::lround(std::clamp(a.voiceVolumeOverride, 0.0f, 1.0f) * 100.0f));
+                        std::snprintf(val, sizeof(val),
+                                      ru ? "◄ %d%% (вручную) ►" : "◄ %d%% (custom) ►", cPct);
+                        valCol = col::kAccentAmber;
+                    }
                     break;
                 }
 
@@ -5492,6 +5617,10 @@ private:
                                : "Delete the selected cast preset";
                     break;
                 case ActorsRowKind::SceneChar:       desc1 = tr(Str::ActorsDescSceneChar); break;
+                case ActorsRowKind::ActorVoiceVol:
+                    desc1 = ru ? "◄/► громкость этого персонажа (выше общей по полу) • Enter — сбросить на «По умолчанию»"
+                               : "◄/► per-actor voice volume (overrides global gender volume) • Enter — reset to Default";
+                    break;
                 case ActorsRowKind::Save1to1:        desc1 = tr(Str::ActorsDescSave1to1); break;
                 case ActorsRowKind::SavePlayer1to1:  desc1 = tr(Str::ActorsDescSavePlayer1to1); break;
                 case ActorsRowKind::RemoveFromScene: desc1 = tr(Str::ActorsDescRemoveFromScene); break;

@@ -119,8 +119,9 @@ struct ThreadActorState {
     float       stamina          = 1.0f;   // 1.0 = fresh, 0.15 = fatigued
     bool        hasExplicitLook  = false;  // true when scene JSON explicitly sets lookUp/Down/Left/Right
 
-    float            moanCooldown  = 2.0f;
-    bool             undressed     = false;
+    float            moanCooldown        = 2.0f;
+    float            voiceVolumeOverride = -1.0f;  // <0 = Default (use global gender volume), 0..1 = manual per-actor override
+    bool             undressed           = false;
     bool             vsuAutoHold   = false;  // set on explicit redress so VSU doesn't immediately re-strip
     uint32_t         strippedMask  = 0;
     vsu::ActorVsuController vsu{};
@@ -179,7 +180,8 @@ struct ActorSnapshot {
     bool        isClimaxing   = false;
     bool        isAfterglow   = false;
     float       stamina       = 1.0f;
-    bool             undressed     = false;
+    bool             undressed           = false;
+    float            voiceVolumeOverride = -1.0f;  // <0 = Default (global gender volume), 0..1 = per-actor override
     uint8_t          vsuStage      = 0;
     ActorAlign       align{};
     int              effectiveSosBend = 0;
@@ -374,6 +376,13 @@ public:
         autoModePulloutThreshold_    = std::clamp(cfg.autoModePulloutThreshold, 50.0f, 98.0f);
         moanIntervalScale_           = std::clamp(cfg.moanIntervalScale, 0.3f, 3.0f);
         enableStrokeFoley_           = cfg.enableStrokeFoley;
+    }
+
+    bool setActorVoiceVolume(int slotIndex, float vol) {
+        if (slotIndex < 0 || slotIndex >= static_cast<int>(actors_.size())) return false;
+        actors_[static_cast<size_t>(slotIndex)].voiceVolumeOverride =
+            (vol < 0.0f) ? -1.0f : std::clamp(vol, 0.0f, 1.0f);
+        return true;
     }
 
     bool start(const std::vector<Ped>& peds,
@@ -672,6 +681,9 @@ public:
         updateExcitementAndVocals(dtSec);
         if (!active_) return;
 
+        // 6a. Automatic speed progression across excitement phases up to climax
+        updateAutoSpeedByExcitement(dtSec);
+
         // 6b. VSU progressive staged undressing progression
         updateVsuProgression(dtSec);
 
@@ -756,13 +768,20 @@ public:
         return true;
     }
 
-    void setSpeed(int idx) {
+    void setSpeedInternal(int idx, bool fromUser) {
         if (!active_ || !currentNode_ || currentNode_->speeds.empty()) return;
+        if (fromUser) {
+            userOverrodeSpeedThisScene_ = true;
+        }
         const int clamped = std::clamp(idx, 0, static_cast<int>(currentNode_->speeds.size()) - 1);
         if (clamped == speedIdx_) return;
         speedIdx_ = clamped;
         startAnimationsForCurrentSpeed(true);
         publishSnapshot();
+    }
+
+    void setSpeed(int idx) {
+        setSpeedInternal(idx, true);
     }
 
     void speedUp() {
@@ -1360,11 +1379,12 @@ public:
 
     struct NewCastActorSpec {
         Ped                             ped{};
-        bool                            spawnedByOStim = true;
+        bool                            spawnedByOStim      = true;
         std::string                     customName;
         FemaleAppearance                femaleApp{};
         MaleAppearance                  maleApp{};
         std::vector<SavedCharacterExpr> exprs;
+        float                           voiceVolumeOverride = -1.0f;
     };
 
     // Atomically replaces the entire active cast with newSpecs (1..kMaxActors).
@@ -1416,6 +1436,9 @@ public:
                 sp.ped, static_cast<int>(i), sp.spawnedByOStim, sp.customName,
                 &sp.femaleApp, &sp.maleApp, sp.exprs.empty() ? nullptr : &sp.exprs,
                 static_cast<int>(i) + 1, newSpecs.size());
+            st.voiceVolumeOverride = (sp.voiceVolumeOverride < 0.0f)
+                                         ? -1.0f
+                                         : std::clamp(sp.voiceVolumeOverride, 0.0f, 1.0f);
             // Restore original pre-scene position/heading if this ped was already in the scene
             for (const auto& old : oldActors) {
                 if (old.ped == sp.ped) {
@@ -1556,6 +1579,9 @@ private:
     bool                          endOnPlayerOrgasm_           = false;
     bool                          endOnAllOrgasm_              = false;
     bool                          autoSpeedControl_            = true;
+    bool                          userOverrodeSpeedThisScene_  = false;
+    float                         sceneEntryMaxExc_            = 0.0f;
+    float                         autoSpeedCooldownSec_        = 0.0f;
     float                         autoModeAnimDurationSec_     = 20.0f;
     float                         autoModeForeplayThreshold_   = 35.0f;
     float                         autoModeForeplayDurationSec_ = 16.0f;
@@ -2327,11 +2353,11 @@ private:
         for (const SceneActionRef& ref : currentNode_->actions) {
             const ActionDef* ad = graph_->findAction(ref.type);
             if (!ad) continue;
+            // Apply actor, target, and performer roles even when ref.target == ref.actor:
+            // self-actions (malemasturbation, femalemasturbation, etc.) put stimulation/moan/fullStrip on `target`!
             applyRole(ref.actor, ad->actor);
-            if (ref.target != ref.actor) applyRole(ref.target, ad->target);
-            if (ref.performer >= 0 && ref.performer != ref.actor && ref.performer != ref.target) {
-                applyRole(ref.performer, ad->performer);
-            }
+            if (ref.target >= 0) applyRole(ref.target, ad->target);
+            if (ref.performer >= 0) applyRole(ref.performer, ad->performer);
             if (activeSoundKind_ == "none" && ad->soundKind != "none") {
                 activeSoundKind_ = ad->soundKind;
             }
@@ -2655,10 +2681,18 @@ private:
 
     void enterNode(const SceneNode* node, bool crossfade) {
         if (!node) return;
-        currentNode_        = node;
-        speedIdx_           = node->defaultSpeed;
-        phaseSec_           = 0.0f;
-        strokeFoleyAccum_   = 0.0f;
+        currentNode_                = node;
+        const int maxSpdIdx         = std::max(0, static_cast<int>(node->speeds.size()) - 1);
+        speedIdx_                   = std::clamp(node->defaultSpeed, 0, maxSpdIdx);
+        userOverrodeSpeedThisScene_ = false;
+        autoSpeedCooldownSec_       = 2.0f;
+        float maxExcNow             = 0.0f;
+        for (const auto& a : actors_) {
+            maxExcNow = std::max(maxExcNow, a.excitement);
+        }
+        sceneEntryMaxExc_           = std::clamp(maxExcNow, 0.0f, 88.0f);
+        phaseSec_                   = 0.0f;
+        strokeFoleyAccum_           = 0.0f;
         holdAutoFloorLift();  // keep the previous stage's lift until the new stage has settled
         for (ThreadActorState& a : actors_) {
             a.sosOffset         = 0;
@@ -3024,6 +3058,49 @@ private:
         }
     }
 
+    void updateAutoSpeedByExcitement(float dtSec) {
+        if (!autoSpeedControl_ || userOverrodeSpeedThisScene_) return;
+        if (!currentNode_ || currentNode_->isTransition) return;
+        const int nSpeeds = static_cast<int>(currentNode_->speeds.size());
+        if (nSpeeds <= 1) return;
+
+        float maxExc = 0.0f;
+        for (const auto& a : actors_) {
+            if (a.isClimaxing) return;
+            maxExc = std::max(maxExc, a.excitement);
+        }
+
+        if (autoSpeedCooldownSec_ > 0.0f) {
+            autoSpeedCooldownSec_ = std::max(0.0f, autoSpeedCooldownSec_ - dtSec);
+            return;
+        }
+
+        const int startIdx = std::clamp(currentNode_->defaultSpeed, 0, nSpeeds - 1);
+
+        // If excitement dropped below entry level (e.g. post-orgasm reset), rebase entry level
+        if (maxExc < sceneEntryMaxExc_ - 2.0f) {
+            sceneEntryMaxExc_ = std::clamp(maxExc, 0.0f, 88.0f);
+        }
+
+        const int steps = (nSpeeds - 1) - startIdx;
+        if (steps <= 0) return;
+
+        const float excStart = std::clamp(sceneEntryMaxExc_, 0.0f, 88.0f);
+        const float excEnd   = 95.0f;
+        const float progress = std::clamp((maxExc - excStart) / std::max(5.0f, excEnd - excStart), 0.0f, 1.0f);
+        const int   desired  = startIdx + std::clamp(
+                                              static_cast<int>(std::floor(progress * static_cast<float>(steps + 1))),
+                                              0, steps);
+
+        if (desired > speedIdx_) {
+            setSpeedInternal(speedIdx_ + 1, false);
+            autoSpeedCooldownSec_ = 2.0f;
+        } else if (desired < speedIdx_) {
+            setSpeedInternal(speedIdx_ - 1, false);
+            autoSpeedCooldownSec_ = 2.0f;
+        }
+    }
+
     void updateAutoMode(float dtSec) {
         if (!currentNode_ || !graph_ || currentNode_->isTransition) return;
 
@@ -3037,15 +3114,6 @@ private:
             avgExc += a.excitement;
         }
         if (!actors_.empty()) avgExc /= static_cast<float>(actors_.size());
-
-        // Adjust speed organically with excitement in Main stage
-        if (autoSpeedControl_ && autoStage_ == AutoModeStage::Main && currentNode_->speeds.size() > 1) {
-            const int nSpeeds = static_cast<int>(currentNode_->speeds.size());
-            const int desired = std::clamp(static_cast<int>(std::floor((maxExc / 95.0f) * nSpeeds)), 0, nSpeeds - 1);
-            if (desired > speedIdx_ && autoStageTimer_ > 5.0f) {
-                setSpeed(speedIdx_ + 1);
-            }
-        }
 
         if (autoNavTimer_ > 0.0f) return;
 
@@ -3189,7 +3257,8 @@ private:
             as.isClimaxing   = a.isClimaxing;
             as.isAfterglow   = a.isAfterglow;
             as.stamina       = a.stamina;
-            as.undressed     = a.undressed;
+            as.undressed           = a.undressed;
+            as.voiceVolumeOverride = a.voiceVolumeOverride;
             as.vsuStage      = static_cast<uint8_t>(a.vsu.currentStage);
             if (align_ && currentNode_) {
                 as.align = align_->get(comboKey_, currentNode_->id, i);

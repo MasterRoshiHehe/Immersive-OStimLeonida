@@ -232,17 +232,32 @@ inline Decision resolve(uintptr_t base, bool allowUnknown, LogFn log) {
         return r.decision;
     }
 
-    const bool cached = allowUnknown && loadCache(img, r);
+    // Same GTA VI 1.0.2.1 PE timestamp with a modified SizeOfImage (e.g. Tequila 0.7.2 or
+    // repack/shim section patches): internal struct offsets still belong to 1.0.2.1, so
+    // signature resolution is safe to enable automatically as long as all core addresses match.
+    const bool knownStampPatched = (img.stamp == kKnownStamp);
+    const bool allow             = allowUnknown || knownStampPatched;
+
+    const bool cached = allow && loadCache(img, r);
     sigscan::Match m[kIdCount];
     if (!cached) scanTable(img, r, m);
-    logResolution(r, cached ? nullptr : m, allowUnknown, log);
-    if (!allowUnknown) {
+    logResolution(r, cached ? nullptr : m, allow, log);
+    if (!allow) {
         log("[OStimGTA] sig: unknown game build refused ([Compatibility] allowSignatureResolve=false)");
     } else if (!r.featureOk(kCore)) {
         log("[OStimGTA] sig: unknown game build refused: a required skeleton address is missing");
     } else {
         if (!cached) saveCache(img, r);
-        log("[OStimGTA] sig: WARNING: running on an unknown game build; struct offsets are NOT verified");
+        if (knownStampPatched) {
+            char msg[192];
+            std::snprintf(msg, sizeof(msg),
+                          "[OStimGTA] sig: GTA VI 1.0.2.1 timestamp matches with patched image size "
+                          "(0x%08X != 0x%08X); auto-resolved via signatures",
+                          img.size, kKnownImageSize);
+            log(msg);
+        } else {
+            log("[OStimGTA] sig: WARNING: running on an unknown game build; struct offsets are NOT verified");
+        }
         r.decision = Decision::SignatureResolved;
     }
     return r.decision;

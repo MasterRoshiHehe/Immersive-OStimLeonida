@@ -703,6 +703,13 @@ enum class Str : uint16_t {
     SceneCleanActors,
     MsgActorsCleaned,
     MsgWaterWashed,
+    SetVoicePackFemale,
+    SetVoicePackMale,
+    SetFemaleVoiceVolume,
+    SetMaleVoiceVolume,
+    ActorsRowVoiceVol,
+    SetAudioLipSync,
+    SetLipSyncStrength,
 
     COUNT
 };
@@ -3323,6 +3330,97 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
      "水に入って体の跡が洗い流されました。",
      "进入水中已冲净身体痕迹。",
      "進入水中已沖淨身體痕跡。"},
+    /* SetVoicePackFemale */
+    {"Female Voice Pack",
+     "Pack Voix Féminine",
+     "Weibliches Stimmpaket",
+     "Pacchetto Voce Femminile",
+     "Paquete de Voz Femenina",
+     "Pacote de Voz Feminina",
+     "Pakiet Głosu (Kobieta)",
+     "Голосовой пак (жен.)",
+     "여성 보이스 팩",
+     "女性ボイスパック",
+     "女性语音包",
+     "女性語音包"},
+    /* SetVoicePackMale */
+    {"Male Voice Pack",
+     "Pack Voix Masculine",
+     "Männliches Stimmpaket",
+     "Pacchetto Voce Maschile",
+     "Paquete de Voz Masculina",
+     "Pacote de Voz Masculina",
+     "Pakiet Głosu (Mężczyzna)",
+     "Голосовой пак (муж.)",
+     "남성 보이스 팩",
+     "男性ボイスパック",
+     "男性语音包",
+     "男性語音包"},
+    /* SetFemaleVoiceVolume */
+    {"Female Voice Volume",
+     "Volume Voix Féminines",
+     "Lautstärke Weibliche Stimmen",
+     "Volume Voci Femminili",
+     "Volumen Voces Femeninas",
+     "Volume Vozes Femininas",
+     "Głośność Głosów Kobiecych",
+     "Громкость женских голосов",
+     "여성 보이스 볼륨",
+     "女性ボイス音量",
+     "女性语音音量",
+     "女性語音音量"},
+    /* SetMaleVoiceVolume */
+    {"Male Voice Volume",
+     "Volume Voix Masculines",
+     "Lautstärke Männliche Stimmen",
+     "Volume Voci Maschili",
+     "Volumen Voces Masculinas",
+     "Volume Vozes Masculinas",
+     "Głośność Głosów Męskich",
+     "Громкость мужских голосов",
+     "남성 보이스 볼륨",
+     "男性ボイス音量",
+     "男性语音音量",
+     "男性語音音量"},
+    /* ActorsRowVoiceVol */
+    {"Voice Volume",
+     "Volume de la voix",
+     "Stimmlautstärke",
+     "Volume voce",
+     "Volumen de voz",
+     "Volume da voz",
+     "Głośność głosu",
+     "Громкость голоса",
+     "보이스 볼륨",
+     "ボイス音量",
+     "语音音量",
+     "語音音量"},
+    /* SetAudioLipSync */
+    {"Audio Mouth Lip-Sync",
+     "Synchro Labiale Audio",
+     "Audio-Lippensynchronisation",
+     "Lip-Sync Audio Bocca",
+     "Sincronización Labial Audio",
+     "Sincronia Labial de Áudio",
+     "Synchronizacja Ust z Audio",
+     "Липсинк рта по аудио",
+     "오디오 입술 싱크",
+     "音声リップシンク",
+     "音频嘴部口型同步",
+     "音訊嘴部口型同步"},
+    /* SetLipSyncStrength */
+    {"Lip-Sync Strength",
+     "Intensité Synchro Labiale",
+     "Lippensync-Stärke",
+     "Intensità Lip-Sync",
+     "Intensidad de Lip-Sync",
+     "Intensidade da Sincronia Labial",
+     "Siła Synchronizacji Ust",
+     "Сила липсинка рта",
+     "립싱크 강도",
+     "リップシンク強度",
+     "口型同步强度",
+     "口型同步強度"},
 };
 
 static_assert(sizeof(kTable) / sizeof(kTable[0]) == kStrCount, "kTable row count mismatch");
@@ -3494,6 +3592,9 @@ inline const char* settingDesc(Str id) {
         case Str::SetClimaxSlowMo:
             return ru ? "Плавное кинематографичное замедление анимации на пике оргазма."
                       : "Subtle cinematic animation slow-motion during climax peak.";
+        case Str::SetAutoSpeedControl:
+            return ru ? "Автоматически повышает скорость сцены по фазам возбуждения до климакса (отключается в текущей сцене, если переключить вручную)."
+                      : "Automatically ramps scene speed across excitement phases up to climax (disabled for the current scene if you change speed manually).";
         case Str::SetAutoPullout:
             return ru ? "В авто-режиме сам переходит на финиш снаружи перед оргазмом."
                       : "In Auto-Mode, automatically switches to a pullout finish near climax.";
@@ -3512,6 +3613,24 @@ inline const char* settingDesc(Str id) {
         case Str::SetAutoEyeContact:
             return ru ? "Актёры сами смотрят друг другу в глаза (и в камеру в режиме POV)."
                       : "Actors automatically make eye contact (and look at you in POV).";
+        case Str::SetVoicePackFemale:
+            return ru ? "Выбор женского голосового пака (папки в OStimGTA\\sounds\\voices\\<Имя>)."
+                      : "Select female voice addon pack (drop WAV folders into OStimGTA\\sounds\\voices\\<Name>).";
+        case Str::SetVoicePackMale:
+            return ru ? "Выбор мужского голосового пака (папки в OStimGTA\\sounds\\voices\\<Имя>)."
+                      : "Select male voice addon pack (drop WAV folders into OStimGTA\\sounds\\voices\\<Name>).";
+        case Str::SetFemaleVoiceVolume:
+            return ru ? "Общая громкость женских голосов (перекрывается индивидуальной настройкой в «Персонажи сцены»)."
+                      : "Global female voice volume (overridden by per-actor volume in Scene Characters).";
+        case Str::SetMaleVoiceVolume:
+            return ru ? "Общая громкость мужских голосов (перекрывается индивидуальной настройкой в «Персонажи сцены»)."
+                      : "Global male voice volume (overridden by per-actor volume in Scene Characters).";
+        case Str::SetAudioLipSync:
+            return ru ? "Синхронизирует движение челюсти и губ актёров с реальной звуковой волной голоса."
+                      : "Syncs actor jaw and lip movement in real time to the playing vocal audio waveform.";
+        case Str::SetLipSyncStrength:
+            return ru ? "Множитель амплитуды открытия рта и артикуляции губ при аудио-липсинке."
+                      : "Multiplier for mouth opening and lip articulation driven by vocal audio lip-sync.";
         case Str::SetFreeCamOrbit:
             return ru ? "Свободная камера крутится вокруг сцены вместо свободного полёта (Tab — перекл.)."
                       : "FreeCam orbits around the scene instead of free-fly (Tab toggles).";

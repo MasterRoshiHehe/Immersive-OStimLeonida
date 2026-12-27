@@ -30,6 +30,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -172,6 +173,102 @@ class ReferencePack:
     @property
     def repo(self) -> str:
         return self.repos[0] if self.repos else ""
+
+
+@dataclass(frozen=True)
+class AudioReferencePack:
+    """Read-only directory entry for popular OStim / PPA voice & sound packs."""
+    pack_id: str
+    display_en: str
+    display_ru: str
+    tier: int                              # 1 open-source GitHub, 2 popular Nexus/LL community pack
+    repo: str = ""                         # GitHub owner/name (if hosted on GitHub)
+    page_url: str = ""                     # Nexus Mods / LoversLab URL
+    note_ru: str = ""
+    note_en: str = ""
+    tag_ru: str = ""
+    tag_en: str = ""
+
+
+AUDIO_REFERENCE_PACKS: List[AudioReferencePack] = [
+    AudioReferencePack(
+        pack_id="OSound",
+        display_en="OSound (Sairion350)",
+        display_ru="OSound (Sairion350)",
+        tier=1,
+        repo="Sairion350/OSound",
+        note_ru="Открытый звуковой модуль OStim (GPL-3.0) — поцелуи (kiss) и базовые звуковые эффекты",
+        note_en="Open-source OStim sound module (GPL-3.0) — kiss vocal clips & foley SFX",
+        tag_ru="GitHub · GPL-3.0",
+        tag_en="GitHub · GPL-3.0",
+    ),
+    AudioReferencePack(
+        pack_id="OSSO",
+        display_en="OStim Standalone Sound Overhaul (OSSO)",
+        display_ru="OStim Standalone Sound Overhaul (OSSO)",
+        tier=2,
+        page_url="https://www.nexusmods.com/skyrimspecialedition/mods/120663",
+        note_ru="Топ-1 звуковой оверхол для OStim SA — стоны, оргазмы, дыхание и фоли-эффекты",
+        note_en="#1 OStim SA sound overhaul — realistic moans, climaxes, breathing & foley",
+        tag_ru="Nexus Mods · Хит",
+        tag_en="Nexus Mods · Top",
+    ),
+    AudioReferencePack(
+        pack_id="PPA_Voice_Packs",
+        display_en="PPA Voice Packs (Kelly / Vaelira / Elowen — Nexus Search)",
+        display_ru="Голосовые паки PPA (Kelly / Vaelira / Elowen — поиск Nexus)",
+        tier=2,
+        page_url="https://www.nexusmods.com/games/skyrimspecialedition/mods?keyword=PPA+voice",
+        note_ru="Популярные PPA-озвучки для OStim/SexLab — скачайте архив и импортируйте кнопкой «Из архива…»",
+        note_en="Popular PPA voice addons for OStim/SexLab — download archive & import via «From archive…»",
+        tag_ru="Nexus · PPA",
+        tag_en="Nexus · PPA",
+    ),
+    AudioReferencePack(
+        pack_id="SOSVoicePack",
+        display_en="Simply Open Source Voice Pack (SOSVoicePack)",
+        display_ru="Simply Open Source Voice Pack (SOSVoicePack)",
+        tier=2,
+        page_url="https://www.nexusmods.com/skyrimspecialedition/mods/92904",
+        note_ru="Открытый набор голосовых ассетов для Skyrim (свободное использование)",
+        note_en="Open-source voice resource pack for Skyrim (free to use & repurpose)",
+        tag_ru="Nexus · Open",
+        tag_en="Nexus · Open",
+    ),
+    AudioReferencePack(
+        pack_id="DBVO_Studio",
+        display_en="DBVO Studio (OStim / PPA Voice Pack Builder)",
+        display_ru="DBVO Studio (конструктор голосовых паков OStim / PPA)",
+        tier=2,
+        page_url="https://www.nexusmods.com/skyrimspecialedition/mods/196485",
+        note_ru="Генерация кастомных ИИ-голосов и голосовых паков для OStim / PPA (.wav)",
+        note_en="Generate custom AI voice packs for OStim & PPA workflows (.wav)",
+        tag_ru="Nexus · Инструмент",
+        tag_en="Nexus · Tool",
+    ),
+    AudioReferencePack(
+        pack_id="Nexus_OStim_Audio_Search",
+        display_en="Browse More OStim Voice & Sound Packs (Nexus Mods)",
+        display_ru="Ещё голосовые и звуковые паки OStim (поиск Nexus Mods)",
+        tier=2,
+        page_url="https://www.nexusmods.com/games/skyrimspecialedition/mods?keyword=ostim+voice",
+        note_ru="Скачайте любой архив (.zip / .7z / .bsa) и импортируйте кнопкой «Из архива…» выше",
+        note_en="Download any archive (.zip / .7z / .bsa) and import it with «From archive…» above",
+        tag_ru="Каталог Nexus",
+        tag_en="Nexus Catalog",
+    ),
+    AudioReferencePack(
+        pack_id="LL_Audio_Catalog",
+        display_en="Browse Community Voice Packs (LoversLab Audio)",
+        display_ru="Голосовые паки сообщества (раздел Audio на LoversLab)",
+        tier=2,
+        page_url="https://www.loverslab.com/files/category/166-audio/",
+        note_ru="Популярные паки стонов и озвучки (Skyrim / OStim / SexLab) — импорт через «Из архива…»",
+        note_en="Popular moan & voice packs (Skyrim / OStim / SexLab) — import via «From archive…»",
+        tag_ru="Каталог LL",
+        tag_en="LL Catalog",
+    ),
+]
 
 
 # Short per-pack note for PACK_CATALOG entries (OStim base).
@@ -569,6 +666,399 @@ def stale_packs_present(mods_dir: str) -> Set[str]:
 
 
 # ---------------------------------------------------------------------------
+# Custom Voice Pack Discovery, Classification & Importer
+# ---------------------------------------------------------------------------
+
+VOICE_AUDIO_EXTS = {".wav", ".mp3", ".ogg", ".flac", ".xwm", ".fuz"}
+
+
+def _count_wavs_in_tree(root_dir: str) -> Tuple[int, int, int]:
+    """Returns (female_wavs, male_wavs, total_wavs) under a voicepack or sounds/actor folder."""
+    fem = male = tot = 0
+    if not root_dir or not os.path.isdir(root_dir):
+        return (0, 0, 0)
+    for cur, _dirs, files in os.walk(root_dir):
+        rel_low = os.path.relpath(cur, root_dir).replace("\\", "/").lower()
+        parts = [p for p in rel_low.split("/") if p and p != "."]
+        for fn in files:
+            if not fn.lower().endswith(".wav"):
+                continue
+            tot += 1
+            fn_low = fn.lower()
+            is_m = ("male" in parts and "female" not in parts) or (
+                "female" not in parts and (re.search(r"(^|[_\-\s])(male|man|boy)([_\-\s\.]|$)", fn_low) is not None)
+            )
+            if is_m:
+                male += 1
+            else:
+                fem += 1
+    return (fem, male, tot)
+
+
+def list_installed_voice_packs(mods_dir: str) -> List[Dict[str, object]]:
+    """Lists custom voice packs installed under `<mods>/OStimGTA/sounds/voices/<PackName>`."""
+    out: List[Dict[str, object]] = []
+    if not mods_dir:
+        return out
+    voices_root = os.path.join(mods_dir, "OStimGTA", "sounds", "voices")
+    if not os.path.isdir(voices_root):
+        return out
+    try:
+        entries = sorted(os.listdir(voices_root), key=lambda s: s.lower())
+    except OSError:
+        return out
+    for name in entries:
+        full = os.path.join(voices_root, name)
+        if not os.path.isdir(full):
+            continue
+        if name.lower() in ("default", "random"):
+            continue
+        fem, male, tot = _count_wavs_in_tree(full)
+        out.append({"name": name, "path": full, "female": fem, "male": male, "total": tot})
+    return out
+
+
+_VOICE_SFX_SKIP_TOKENS = {
+    "fap", "hj", "handjob", "rub", "sheet", "sheets", "slap", "spank",
+    "thrust", "thrustmassive", "thrustwide", "pen", "touch", "wet", "slosh",
+    "sexslosh", "moist", "suck_wet", "bjexit", "pullout", "cumshot", "squirt",
+    "heartbeat", "bed", "creak", "cloth", "music", "bgm", "track", "soundtrack",
+    "ost", "debug", "ambience", "ambient", "foley", "effects", "sfx", "fxsex",
+    "fxoral", "suck", "sucking", "slurp", "gulp", "spit",
+}
+_VOICE_VOCAL_TOKENS = {
+    "moan", "moans", "moaning", "groan", "groans", "sigh", "pant", "gasp",
+    "whimper", "breath", "breathe", "breathing", "climax", "orgasm", "orgasms",
+    "muffled", "muffle", "gagged", "gag", "kiss", "kissing", "smooch",
+    "laugh", "giggle", "chuckle", "voice", "voices", "vocal", "vocals",
+    "mild", "hot", "intense", "soft", "loud", "pleasure",
+}
+
+
+def classify_voice_audio_relpath(rel_path: str) -> Optional[Tuple[str, str]]:
+    """Maps an audio file's relative path inside an archive to (category, gender_subdir),
+    or None if the file is clearly non-vocal foley / SFX / BGM.
+
+    Returns e.g. ('moan', 'female'), ('climax', 'male'), ('moan_muffled', 'female'),
+    ('moan_intense', 'female'), ('kiss', ''), ('laugh', ''), or None.
+    """
+    norm = rel_path.replace("\\", "/").lower()
+    # Split camelCase / digits glued to words (e.g. 'moanfemale_0', 'SexSlosh14')
+    tokens = [t for t in re.split(r"[/_\-\s\.()\[\]]+", norm) if t]
+    # Also expand common glued prefixes/suffixes like moanfemale, climaxmale, sexslosh14
+    expanded: List[str] = []
+    for t in tokens:
+        expanded.append(t)
+        t_alpha = re.sub(r"\d+$", "", t)
+        if t_alpha and t_alpha != t:
+            expanded.append(t_alpha)
+        for sub in ("female", "male", "moan", "climax", "orgasm", "muffled", "intense", "kiss", "laugh"):
+            if t_alpha.startswith(sub) and len(t_alpha) > len(sub):
+                expanded.append(sub)
+                expanded.append(t_alpha[len(sub):])
+            elif t_alpha.endswith(sub) and len(t_alpha) > len(sub):
+                expanded.append(t_alpha[:-len(sub)])
+                expanded.append(sub)
+            elif sub in ("female", "male", "moan") and sub in t_alpha and len(t_alpha) > len(sub):
+                expanded.append(sub)
+    tok_set = set(expanded)
+
+    # Standalone non-gendered vocal events
+    if tok_set & {"kiss", "smooch", "kissing"}:
+        return ("kiss", "")
+    if tok_set & {"laugh", "giggle", "chuckle"}:
+        return ("laugh", "")
+
+    # Skip non-vocal foley / SFX / BGM unless an explicit vocal cue is also present
+    if (tok_set & _VOICE_SFX_SKIP_TOKENS) and not (tok_set & _VOICE_VOCAL_TOKENS):
+        return None
+
+    # Gender detection (default female unless explicitly male)
+    has_female = bool(tok_set & {"female", "fem", "woman", "girl", "f", "f1", "f2", "f3", "lucia"})
+    has_male = bool(tok_set & {"male", "man", "guy", "boy", "m", "m1", "m2", "m3", "jason"})
+    gender = "male" if (has_male and not has_female) else "female"
+
+    # Category detection
+    if tok_set & {"climax", "orgasm", "orgasms", "cum", "cumming", "finish", "peak"}:
+        return ("climax", gender)
+    if tok_set & {"muffled", "muffle", "gagged", "gag", "oral", "bj", "blowjob", "deepthroat", "dt"}:
+        return ("moan_muffled", gender)
+    if tok_set & {"intense", "fast", "hard", "high", "loud", "heavy", "rough", "strong", "hot", "wild", "speed3", "speed4"}:
+        return ("moan_intense", gender)
+    return ("moan", gender)
+
+
+def extract_xwm_from_fuz(fuz_bytes: bytes) -> Optional[bytes]:
+    """Extracts the embedded XWM audio stream from a Skyrim .fuz container (FUZE magic)."""
+    if len(fuz_bytes) < 12 or fuz_bytes[:4] != b"FUZE":
+        return None
+    lip_size = int.from_bytes(fuz_bytes[8:12], "little")
+    xwm_off = 12 + lip_size
+    if xwm_off >= len(fuz_bytes):
+        return None
+    return fuz_bytes[xwm_off:]
+
+
+def extract_audio_from_bsa(
+    bsa_path: str,
+    out_dir: str,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> int:
+    """Pure-Python extractor for audio files inside Skyrim LE (v104) / SE (v105) .bsa archives.
+
+    Extracts only files with extensions in VOICE_AUDIO_EXTS. Supports uncompressed and
+    zlib-compressed records (plus LZ4 when optional `lz4.block` is available).
+    """
+    import struct
+    import zlib
+
+    extracted = 0
+    try:
+        with open(bsa_path, "rb") as f:
+            hdr = f.read(36)
+            if len(hdr) < 36 or hdr[:4] != b"BSA\x00":
+                return 0
+            version, offset, archive_flags, folder_count, file_count, _tfl, _tfn, _fflags = struct.unpack(
+                "<8I", hdr[4:36]
+            )
+            if version not in (103, 104, 105) or offset < 36:
+                return 0
+
+            default_compressed = bool(archive_flags & 0x4)
+            embed_names = bool(archive_flags & 0x100)
+            f.seek(offset)
+
+            # Folder records: v104 = 16 bytes (hash:8, count:4, offset:4), v105 = 24 bytes (hash:8, count:4, pad:4, offset:8)
+            folders: List[Tuple[int, int]] = []
+            for _ in range(folder_count):
+                if version == 105:
+                    _h, cnt, _pad, _foff = struct.unpack("<QIIQ", f.read(24))
+                else:
+                    _h, cnt, _foff = struct.unpack("<QII", f.read(16))
+                folders.append((cnt, _foff))
+
+            # File record blocks (folder name bzstring + cnt * 16-byte file records)
+            entries: List[Tuple[str, int, int]] = []  # (folder_name, raw_size_field, data_offset)
+            for cnt, _foff in folders:
+                name_len_b = f.read(1)
+                if not name_len_b:
+                    break
+                name_len = name_len_b[0]
+                folder_name = f.read(name_len).rstrip(b"\x00").decode("utf-8", "replace")
+                for _ in range(cnt):
+                    _fh, fsize, fdata_off = struct.unpack("<QII", f.read(16))
+                    entries.append((folder_name, fsize, fdata_off))
+
+            # File name block: null-terminated strings matching entries order
+            file_names: List[str] = []
+            buf = b""
+            while len(file_names) < len(entries):
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\x00" in buf and len(file_names) < len(entries):
+                    nm, buf = buf.split(b"\x00", 1)
+                    file_names.append(nm.decode("utf-8", "replace"))
+
+            lz4_mod = None
+            if version == 105:
+                try:
+                    import lz4.block as _lz4  # type: ignore
+                    lz4_mod = _lz4
+                except Exception:
+                    lz4_mod = None
+
+            for idx, (folder_name, raw_size, data_off) in enumerate(entries):
+                if idx >= len(file_names):
+                    break
+                fname = file_names[idx]
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in VOICE_AUDIO_EXTS:
+                    continue
+                is_comp = default_compressed ^ bool(raw_size & 0x40000000)
+                rec_size = raw_size & 0x3FFFFFFF
+                if rec_size == 0:
+                    continue
+                f.seek(data_off)
+                if embed_names:
+                    nl_b = f.read(1)
+                    if not nl_b:
+                        continue
+                    nl = nl_b[0]
+                    f.seek(nl, os.SEEK_CUR)
+                    rec_size = max(0, rec_size - (1 + nl))
+                if is_comp:
+                    orig_size_b = f.read(4)
+                    if len(orig_size_b) < 4:
+                        continue
+                    orig_size = struct.unpack("<I", orig_size_b)[0]
+                    comp_data = f.read(max(0, rec_size - 4))
+                    try:
+                        if version == 105:
+                            if lz4_mod is not None:
+                                raw_data = lz4_mod.decompress(comp_data, uncompressed_size=orig_size)
+                            else:
+                                raw_data = zlib.decompress(comp_data)
+                        else:
+                            raw_data = zlib.decompress(comp_data)
+                    except Exception:
+                        continue
+                else:
+                    raw_data = f.read(rec_size)
+
+                rel_out = os.path.join(folder_name.replace("\\", os.sep).lstrip(os.sep), fname)
+                abs_out = os.path.join(out_dir, rel_out)
+                os.makedirs(os.path.dirname(abs_out), exist_ok=True)
+                with open(abs_out, "wb") as outf:
+                    outf.write(raw_data)
+                extracted += 1
+    except Exception as exc:
+        if log_cb:
+            log_cb(f"[Voice] BSA extract failed for {os.path.basename(bsa_path)}: {exc}")
+    return extracted
+
+
+def _is_standard_pcm16_wav(wav_path: str) -> bool:
+    """Returns True if `wav_path` is a standard RIFF PCM 16-bit WAV directly readable by OStimGTA."""
+    try:
+        with open(wav_path, "rb") as f:
+            hdr = f.read(44)
+        if len(hdr) < 44 or hdr[:4] != b"RIFF" or hdr[8:12] != b"WAVE":
+            return False
+        # Quick scan for 'fmt ' chunk
+        with open(wav_path, "rb") as f:
+            data = f.read(512)
+        pos = 12
+        while pos + 8 <= len(data):
+            cid = data[pos:pos + 4]
+            csz = int.from_bytes(data[pos + 4:pos + 8], "little")
+            if cid == b"fmt " and pos + 24 <= len(data):
+                fmt_tag = int.from_bytes(data[pos + 8:pos + 10], "little")
+                bits = int.from_bytes(data[pos + 22:pos + 24], "little")
+                return fmt_tag == 1 and bits == 16
+            pos += 8 + csz + (csz & 1)
+    except OSError:
+        return False
+    return False
+
+
+def install_voice_pack_from_dir(
+    src_dir: str,
+    mods_dir: str,
+    pack_name: str,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> Tuple[int, int, str]:
+    """Copies/converts audio files from `src_dir` into `<mods>/OStimGTA/sounds/voices/<pack_name>`.
+
+    Supports loose .wav/.mp3/.ogg/.flac/.xwm/.fuz files as well as Skyrim .bsa archives.
+    Skips non-vocal foley/SFX/BGM files so they do not pollute voice packs.
+    Returns (installed_wav_count, skipped_non_wav_count, dest_pack_dir).
+    """
+    safe_name = re.sub(r"[^A-Za-z0-9 _-]+", "_", pack_name).strip(" _-") or "CustomVoice"
+    dest_root = os.path.join(mods_dir, "OStimGTA", "sounds", "voices", safe_name)
+    os.makedirs(dest_root, exist_ok=True)
+
+    # Unpack any Skyrim .bsa archives found in src_dir into a sibling temp folder
+    bsa_tmp_dir: Optional[str] = None
+    scan_roots = [src_dir]
+    for cur, _dirs, files in os.walk(src_dir):
+        for fn in sorted(files):
+            if fn.lower().endswith(".bsa"):
+                if bsa_tmp_dir is None:
+                    bsa_tmp_dir = tempfile.mkdtemp(prefix="ostimgta_bsa_")
+                    scan_roots.append(bsa_tmp_dir)
+                n_bsa = extract_audio_from_bsa(os.path.join(cur, fn), bsa_tmp_dir, log_cb=log_cb)
+                if log_cb and n_bsa > 0:
+                    log_cb(f"[Voice] Extracted {n_bsa} audio file(s) from {fn}")
+
+    ffmpeg_exe = shutil.which("ffmpeg")
+    installed = 0
+    skipped = 0
+    seen_names: Dict[str, int] = {}
+
+    try:
+        for scan_root in scan_roots:
+            for cur, _dirs, files in os.walk(scan_root):
+                for fn in sorted(files):
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext not in VOICE_AUDIO_EXTS:
+                        continue
+                    src_path = os.path.join(cur, fn)
+                    rel_path = os.path.relpath(src_path, scan_root)
+                    classified = classify_voice_audio_relpath(rel_path)
+                    if classified is None:
+                        continue  # Non-vocal foley / SFX / BGM
+                    cat, gender = classified
+                    sub_dir = os.path.join(dest_root, cat, gender) if gender else os.path.join(dest_root, cat)
+                    os.makedirs(sub_dir, exist_ok=True)
+
+                    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(fn)[0]).strip("_-") or "clip"
+                    key = f"{sub_dir.lower()}|{stem.lower()}"
+                    idx = seen_names.get(key, 0)
+                    seen_names[key] = idx + 1
+                    out_fn = f"{stem}.wav" if idx == 0 else f"{stem}_{idx}.wav"
+                    out_path = os.path.join(sub_dir, out_fn)
+
+                    if ext == ".wav" and (_is_standard_pcm16_wav(src_path) or not ffmpeg_exe):
+                        try:
+                            shutil.copy2(src_path, out_path)
+                            installed += 1
+                        except OSError as exc:
+                            if log_cb:
+                                log_cb(f"[Voice] Copy failed for {fn}: {exc}")
+                        continue
+
+                    if not ffmpeg_exe:
+                        skipped += 1
+                        continue
+
+                    tmp_in = src_path
+                    cleanup_tmp: Optional[str] = None
+                    try:
+                        if ext == ".fuz":
+                            with open(src_path, "rb") as ff:
+                                xwm = extract_xwm_from_fuz(ff.read())
+                            if not xwm:
+                                skipped += 1
+                                continue
+                            cleanup_tmp = out_path + ".tmp.xwm"
+                            with open(cleanup_tmp, "wb") as tf:
+                                tf.write(xwm)
+                            tmp_in = cleanup_tmp
+
+                        proc = subprocess.run(
+                            [ffmpeg_exe, "-y", "-hide_banner", "-loglevel", "error",
+                             "-i", tmp_in, "-acodec", "pcm_s16le", "-ar", "44100", out_path],
+                            capture_output=True,
+                            timeout=30,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        if proc.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) >= 44:
+                            installed += 1
+                        else:
+                            skipped += 1
+                    except Exception:
+                        skipped += 1
+                    finally:
+                        if cleanup_tmp and os.path.isfile(cleanup_tmp):
+                            try:
+                                os.remove(cleanup_tmp)
+                            except OSError:
+                                pass
+    finally:
+        if bsa_tmp_dir and os.path.isdir(bsa_tmp_dir):
+            shutil.rmtree(bsa_tmp_dir, ignore_errors=True)
+
+    if installed == 0 and os.path.isdir(dest_root):
+        try:
+            shutil.rmtree(dest_root, ignore_errors=True)
+        except OSError:
+            pass
+    return (installed, skipped, dest_root)
+
+
+# ---------------------------------------------------------------------------
 # Bilingual Strings (RU / EN)
 # ---------------------------------------------------------------------------
 
@@ -684,6 +1174,31 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "support_close": "Закрыть",
         "support_switch_to_en": "Зарубежная карта? Переключить на EN-ссылку",
         "support_switch_to_ru": "Карта РФ (₽)? Переключить на RU-ссылку",
+        "tab_anims": "Анимации",
+        "tab_audio": "Аудио и голоса",
+        "audio_imp_label": "Импорт голосового пака (GitHub):",
+        "audio_imp_archive": "Из архива (.zip/.7z/.bsa/.wav)…",
+        "audio_open_voices": "Папка voices ↗",
+        "audio_tier_installed": "Установленные голосовые паки (sounds\\voices\\)",
+        "audio_tier_installed_sub": "Выбираются в игре: Настройки → Аудио и мимика → Голосовой пак (жен./муж.). Аудио-липсинк работает автоматически.",
+        "audio_tier_gh": "Открытые аудио-репозитории (GitHub · 1 клик)",
+        "audio_tier_gh_sub": "Нажмите «Установить» — установщик сам скачает и сконвертирует пак в sounds\\voices\\.",
+        "audio_tier_pop": "Популярные голосовые и звуковые паки (Nexus Mods / LoversLab)",
+        "audio_tier_pop_sub": "Скачайте архив со страницы мода и нажмите «Из архива…» — установщик сам разложит WAV (и распакует BSA / конвертирует MP3, OGG, XWM, FUZ при наличии ffmpeg).",
+        "audio_default_name": "OStimNG Базовая озвучка (по умолчанию)",
+        "audio_default_note": "Встроенные стоны, оргазмы и фоли-эффекты OStimGTA",
+        "audio_clips_fmt": "Ж: {f}  •  М: {m}  •  Всего: {tot} WAV",
+        "audio_btn_install": "⬇ Установить",
+        "audio_btn_open": "↗ Открыть страницу",
+        "audio_tip_open": "Открыть страницу пака в браузере",
+        "audio_tip_remove": "Удалить голосовой пак из sounds\\voices\\",
+        "audio_confirm_remove_title": "Удалить голосовой пак?",
+        "audio_confirm_remove_body": "Удалить голосовой пак «{name}» из папки игры (mods\\OStimGTA\\sounds\\voices\\{name})?",
+        "audio_removed": "Голосовой пак «{name}» удалён.",
+        "audio_import_ok": "Голосовой пак «{name}» установлен ({count} WAV).",
+        "audio_import_ok_skip": "Голосовой пак «{name}» установлен ({count} WAV, пропущено {skipped} без ffmpeg).",
+        "audio_import_empty": "{name}: не найдено подходящих аудиофайлов (.wav/.mp3/.ogg/.xwm/.fuz).",
+        "audio_import_need_ffmpeg": "{name}: найдены только не-WAV файлы ({skipped} шт.), а ffmpeg не установлен. Установите ffmpeg в PATH или используйте .wav.",
     },
     "en": {
         "subtitle": "Animation Pack Installer & Manager for GTA (VODKA / Larp / VIctory)",
@@ -796,6 +1311,31 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "support_close": "Close",
         "support_switch_to_en": "International card? Switch to EN link",
         "support_switch_to_ru": "Russian card (₽)? Switch to RU link",
+        "tab_anims": "Animations",
+        "tab_audio": "Audio & Voices",
+        "audio_imp_label": "Import voice pack (GitHub):",
+        "audio_imp_archive": "From archive (.zip/.7z/.bsa/.wav)…",
+        "audio_open_voices": "Voices folder ↗",
+        "audio_tier_installed": "Installed Voice Packs (sounds\\voices\\)",
+        "audio_tier_installed_sub": "Select in-game: Settings → Audio & Facial → Female/Male Voice Pack. Real-time Audio Lip-Sync works automatically.",
+        "audio_tier_gh": "Open-Source Audio Repositories (GitHub · 1-Click)",
+        "audio_tier_gh_sub": "Click Install to automatically download and convert the pack into sounds\\voices\\.",
+        "audio_tier_pop": "Popular Voice & Sound Packs (Nexus Mods / LoversLab)",
+        "audio_tier_pop_sub": "Download the archive from the mod page and click «From archive…» — the installer auto-sorts WAVs (and unpacks BSA / converts MP3, OGG, XWM, FUZ if ffmpeg is installed).",
+        "audio_default_name": "OStimNG Base Audio (Default)",
+        "audio_default_note": "Built-in OStimGTA moans, climaxes & stroke foley",
+        "audio_clips_fmt": "F: {f}  •  M: {m}  •  Total: {tot} WAV",
+        "audio_btn_install": "⬇ Install",
+        "audio_btn_open": "↗ Open page",
+        "audio_tip_open": "Open pack page in browser",
+        "audio_tip_remove": "Delete voice pack from sounds\\voices\\",
+        "audio_confirm_remove_title": "Remove voice pack?",
+        "audio_confirm_remove_body": "Delete voice pack \"{name}\" from the game folder (mods\\OStimGTA\\sounds\\voices\\{name})?",
+        "audio_removed": "Voice pack \"{name}\" removed.",
+        "audio_import_ok": "Voice pack \"{name}\" installed ({count} WAV).",
+        "audio_import_ok_skip": "Voice pack \"{name}\" installed ({count} WAV, skipped {skipped} without ffmpeg).",
+        "audio_import_empty": "{name}: no supported audio files found (.wav/.mp3/.ogg/.xwm/.fuz).",
+        "audio_import_need_ffmpeg": "{name}: only non-WAV files found ({skipped}), and ffmpeg is not installed. Add ffmpeg to PATH or use .wav files.",
     },
 }
 
@@ -1503,6 +2043,8 @@ class OStimLauncherApp:
         self.imported: Set[str] = {p.pack_id for p in PACK_CATALOG if p.required or p.generic}
         self.import_var = tk.StringVar(value="")
         self.import_busy = False
+        self.active_tab = "animations"
+        self.audio_import_var = tk.StringVar(value="")
         for _r in load_imported_packs():
             if _r.get("archive"):
                 self.local_archives[str(_r["pack_id"])] = str(_r["archive"])
@@ -1772,7 +2314,7 @@ class OStimLauncherApp:
         self.lbl_asi_status = tk.Label(asi_box, text="", bg=BG_CARD, fg=TEXT_SECONDARY, font=("Segoe UI", 9))
         self.lbl_asi_status.pack(side="left")
 
-        # ---- Section 2: Animation Packs ----
+        # ---- Section 2: Tabbed Pack Manager (Animations | Audio & Voices) ----
         card2 = tk.Frame(outer, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10)
         card2.pack(fill="both", expand=True, pady=(0, 10))
 
@@ -1780,7 +2322,24 @@ class OStimLauncherApp:
         sec2_top.pack(fill="x", pady=(0, 8))
 
         self.lbl_sec2 = tk.Label(sec2_top, text="", bg=BG_CARD, fg=TEXT_PRIMARY, font=("Segoe UI Semibold", 10))
-        self.lbl_sec2.pack(side="left")
+        self.lbl_sec2.pack(side="left", padx=(0, 14))
+
+        tab_bar = tk.Frame(sec2_top, bg=BG_CARD)
+        tab_bar.pack(side="left")
+
+        self.btn_tab_anims = tk.Button(
+            tab_bar, text="", command=lambda: self._switch_tab("animations"),
+            bg=ACCENT, fg="#FFFFFF", activebackground=ACCENT_HOVER, activeforeground="#FFFFFF",
+            relief="flat", bd=0, padx=12, pady=3, cursor="hand2", font=("Segoe UI Semibold", 9),
+        )
+        self.btn_tab_anims.pack(side="left", padx=(0, 6))
+
+        self.btn_tab_audio = tk.Button(
+            tab_bar, text="", command=lambda: self._switch_tab("audio"),
+            bg=BG_CARD_ALT, fg=TEXT_PRIMARY, activebackground="#30364D", activeforeground="#FFFFFF",
+            relief="flat", bd=0, padx=12, pady=3, cursor="hand2", font=("Segoe UI Semibold", 9),
+        )
+        self.btn_tab_audio.pack(side="left")
 
         preset_box = tk.Frame(sec2_top, bg=BG_CARD)  # presets hidden: packs are added through the importer
         self.btn_preset_base = self._make_btn(preset_box, "", lambda: self._apply_preset("base"), small=True)
@@ -1790,8 +2349,12 @@ class OStimLauncherApp:
         self.btn_preset_all = self._make_btn(preset_box, "", lambda: self._apply_preset("all"), small=True)
         self.btn_preset_all.pack(side="left")
 
+        # --- Tab 1: Animations ---
+        self.anim_tab_frame = tk.Frame(card2, bg=BG_CARD)
+        self.anim_tab_frame.pack(fill="both", expand=True)
+
         # Universal importer: GitHub link -> check -> import
-        imp_row = tk.Frame(card2, bg=BG_CARD)
+        imp_row = tk.Frame(self.anim_tab_frame, bg=BG_CARD)
         imp_row.pack(fill="x", pady=(0, 4))
         self.lbl_imp = tk.Label(imp_row, text="", bg=BG_CARD, fg=TEXT_PRIMARY, font=("Segoe UI", 9))
         self.lbl_imp.pack(side="left", padx=(0, 8))
@@ -1806,10 +2369,10 @@ class OStimLauncherApp:
         self.btn_imp_do.pack(side="left", padx=(8, 4))
         self.btn_imp_arch = self._make_btn(imp_row, "", self._importer_archive, small=True)
         self.btn_imp_arch.pack(side="left")
-        tk.Frame(card2, bg=BG_CARD, height=6).pack(fill="x")
+        tk.Frame(self.anim_tab_frame, bg=BG_CARD, height=6).pack(fill="x")
 
         # Column captions (fixed, aligned with the row columns)
-        hdr = tk.Frame(card2, bg=BG_CARD, padx=9)
+        hdr = tk.Frame(self.anim_tab_frame, bg=BG_CARD, padx=9)
         hdr.pack(fill="x", pady=(0, 2))
         tk.Label(hdr, text="", bg=BG_CARD, width=2).pack(side="left")
         self.lbl_col_pack = tk.Label(hdr, text="", bg=BG_CARD, fg=TEXT_SECONDARY, font=("Segoe UI", 9),
@@ -1827,7 +2390,7 @@ class OStimLauncherApp:
         self.lbl_col_anims.pack(side="right", padx=(4, 0))
 
         # Scrollable list container
-        list_wrap = tk.Frame(card2, bg=BG_INPUT, highlightbackground=BORDER, highlightthickness=1)
+        list_wrap = tk.Frame(self.anim_tab_frame, bg=BG_INPUT, highlightbackground=BORDER, highlightthickness=1)
         list_wrap.pack(fill="both", expand=True)
 
         self.pack_canvas = tk.Canvas(list_wrap, bg=BG_INPUT, highlightthickness=0, bd=0)
@@ -1856,7 +2419,57 @@ class OStimLauncherApp:
         self.pack_canvas.bind("<Enter>", lambda _e: self.root.bind_all("<MouseWheel>", _on_mousewheel))
         self.pack_canvas.bind("<Leave>", lambda _e: self.root.unbind_all("<MouseWheel>"))
 
+        # --- Tab 2: Audio & Voices ---
+        self.audio_tab_frame = tk.Frame(card2, bg=BG_CARD)
+
+        aimp_row = tk.Frame(self.audio_tab_frame, bg=BG_CARD)
+        aimp_row.pack(fill="x", pady=(0, 8))
+        self.lbl_audio_imp = tk.Label(aimp_row, text="", bg=BG_CARD, fg=TEXT_PRIMARY, font=("Segoe UI", 9))
+        self.lbl_audio_imp.pack(side="left", padx=(0, 8))
+        self.ent_audio_import = tk.Entry(
+            aimp_row, textvariable=self.audio_import_var, bg=BG_INPUT, fg=TEXT_PRIMARY, insertbackground=TEXT_PRIMARY,
+            relief="flat", font=("Segoe UI", 9), highlightbackground=BORDER, highlightthickness=1,
+            disabledbackground=BG_INPUT, disabledforeground=TEXT_SECONDARY, readonlybackground=BG_INPUT,
+        )
+        self.ent_audio_import.pack(side="left", fill="x", expand=True, ipady=3)
+        self.ent_audio_import.bind("<Return>", lambda _e: self._audio_importer_link())
+        self.btn_audio_imp_do = self._make_btn(aimp_row, "", self._audio_importer_link, small=True, fg=COLOR_GREEN)
+        self.btn_audio_imp_do.pack(side="left", padx=(8, 4))
+        self.btn_audio_imp_arch = self._make_btn(aimp_row, "", self._audio_importer_archive, small=True)
+        self.btn_audio_imp_arch.pack(side="left", padx=(0, 4))
+        self.btn_audio_open_dir = self._make_btn(aimp_row, "", self._open_voices_dir, small=True, fg=COLOR_CYAN)
+        self.btn_audio_open_dir.pack(side="left")
+
+        alist_wrap = tk.Frame(self.audio_tab_frame, bg=BG_INPUT, highlightbackground=BORDER, highlightthickness=1)
+        alist_wrap.pack(fill="both", expand=True)
+
+        self.audio_canvas = tk.Canvas(alist_wrap, bg=BG_INPUT, highlightthickness=0, bd=0)
+        self.audio_scroll = ttk.Scrollbar(
+            alist_wrap, orient="vertical", command=self.audio_canvas.yview, style="Dark.Vertical.TScrollbar"
+        )
+        self.audio_inner = tk.Frame(self.audio_canvas, bg=BG_INPUT)
+
+        self.audio_inner.bind("<Configure>", lambda _e: self._fit_audio_scroll())
+        self.audio_canvas_win = self.audio_canvas.create_window((0, 0), window=self.audio_inner, anchor="nw")
+        self.audio_canvas.configure(yscrollcommand=self.audio_scroll.set)
+        def _on_audio_canvas_cfg(e):
+            self.audio_canvas.itemconfigure(self.audio_canvas_win, width=e.width)
+            self._fit_audio_scroll()
+
+        self.audio_canvas.bind("<Configure>", _on_audio_canvas_cfg)
+        self.audio_canvas.pack(side="left", fill="both", expand=True)
+        self.audio_scroll.pack(side="right", fill="y")
+
+        def _on_audio_mousewheel(event):
+            if self.audio_inner.winfo_reqheight() <= self.audio_canvas.winfo_height():
+                return
+            self.audio_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.audio_canvas.bind("<Enter>", lambda _e: self.root.bind_all("<MouseWheel>", _on_audio_mousewheel))
+        self.audio_canvas.bind("<Leave>", lambda _e: self.root.unbind_all("<MouseWheel>"))
+
         self._build_pack_rows()
+        self._build_audio_rows()
 
         self.lbl_summary = tk.Label(
             card2, text="", bg=BG_CARD, fg=TEXT_SECONDARY, font=("Segoe UI", 9), anchor="w"
@@ -1949,6 +2562,313 @@ class OStimLauncherApp:
         self.pack_canvas.configure(scrollregion=(0, 0, self.pack_canvas.winfo_width(), h))
         if self.pack_canvas.yview()[0] < 0:
             self.pack_canvas.yview_moveto(0.0)
+
+    def _fit_audio_scroll(self) -> None:
+        h = max(self.audio_inner.winfo_reqheight(), self.audio_canvas.winfo_height())
+        self.audio_canvas.configure(scrollregion=(0, 0, self.audio_canvas.winfo_width(), h))
+        if self.audio_canvas.yview()[0] < 0:
+            self.audio_canvas.yview_moveto(0.0)
+
+    def _switch_tab(self, tab: str) -> None:
+        self.active_tab = tab
+        if tab == "audio":
+            self.anim_tab_frame.pack_forget()
+            self.audio_tab_frame.pack(fill="both", expand=True)
+            self.btn_tab_anims.configure(bg=BG_CARD_ALT, fg=TEXT_PRIMARY)
+            self.btn_tab_audio.configure(bg=ACCENT, fg="#FFFFFF")
+            self._build_audio_rows()
+        else:
+            self.audio_tab_frame.pack_forget()
+            self.anim_tab_frame.pack(fill="both", expand=True)
+            self.btn_tab_anims.configure(bg=ACCENT, fg="#FFFFFF")
+            self.btn_tab_audio.configure(bg=BG_CARD_ALT, fg=TEXT_PRIMARY)
+
+    def _update_tab_labels(self) -> None:
+        mods_dir = self.mods_dir_var.get().strip()
+        n_voices = len(list_installed_voice_packs(mods_dir))
+        audio_lbl = f"{self.tr('tab_audio')} ({n_voices})" if n_voices > 0 else self.tr("tab_audio")
+        self.btn_tab_anims.configure(text=self.tr("tab_anims"))
+        self.btn_tab_audio.configure(text=audio_lbl)
+
+    def _build_audio_rows(self) -> None:
+        for child in list(self.audio_inner.winfo_children()):
+            child.destroy()
+
+        mods_dir = self.mods_dir_var.get().strip()
+        installed = list_installed_voice_packs(mods_dir)
+        base_actor_dir = os.path.join(mods_dir, "OStimGTA", "sounds", "actor") if mods_dir else ""
+        base_f, base_m, base_tot = _count_wavs_in_tree(base_actor_dir)
+
+        def add_header(col: str, title_key: str, first: bool = False) -> None:
+            head = tk.Frame(self.audio_inner, bg=BG_CARD_ALT, padx=8, pady=5)
+            head.pack(fill="x", pady=(0 if first else 6, 0))
+            tk.Frame(head, bg=col, width=4).pack(side="left", fill="y", padx=(0, 8))
+            htxt = tk.Frame(head, bg=BG_CARD_ALT)
+            htxt.pack(side="left", fill="x", expand=True)
+            tk.Label(htxt, text=self.tr(title_key), bg=BG_CARD_ALT, fg=col, font=("Segoe UI Semibold", 9),
+                     anchor="w").pack(fill="x")
+            tk.Label(htxt, text=self.tr(title_key + "_sub"), bg=BG_CARD_ALT, fg=TEXT_SECONDARY, font=("Segoe UI", 8),
+                     anchor="w", justify="left", wraplength=780).pack(fill="x")
+
+        idx = 0
+
+        # 1) Installed voice packs (built-in Default + custom folders in sounds\voices\)
+        add_header(COLOR_PURPLE, "audio_tier_installed", first=True)
+        row_bg = BG_INPUT
+        row = tk.Frame(self.audio_inner, bg=row_bg, padx=8, pady=5)
+        row.pack(fill="x")
+        tk.Label(row, text="●", bg=row_bg, fg=COLOR_GREEN, font=("Segoe UI", 8), width=2).pack(side="left")
+        nb = tk.Frame(row, bg=row_bg)
+        nb.pack(side="left", fill="x", expand=True)
+        tk.Label(nb, text=self.tr("audio_default_name"), bg=row_bg, fg=TEXT_PRIMARY,
+                 font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
+        tk.Label(nb, text=self.tr("audio_default_note"), bg=row_bg, fg=TEXT_SECONDARY,
+                 font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        if base_tot > 0:
+            tk.Label(row, text=self.tr("audio_clips_fmt", f=base_f, m=base_m, tot=base_tot),
+                     bg=row_bg, fg=COLOR_GREEN, font=("Segoe UI", 8), anchor="e").pack(side="right", padx=(8, 4))
+        idx += 1
+
+        for vp in installed:
+            row_bg = BG_INPUT if idx % 2 == 0 else "#151822"
+            row = tk.Frame(self.audio_inner, bg=row_bg, padx=8, pady=5)
+            row.pack(fill="x")
+            vp_name = str(vp["name"])
+            tk.Label(row, text="●", bg=row_bg, fg=COLOR_PURPLE, font=("Segoe UI", 8), width=2).pack(side="left")
+            rb = tk.Button(
+                row, text="✕", command=lambda n=vp_name: self._remove_voice_pack(n),
+                relief="flat", bd=0, bg=row_bg, fg=COLOR_RED, activebackground="#4A1D24",
+                activeforeground=COLOR_RED, font=("Segoe UI", 8, "bold"), width=2, cursor="hand2",
+            )
+            rb.pack(side="left", padx=(0, 6))
+            ToolTip(rb, lambda: self.tr("audio_tip_remove"))
+            tk.Label(row, text=vp_name, bg=row_bg, fg=TEXT_PRIMARY,
+                     font=("Segoe UI Semibold", 9), anchor="w").pack(side="left", fill="x", expand=True)
+            tk.Label(
+                row,
+                text=self.tr("audio_clips_fmt", f=vp["female"], m=vp["male"], tot=vp["total"]),
+                bg=row_bg, fg=COLOR_CYAN, font=("Segoe UI", 8), anchor="e",
+            ).pack(side="right", padx=(8, 4))
+            idx += 1
+
+        # 2) Open-source GitHub audio repos
+        gh_packs = [p for p in AUDIO_REFERENCE_PACKS if p.tier == 1]
+        if gh_packs:
+            add_header(COLOR_GREEN, "audio_tier_gh")
+            for ap in gh_packs:
+                row_bg = BG_INPUT if idx % 2 == 0 else "#151822"
+                row = tk.Frame(self.audio_inner, bg=row_bg, padx=8, pady=5)
+                row.pack(fill="x")
+                tk.Label(row, text="●", bg=row_bg, fg=COLOR_GREEN, font=("Segoe UI", 8), width=2).pack(side="left")
+                nb = tk.Frame(row, bg=row_bg)
+                nb.pack(side="left", fill="x", expand=True)
+                title = ap.display_ru if self.lang == "ru" else ap.display_en
+                note = ap.note_ru if self.lang == "ru" else ap.note_en
+                tk.Label(nb, text=title, bg=row_bg, fg=TEXT_PRIMARY, font=("Segoe UI", 9), anchor="w").pack(fill="x")
+                if note:
+                    tk.Label(nb, text=note, bg=row_bg, fg=TEXT_SECONDARY, font=("Segoe UI", 8),
+                             anchor="w", justify="left", wraplength=540).pack(fill="x")
+                btn = self._make_btn(
+                    row, self.tr("audio_btn_install"), lambda r=ap.repo: self._audio_install_github_repo(r),
+                    small=True, fg=COLOR_GREEN,
+                )
+                btn.configure(width=20)
+                btn.pack(side="right", padx=(8, 0))
+                ToolTip(btn, lambda u=f"https://github.com/{ap.repo}": u)
+                idx += 1
+
+        # 3) Popular Nexus Mods / LoversLab voice & sound packs
+        pop_packs = [p for p in AUDIO_REFERENCE_PACKS if p.tier == 2]
+        if pop_packs:
+            add_header(COLOR_AMBER, "audio_tier_pop")
+            for ap in pop_packs:
+                row_bg = BG_INPUT if idx % 2 == 0 else "#151822"
+                row = tk.Frame(self.audio_inner, bg=row_bg, padx=8, pady=5)
+                row.pack(fill="x")
+                tk.Label(row, text="●", bg=row_bg, fg=COLOR_AMBER, font=("Segoe UI", 8), width=2).pack(side="left")
+                nb = tk.Frame(row, bg=row_bg)
+                nb.pack(side="left", fill="x", expand=True)
+                title = ap.display_ru if self.lang == "ru" else ap.display_en
+                note = ap.note_ru if self.lang == "ru" else ap.note_en
+                tag = ap.tag_ru if self.lang == "ru" else ap.tag_en
+                tk.Label(nb, text=title, bg=row_bg, fg=TEXT_PRIMARY, font=("Segoe UI", 9), anchor="w").pack(fill="x")
+                if note:
+                    tk.Label(nb, text=note, bg=row_bg, fg=TEXT_SECONDARY, font=("Segoe UI", 8),
+                             anchor="w", justify="left", wraplength=520).pack(fill="x")
+                if tag:
+                    tk.Label(row, text=tag, bg=row_bg, fg=TEXT_SECONDARY, font=("Segoe UI", 8),
+                             width=16, anchor="e").pack(side="left", padx=(4, 8))
+                btn = self._make_btn(
+                    row, self.tr("audio_btn_open"), lambda u=ap.page_url: webbrowser.open(u),
+                    small=True, fg=COLOR_CYAN,
+                )
+                btn.configure(width=20)
+                btn.pack(side="right")
+                ToolTip(btn, lambda: self.tr("audio_tip_open"))
+                idx += 1
+
+        self._update_tab_labels()
+
+    def _open_voices_dir(self) -> None:
+        mods_dir = self.mods_dir_var.get().strip()
+        if not mods_dir:
+            messagebox.showwarning(APP_TITLE, self.tr("err_no_mods_dir"))
+            return
+        voices_dir = os.path.join(mods_dir, "OStimGTA", "sounds", "voices")
+        try:
+            os.makedirs(voices_dir, exist_ok=True)
+            os.startfile(voices_dir)  # type: ignore[attr-defined]
+        except Exception as exc:
+            messagebox.showerror(APP_TITLE, str(exc))
+
+    def _remove_voice_pack(self, pack_name: str) -> None:
+        if self.is_running or self.import_busy:
+            return
+        mods_dir = self.mods_dir_var.get().strip()
+        if not mods_dir:
+            return
+        if not messagebox.askyesno(
+            self.tr("audio_confirm_remove_title"),
+            self.tr("audio_confirm_remove_body", name=pack_name),
+        ):
+            return
+        target = os.path.join(mods_dir, "OStimGTA", "sounds", "voices", pack_name)
+        if os.path.isdir(target):
+            shutil.rmtree(target, ignore_errors=True)
+        self._build_audio_rows()
+        self.status_var.set(self.tr("audio_removed", name=pack_name))
+
+    def _audio_install_github_repo(self, repo: str) -> None:
+        if self.is_running or self.import_busy:
+            return
+        mods_dir = self.mods_dir_var.get().strip()
+        if not mods_dir:
+            messagebox.showwarning(APP_TITLE, self.tr("err_no_mods_dir"))
+            return
+        self._import_set_busy(True)
+        self.status_var.set(f"{repo}…")
+        self.cancel_event.clear()
+        threading.Thread(target=self._bg_import_voice_repo, args=(repo, mods_dir), daemon=True).start()
+
+    def _audio_importer_link(self) -> None:
+        if self.is_running or self.import_busy:
+            return
+        mods_dir = self.mods_dir_var.get().strip()
+        if not mods_dir:
+            messagebox.showwarning(APP_TITLE, self.tr("err_no_mods_dir"))
+            return
+        repo = parse_github_repo(self.audio_import_var.get())
+        if not repo:
+            messagebox.showwarning(APP_TITLE, self.tr("imp_bad_url"))
+            return
+        self._import_set_busy(True)
+        self.status_var.set(f"{repo}…")
+        self.cancel_event.clear()
+        threading.Thread(target=self._bg_import_voice_repo, args=(repo, mods_dir), daemon=True).start()
+
+    def _audio_importer_archive(self) -> None:
+        if self.is_running or self.import_busy:
+            return
+        mods_dir = self.mods_dir_var.get().strip()
+        if not mods_dir:
+            messagebox.showwarning(APP_TITLE, self.tr("err_no_mods_dir"))
+            return
+        chosen = filedialog.askopenfilename(
+            title=self.tr("audio_imp_archive"),
+            filetypes=[
+                ("Audio pack / archive", "*.zip;*.7z;*.rar;*.bsa;*.wav;*.mp3;*.ogg;*.xwm;*.fuz"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not chosen:
+            return
+        self._import_set_busy(True)
+        self.status_var.set(f"{os.path.basename(chosen)}…")
+        self.cancel_event.clear()
+        threading.Thread(
+            target=self._bg_import_voice_archive,
+            args=(os.path.abspath(chosen), mods_dir),
+            daemon=True,
+        ).start()
+
+    def _bg_import_voice_repo(self, repo: str, mods_dir: str) -> None:
+        try:
+            dl_url = self._release_zip_without_api(repo) or f"https://github.com/{repo}/archive/HEAD.zip"
+            pack_name = self._short_name(repo.split("/")[-1])
+            folder = "voice_" + re.sub(r"[^a-z0-9_-]+", "_", repo.lower())
+            dest = os.path.join(self.cache_root, "voices", folder)
+            zips_dir = os.path.join(self.cache_root, "zips")
+            os.makedirs(zips_dir, exist_ok=True)
+            if os.path.isdir(dest):
+                shutil.rmtree(dest, ignore_errors=True)
+            self._ensure_download_and_extract(DownloadItem(key=folder, url=dl_url), dest, repo, zips_dir, 0.0, 80.0)
+            self._emit("progress", (85.0, f"Installing voice pack {pack_name}…"))
+            count, skipped, _out = install_voice_pack_from_dir(dest, mods_dir, pack_name,
+                                                               log_cb=lambda m: self._emit("log", m))
+            self._emit("audio_import_done", {"name": pack_name, "count": count, "skipped": skipped})
+        except convert_ostim.ConversionCancelled:
+            self._emit("audio_import_done", {"error": self.tr("status_cancelled")})
+        except Exception as exc:
+            self._emit("audio_import_done", {"error": f"{repo}: {exc}"})
+
+    def _bg_import_voice_archive(self, archive: str, mods_dir: str) -> None:
+        base = os.path.basename(archive)
+        ext = os.path.splitext(base)[1].lower()
+        try:
+            if ext in VOICE_AUDIO_EXTS or ext == ".bsa":
+                # Single audio file or .bsa chosen -> import from its containing folder (or single .bsa)
+                src_dir = os.path.dirname(archive)
+                pack_name = self._short_name(
+                    os.path.splitext(base)[0] if ext == ".bsa" else (os.path.basename(src_dir) or os.path.splitext(base)[0])
+                )
+            else:
+                pack_name = self._short_name(os.path.splitext(base)[0])
+                folder = "voice_local_" + pack_name.lower()
+                src_dir = os.path.join(self.cache_root, "voices", folder)
+                if os.path.isdir(src_dir):
+                    shutil.rmtree(src_dir, ignore_errors=True)
+                zips_dir = os.path.join(self.cache_root, "zips")
+                os.makedirs(zips_dir, exist_ok=True)
+                self._ensure_download_and_extract(
+                    DownloadItem(key=folder, url=""), src_dir, base, zips_dir, 0.0, 80.0, override_archive=archive
+                )
+            self._emit("progress", (85.0, f"Installing voice pack {pack_name}…"))
+            count, skipped, _out = install_voice_pack_from_dir(src_dir, mods_dir, pack_name,
+                                                               log_cb=lambda m: self._emit("log", m))
+            self._emit("audio_import_done", {"name": pack_name, "count": count, "skipped": skipped})
+        except convert_ostim.ConversionCancelled:
+            self._emit("audio_import_done", {"error": self.tr("status_cancelled")})
+        except Exception as exc:
+            self._emit("audio_import_done", {"error": f"{base}: {exc}"})
+
+    def _on_audio_import_done(self, payload: Dict[str, object]) -> None:
+        self._import_set_busy(False)
+        self.progress_var.set(0.0)
+        if "error" in payload:
+            self.status_var.set(str(payload["error"]))
+            messagebox.showerror(APP_TITLE, str(payload["error"]))
+            return
+        name = str(payload.get("name") or "VoicePack")
+        count = int(payload.get("count") or 0)
+        skipped = int(payload.get("skipped") or 0)
+        if count == 0:
+            msg = (
+                self.tr("audio_import_need_ffmpeg", name=name, skipped=skipped)
+                if skipped > 0
+                else self.tr("audio_import_empty", name=name)
+            )
+            self.status_var.set(msg)
+            messagebox.showwarning(APP_TITLE, msg)
+            return
+        self.audio_import_var.set("")
+        self._build_audio_rows()
+        msg = (
+            self.tr("audio_import_ok_skip", name=name, count=count, skipped=skipped)
+            if skipped > 0
+            else self.tr("audio_import_ok", name=name, count=count)
+        )
+        self.status_var.set(msg)
+        self._append_log(f"[Voice] {msg}")
 
     @staticmethod
     def _is_sims_pack(it: object) -> bool:
@@ -2288,6 +3208,8 @@ class OStimLauncherApp:
         st = "disabled" if busy else "normal"
         self.btn_imp_do.configure(state=st)
         self.btn_imp_arch.configure(state=st)
+        self.btn_audio_imp_do.configure(state=st)
+        self.btn_audio_imp_arch.configure(state=st)
 
     def _importer_link(self) -> None:
         if self.is_running or self.import_busy:
@@ -2476,7 +3398,13 @@ class OStimLauncherApp:
         self.lbl_col_anims.configure(text=self.tr("col_anims"))
         self.btn_imp_do.configure(text=self.tr("imp_do"))
         self.btn_imp_arch.configure(text=self.tr("imp_archive"))
+        self.lbl_audio_imp.configure(text=self.tr("audio_imp_label"))
+        self.btn_audio_imp_do.configure(text=self.tr("imp_do"))
+        self.btn_audio_imp_arch.configure(text=self.tr("audio_imp_archive"))
+        self.btn_audio_open_dir.configure(text=self.tr("audio_open_voices"))
+        self._update_tab_labels()
         self._build_pack_rows()
+        self._build_audio_rows()
         self._refresh_pack_statuses()
 
         if not self.is_running and not self.status_var.get():
@@ -2505,6 +3433,7 @@ class OStimLauncherApp:
         self._sync_packs_from_mods_dir()
         self._refresh_env_indicators()
         self._refresh_pack_statuses()
+        self._build_audio_rows()
 
     def _refresh_env_indicators(self) -> None:
         mods_dir = self.mods_dir_var.get().strip()
@@ -3236,6 +4165,8 @@ class OStimLauncherApp:
                     self._append_log(str(payload))
                 elif kind == "import_done":
                     self._on_import_done(payload)  # type: ignore
+                elif kind == "audio_import_done":
+                    self._on_audio_import_done(payload)  # type: ignore
                 elif kind == "gh_release":
                     self.gh_release = payload  # type: ignore
                     self.gh_check_done = True

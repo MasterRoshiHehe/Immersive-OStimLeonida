@@ -1498,12 +1498,14 @@ static ThreadCallbacks makeThreadCallbacks() {
     };
 
     cb.onPlaySound = [](const std::string& category, Vector3 pos, bool isFemale) {
-        // Trigger brief facial reaction & FaceEngine vocal pulse on the exact speaking actor
-        if (g_cfg.enableFacial &&
-            (category == "moan" || category == "moan_muffled" || category == "spank" ||
-             category == "climax" || category == "kiss" || category == "laugh")) {
+        // Resolve the exact speaking actor for facial expressions + real-time audio lip-sync
+        int   bestIdx    = -1;
+        float bestExc    = 0.0f;
+        face_driver::VocalKind vocalKind = face_driver::VocalKind::None;
+        const bool isVocalEvent = (category == "moan" || category == "moan_muffled" ||
+                                   category == "climax" || category == "kiss" || category == "laugh");
+        if (isVocalEvent || category == "spank") {
             const auto& actors = g_thread.actors();
-            int   bestIdx    = -1;
             float bestDistSq = 1e30f;
             for (int i = 0; i < static_cast<int>(actors.size()); ++i) {
                 const auto& a = actors[static_cast<size_t>(i)];
@@ -1514,9 +1516,10 @@ static ThreadCallbacks makeThreadCallbacks() {
                 if (bestIdx < 0 || d2 < bestDistSq) {
                     bestDistSq = d2;
                     bestIdx    = i;
+                    bestExc    = a.excitement;
                 }
             }
-            if (bestIdx >= 0) {
+            if (g_cfg.enableFacial && bestIdx >= 0) {
                 const Ped targetPed = actors[static_cast<size_t>(bestIdx)].ped;
                 if (category == "moan" || category == "moan_muffled" || category == "spank" || category == "climax") {
                     const float dur = (category == "climax") ? 2.5f : ((category == "spank") ? 0.55f : 0.85f);
@@ -1526,13 +1529,12 @@ static ThreadCallbacks makeThreadCallbacks() {
                     g_exprDirector.triggerEvent(targetPed, (category == "moan_muffled") ? "moan" : category, g_exprLib);
                 }
                 if (bestIdx < face_driver::kMaxActors) {
-                    face_driver::VocalKind vk = face_driver::VocalKind::None;
-                    if (category == "moan" || category == "moan_muffled") vk = face_driver::VocalKind::Moan;
-                    else if (category == "climax")                        vk = face_driver::VocalKind::Climax;
-                    else if (category == "kiss")                          vk = face_driver::VocalKind::Kiss;
-                    else if (category == "laugh")                         vk = face_driver::VocalKind::Laugh;
-                    if (vk != face_driver::VocalKind::None) {
-                        g_facial.onVocalTrigger(bestIdx, vk);
+                    if (category == "moan" || category == "moan_muffled") vocalKind = face_driver::VocalKind::Moan;
+                    else if (category == "climax")                        vocalKind = face_driver::VocalKind::Climax;
+                    else if (category == "kiss")                          vocalKind = face_driver::VocalKind::Kiss;
+                    else if (category == "laugh")                         vocalKind = face_driver::VocalKind::Laugh;
+                    if (vocalKind != face_driver::VocalKind::None) {
+                        g_facial.onVocalTrigger(bestIdx, vocalKind);
                     }
                 }
             }
@@ -1542,11 +1544,12 @@ static ThreadCallbacks makeThreadCallbacks() {
 
         std::string audioCat = category;
         float pitchScale = 1.0f;
+        const bool isMuffled = (category == "moan_muffled");
         if (category == "moan") {
-            audioCat = isFemale ? "moan_f" : "moan_m";
-        } else if (category == "moan_muffled") {
-            audioCat   = isFemale ? "moan_f" : "moan_m";
-            pitchScale = 0.88f;
+            audioCat = (bestExc >= 70.0f) ? (isFemale ? "moan_intense_f" : "moan_intense_m")
+                                          : (isFemale ? "moan_f" : "moan_m");
+        } else if (isMuffled) {
+            audioCat = isFemale ? "moan_muffled_f" : "moan_muffled_m";
         } else if (category == "climax") {
             audioCat = isFemale ? "climax_f" : "climax_m";
         }
@@ -1562,7 +1565,37 @@ static ThreadCallbacks makeThreadCallbacks() {
             camYawRad = g_freeCam.rotIsDegrees() ? (camRot.z * FreeCam::kDeg2Rad) : camRot.z;
         }
 
-        g_audio.playCategory(audioCat, pos, camPos, camYawRad, pitchScale);
+        // Resolve voice volume multiplier: per-actor manual override takes priority over global gender volume
+        float actorVolMult = 1.0f;
+        if (isVocalEvent) {
+            const auto& actors = g_thread.actors();
+            if (bestIdx >= 0 && bestIdx < static_cast<int>(actors.size()) &&
+                actors[static_cast<size_t>(bestIdx)].voiceVolumeOverride >= 0.0f) {
+                actorVolMult = actors[static_cast<size_t>(bestIdx)].voiceVolumeOverride;
+            } else {
+                actorVolMult = isFemale ? g_cfg.femaleVoiceVolume : g_cfg.maleVoiceVolume;
+            }
+        }
+
+        LipSyncClip lipClip{};
+        const bool wantLip = (g_cfg.enableFacial && g_cfg.enableAudioLipSync &&
+                              bestIdx >= 0 && bestIdx < face_driver::kMaxActors &&
+                              vocalKind != face_driver::VocalKind::None);
+        const bool played = g_audio.playCategory(audioCat, pos, camPos, camYawRad, pitchScale,
+                                                 wantLip ? &lipClip : nullptr, "", actorVolMult,
+                                                 isVocalEvent ? bestIdx : -1);
+        if (played && wantLip && !lipClip.frames.empty()) {
+            const float effPitch    = isMuffled ? 0.88f : pitchScale;
+            const float frameStepMs = static_cast<float>(LipSyncClip::kFrameMs) / std::clamp(effPitch, 0.5f, 2.0f);
+            g_facial.onVocalAudioStart(bestIdx, vocalKind,
+                                       &lipClip.frames[0].amp,
+                                       &lipClip.frames[0].funnel,
+                                       sizeof(LipSyncFrame),
+                                       static_cast<uint32_t>(lipClip.frames.size()),
+                                       frameStepMs,
+                                       isMuffled,
+                                       lipClip.speechiness);
+        }
     };
 
     cb.onNotify = [](const std::string& msg) {
@@ -2378,7 +2411,10 @@ static void applyAllConfigToEngines() {
     g_audio.setVolume(g_cfg.audioVolume);
     g_audio.setMoanVolume(g_cfg.moanVolume);
     g_audio.setSfxVolume(g_cfg.sfxVolume);
+    g_audio.setVoicePackFemale(g_cfg.voicePackFemale);
+    g_audio.setVoicePackMale(g_cfg.voicePackMale);
     g_facial.setIntensity(g_cfg.facialIntensity);
+    g_facial.setLipSyncConfig(g_cfg.enableAudioLipSync, g_cfg.lipSyncStrength);
     face_driver::setEnabled(g_cfg.enableFacial && g_cfg.useNativeMood && g_exprHookOk);
     g_freeCam.setSpeed(g_cfg.freeCamSpeed);
     g_freeCam.setFov(g_cfg.freeCamFov);
@@ -2509,10 +2545,11 @@ static void processUiCommands() {
 
                 for (const SavedCharacter& sc : pr->actors) {
                     OStimThread::NewCastActorSpec sp{};
-                    sp.customName = sc.name;
-                    sp.femaleApp  = sc.femaleApp;
-                    sp.maleApp    = sc.maleApp;
-                    sp.exprs      = sc.exprs;
+                    sp.customName          = sc.name;
+                    sp.femaleApp           = sc.femaleApp;
+                    sp.maleApp             = sc.maleApp;
+                    sp.exprs               = sc.exprs;
+                    sp.voiceVolumeOverride = sc.voiceVolumeOverride;
 
                     if (sc.isPlayer && !usedPlayer && safety::isAdultLivingHumanPed(playerPed)) {
                         sp.ped            = playerPed;
@@ -3036,15 +3073,21 @@ static void processUiCommands() {
                 g_cfg.enableAudio                 = p.enableAudio;
                 g_cfg.audioVolume                 = std::clamp(p.audioVolume, 0.0f, 1.0f);
                 g_cfg.moanVolume                  = std::clamp(p.moanVolume, 0.0f, 1.0f);
+                g_cfg.femaleVoiceVolume           = std::clamp(p.femaleVoiceVolume, 0.0f, 1.0f);
+                g_cfg.maleVoiceVolume             = std::clamp(p.maleVoiceVolume, 0.0f, 1.0f);
                 g_cfg.sfxVolume                   = std::clamp(p.sfxVolume, 0.0f, 1.0f);
                 g_cfg.moanIntervalScale           = std::clamp(p.moanIntervalScale, 0.3f, 3.0f);
                 g_cfg.enableStrokeFoley           = p.enableStrokeFoley;
+                g_cfg.voicePackFemale             = p.voicePackFemale.empty() ? "default" : p.voicePackFemale;
+                g_cfg.voicePackMale               = p.voicePackMale.empty()   ? "default" : p.voicePackMale;
 
                 // Facial
                 g_cfg.enableFacial                = p.enableFacial;
                 g_cfg.useNativeMood               = p.useNativeMood;
                 g_cfg.facialIntensity             = std::clamp(p.facialIntensity, 0.2f, 1.5f);
                 g_cfg.enableAutoEyeContact        = p.enableAutoEyeContact;
+                g_cfg.enableAudioLipSync          = p.enableAudioLipSync;
+                g_cfg.lipSyncStrength             = std::clamp(p.lipSyncStrength, 0.2f, 2.0f);
 
                 // Camera
                 g_cfg.freeCamAutoOnStart          = p.freeCamAutoOnStart;
@@ -3092,8 +3135,9 @@ static void processUiCommands() {
 
                 applyAllConfigToEngines();
 
+                const bool savedOk = g_cfg.saveToIni();
                 if (cmd.type == ui::UiCommandType::SAVE_CONFIG) {
-                    if (g_cfg.saveToIni()) {
+                    if (savedOk) {
                         setBanner(i18n::tr(i18n::Str::MsgConfigSaved), 3000ULL, true);
                     } else {
                         setBanner(i18n::tr(i18n::Str::MsgConfigSaveErr), 3000ULL, true);
@@ -3285,6 +3329,9 @@ static void processUiCommands() {
                     MaleAppearance   maleApp{};
                     if (g_thread.getActorInfo(cmd.intValue, ped, isPlayer, isFemale, name, femApp, maleApp)) {
                         ok = capturePedCharacter1to1(ped, femApp, maleApp, name, sc);
+                        if (ok && cmd.intValue < static_cast<int>(g_thread.actors().size())) {
+                            sc.voiceVolumeOverride = g_thread.actors()[static_cast<size_t>(cmd.intValue)].voiceVolumeOverride;
+                        }
                     }
                 } else {
                     const Ped player = nat::playerPedId();
@@ -3346,6 +3393,7 @@ static void processUiCommands() {
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
                 } else {
                     refreshRecentAnatomy(newPed);
+                    g_thread.setActorVoiceVolume(slot, sc->voiceVolumeOverride);
                     if (oldWasPlayer) {
                         hidePlayerAtSceneCenter(oldPed, oldPos, oldHead);
                         setBanner(i18n::tr(i18n::Str::MsgPlayerHiddenCenter), 3200ULL, true);
@@ -3401,10 +3449,19 @@ static void processUiCommands() {
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
                 } else {
                     refreshRecentAnatomy(newPed);
+                    g_thread.setActorVoiceVolume(g_thread.actorCount() - 1, sc->voiceVolumeOverride);
                     char msg[160];
                     std::snprintf(msg, sizeof(msg), i18n::tr(i18n::Str::MsgCharAddedFmt), sc->name.c_str());
                     setBanner(msg, 3000ULL, true);
                 }
+                publishUiViewState();
+                g_viewDirty = false;
+                break;
+            }
+
+            case ui::UiCommandType::SET_ACTOR_VOICE_VOLUME: {
+                if (!g_thread.isActive()) break;
+                g_thread.setActorVoiceVolume(cmd.intValue, cmd.floatArg);
                 publishUiViewState();
                 g_viewDirty = false;
                 break;
@@ -3588,6 +3645,9 @@ static void processUiCommands() {
                         if (capturePedCharacter1to1(ped, femApp, maleApp, name, sc)) {
                             sc.isPlayer = isPlayer;
                             sc.isFemale = isFemale;
+                            if (i < static_cast<int>(g_thread.actors().size())) {
+                                sc.voiceVolumeOverride = g_thread.actors()[static_cast<size_t>(i)].voiceVolumeOverride;
+                            }
                             pr.actors.push_back(std::move(sc));
                         }
                     }
@@ -3640,10 +3700,11 @@ static void processUiCommands() {
 
                 for (const SavedCharacter& sc : pr->actors) {
                     OStimThread::NewCastActorSpec sp{};
-                    sp.customName = sc.name;
-                    sp.femaleApp  = sc.femaleApp;
-                    sp.maleApp    = sc.maleApp;
-                    sp.exprs      = sc.exprs;
+                    sp.customName          = sc.name;
+                    sp.femaleApp           = sc.femaleApp;
+                    sp.maleApp             = sc.maleApp;
+                    sp.exprs               = sc.exprs;
+                    sp.voiceVolumeOverride = sc.voiceVolumeOverride;
 
                     if (sc.isPlayer && !usedPlayer && safety::isAdultLivingHumanPed(playerPed)) {
                         sp.ped            = playerPed;
@@ -3947,6 +4008,8 @@ static void publishUiViewState() {
     v.engineReady      = g_engineReady;
     v.poseHookActive   = g_poseHookInstalled;
     v.loadedSceneCount = static_cast<int>(g_graph.playableSceneCount());
+    v.voicePacksFemale = g_audio.listVoicePacks(true);
+    v.voicePacksMale   = g_audio.listVoicePacks(false);
 
     v.hasNearestNpc       = g_hasNearestNpc;
     v.nearestNpcDist      = g_nearestNpcDist;
@@ -4087,7 +4150,8 @@ static void publishUiViewState() {
             hv.excitement  = as.excitement;
             hv.isClimaxing = as.isClimaxing;
             hv.isAfterglow = as.isAfterglow;
-            hv.isUndressed = as.undressed;
+            hv.isUndressed         = as.undressed;
+            hv.voiceVolumeOverride = as.voiceVolumeOverride;
             hv.femaleApp   = as.femaleApp;
             hv.maleApp     = as.maleApp;
             if (i < g_thread.actors().size()) {
@@ -5019,7 +5083,7 @@ static void scriptMainImpl() {
 
     const auto& ls = g_graph.loadStats();
     logf("OStimGTA v5.6.0.1 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
-         "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs)",
+         "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),
          getGameVersion(),
@@ -5039,7 +5103,8 @@ static void scriptMainImpl() {
          ls.missingManifestClips,
          g_graph.translationCount(),
          audioOk ? 1 : 0,
-         g_audio.totalClipsLoaded());
+         g_audio.totalClipsLoaded(),
+         g_audio.customVoicePackCount());
     logf("Graph startup timing: total=%.1fms (trans=%.1fms anim=%.1fms act=%.1fms scenes=%.1fms link=%.1fms)",
          ls.totalMs, ls.translationsMs, ls.animManifestMs, ls.actionsMs, ls.scenesMs, ls.linkMs);
     if (g_availablePacks && g_availablePacks->size() > 1) {
@@ -5225,6 +5290,7 @@ static void scriptMainImpl() {
                 nat::triggerCinematicCamExit();
             }
             g_thread.tick(dtSec);
+            g_audio.tick();
             if (!g_thread.isActive()) {
                 // Scene stopped internally (e.g., an actor died/despawned)
                 stopActiveScene(g_cfg.redressOnEnd);
