@@ -2715,8 +2715,8 @@ private:
             const float lvl = nat::getPedDirtLevel(ped);  // -1 = getter missing
             if (lvl > 0.02f) ++noDirtDirtyHits_;
             noDirtMaxLevel_ = std::max(noDirtMaxLevel_, lvl);
-            nat::clearPedEnvDirt(ped);
-            nat::clearPedBloodDamage(ped);
+            const bool resetPerschar = (lvl > 0.02f) || !noDirtLoggedOn_ || sceneEnd;
+            nat::washPedDirtAndDecals(ped, resetPerschar);
             if (logNow && len + 24 < sizeof(lvls)) {
                 const int n = std::snprintf(lvls + len, sizeof(lvls) - len, " %d:%.2f%s",
                                             static_cast<int>(i), lvl, actors_[i].isPlayer ? "(player)" : "");
@@ -2725,15 +2725,16 @@ private:
         }
         ++noDirtWashes_;
         if (!logNow) return;
-        char logBuf[400];
+        char logBuf[440];
         if (!noDirtLoggedOn_) {
             noDirtLoggedOn_ = true;
             std::snprintf(logBuf, sizeof(logBuf),
-                          "[OStimGTA] NoDirt: on - natives envDirt=%d blood=%d dirtLevel=%d; first wash at %s, "
+                          "[OStimGTA] NoDirt: on - natives envDirt=%d blood=%d dirtLevel=%d perscharDirt=%d; first wash at %s, "
                           "then every stage, every 1 s and at scene end; dirt level before (actor:level):%s",
                           nativeExists(nid::CLEAR_PED_ENV_DIRT) ? 1 : 0,
                           nativeExists(nid::CLEAR_PED_BLOOD_DAMAGE) ? 1 : 0,
-                          nativeExists(nid::_GET_PED_DIRT_LEVEL) ? 1 : 0, why, lvls);
+                          nativeExists(nid::_GET_PED_DIRT_LEVEL) ? 1 : 0,
+                          nat::hasPerscharDirtNatives() ? 1 : 0, why, lvls);
         } else {
             std::snprintf(logBuf, sizeof(logBuf),
                           "[OStimGTA] NoDirt: %s - washes=%d, dirty-before-wash=%d, max dirt level=%.2f; "

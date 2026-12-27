@@ -1271,6 +1271,7 @@ public:
         struct NativePedProbe {
             Ped          ped{};
             bool         exists           = false;
+            bool         populated        = false;
             bool         inScene          = false;
             size_t       activeIdx        = 0;
             int          actorSlotIdx     = -1;
@@ -1295,6 +1296,7 @@ public:
 
         auto populateProbe = [&](NativePedProbe& pr, bool needWater, bool needVagGnd, bool needAnalGnd) {
             if (!pr.exists) return;
+            pr.populated = true;
             pr.entPos = nat::getEntityCoords(pr.ped);
             pr.hdgRad = nat::getEntityHeading(pr.ped) * (phys::kPi / 180.0f);
             if (slotQuery) {
@@ -1309,12 +1311,13 @@ public:
             for (int zIdx = 0; zIdx < static_cast<int>(phys::CumZone::COUNT); ++zIdx) {
                 if (zoneQuery && zoneQuery(pr.ped, zIdx, pr.zones[zIdx])) {
                     pr.hasZone[zIdx] = true;
-                } else {
+                } else if (!pr.inScene) {
+                    // Only use upright entity-space fallback post-scene (never plant a stationary glass OBB during an animated scene!)
                     computeFallbackZonePose(pr.entPos, pr.hdgRad, zIdx, pr.zones[zIdx]);
                     pr.hasZone[zIdx] = true;
                 }
             }
-            if (needVagGnd && !pr.probedVagGround) {
+            if (needVagGnd && !pr.probedVagGround && pr.hasZone[static_cast<size_t>(phys::CumZone::Vulva)]) {
                 pr.probedVagGround = true;
                 const Vector3& vp = pr.zones[static_cast<size_t>(phys::CumZone::Vulva)].pos;
                 Vector3 gProbe{vp.x, vp.y, vp.z + 0.05f};
@@ -1328,7 +1331,7 @@ public:
                     pr.vagGroundNorm[2]  = gn.z;
                 }
             }
-            if (needAnalGnd && !pr.probedAnalGround) {
+            if (needAnalGnd && !pr.probedAnalGround && pr.hasZone[static_cast<size_t>(phys::CumZone::Perineum)]) {
                 pr.probedAnalGround = true;
                 const auto& zp = pr.zones[static_cast<size_t>(phys::CumZone::Perineum)];
                 constexpr float kAnalAnchorB = -0.0375f;
@@ -1373,7 +1376,7 @@ public:
             }
         }
         for (auto& kv : probes) {
-            if (kv.second.exists && !kv.second.hasZone[0]) {
+            if (kv.second.exists && !kv.second.populated) {
                 populateProbe(kv.second, false, false, false);
             }
         }
@@ -1649,12 +1652,22 @@ public:
     // Manual cleanliness action: washes cum decals, sweat, blush, belly inflation, dirt & blood.
     int cleanPed(Ped ped, bool resetInflation = true) {
         if (!ped.valid() || !nat::doesEntityExist(ped)) return 0;
-        nat::clearPedEnvDirt(ped);
-        nat::clearPedBloodDamage(ped);
+        const float dirtBefore = nat::getPedDirtLevel(ped);
+        nat::washPedDirtAndDecals(ped, /*resetPerschar=*/true);
         nat::clearPedSweat(ped);
         nat::clearPedWetness(ped);
         nat::setPedHeadOverlay(ped, 5 /*Blush*/, 255 /*None*/, 0.0f);
         clearPedNativeCumOnly(ped);
+        const float dirtAfter = nat::getPedDirtLevel(ped);
+        {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf),
+                          "[OStimGTA] Cleaned ped=%016llX: dirt=%.2f->%.2f perscharNatives=%d",
+                          static_cast<unsigned long long>(ped.a),
+                          dirtBefore, dirtAfter,
+                          nat::hasPerscharDirtNatives() ? 1 : 0);
+            logLine(buf);
+        }
         if (resetInflation) {
             clearTransientBodyMorphOffset(ped, kBellyRoundChannelIdx);
             clearTransientBodyMorphOffset(ped, kBellyFatChannelIdx);
@@ -2049,7 +2062,7 @@ private:
                 continue;
             }
 
-            const int nSub = std::clamp(static_cast<int>(std::ceil(dtRem / 0.010f)), 1, 16);
+            const int nSub = std::clamp(static_cast<int>(std::ceil(dtRem / 0.004f)), 1, 24);
             const float subDt = dtRem / static_cast<float>(nSub);
             bool collided = false;
 
@@ -2070,23 +2083,31 @@ private:
                     static constexpr int kTestOrder[static_cast<size_t>(phys::CumZone::COUNT)] = {
                         0, 9, 6, 1, 2, 5, 3, 13, 7, 8, 14, 15, 4, 10, 16, 17, 18, 19, 11, 12
                     };
-                    Ped candPeds[8]{};
-                    int candCount = 0;
+                    Ped  candPeds[8]{};
+                    bool candIsEmitter[8]{};
+                    int  candCount = 0;
                     if (d.hasTarget && isPedAliveCachedLocked(d.targetPed)) {
-                        candPeds[candCount++] = d.targetPed;
+                        candPeds[candCount]      = d.targetPed;
+                        candIsEmitter[candCount] = (findFastActorSlotLocked(d.targetPed) == d.emitterActorIdx && d.emitterActorIdx >= 0);
+                        ++candCount;
                     }
                     for (size_t ai = 0; ai < activeActorsFast_.size() && candCount < 8; ++ai) {
                         const Ped ap = activeActorsFast_[ai].ped;
                         if (!ap.valid()) continue;
-                        // Avoid instant self-collision at the emitter's own urethra during initial launch
-                        if (!d.fromVulvaDrip && d.age < 0.14f && activeActorsFast_[ai].slotIdx == d.emitterActorIdx) {
-                            continue;
-                        }
+                        const bool isEm = (d.emitterActorIdx >= 0 && activeActorsFast_[ai].slotIdx == d.emitterActorIdx);
                         bool dup = false;
                         for (int ci = 0; ci < candCount; ++ci) {
-                            if (pedKey(candPeds[ci]) == pedKey(ap)) { dup = true; break; }
+                            if (pedKey(candPeds[ci]) == pedKey(ap)) {
+                                if (isEm) candIsEmitter[ci] = true;
+                                dup = true;
+                                break;
+                            }
                         }
-                        if (!dup) candPeds[candCount++] = ap;
+                        if (!dup) {
+                            candPeds[candCount]      = ap;
+                            candIsEmitter[candCount] = isEm;
+                            ++candCount;
+                        }
                     }
 
                     struct ImpactCandidate {
@@ -2110,13 +2131,21 @@ private:
                     const float spd = std::sqrt(d.vel[0]*d.vel[0] + d.vel[1]*d.vel[1] + d.vel[2]*d.vel[2]);
 
                     for (int ci = 0; ci < candCount; ++ci) {
-                        const Ped hitPed = candPeds[ci];
+                        const Ped  hitPed         = candPeds[ci];
+                        const bool isEmitterPed   = candIsEmitter[ci];
                         const bool isSelfReceiver = (d.hasTarget && pedKey(hitPed) == pedKey(d.targetPed));
-                        const float pedBias = isSelfReceiver ? 0.0f : 0.015f;
+                        const float pedBias       = isSelfReceiver ? 0.0f : 0.015f;
 
                         for (int oi = 0; oi < static_cast<int>(phys::CumZone::COUNT); ++oi) {
                             const int zIdx = kTestOrder[oi];
+                            // Only skip the emitter's own groin/pubis origin for the first 45ms of launch so droplets
+                            // immediately collide with the emitter's own thighs, calves, belly, chest, arms & all partners!
+                            if (!d.fromVulvaDrip && isEmitterPed && d.age < 0.045f &&
+                                (zIdx == 5 || zIdx == 11 || zIdx == 12)) continue;
                             if (d.fromVulvaDrip && isSelfReceiver && (zIdx == 11 || zIdx == 12)) continue;
+                            // External ballistic droplets use the 360-deg femur-roll-locked cylinders (zones 14/15)
+                            // for ALL sides of the thighs so decals rotate 1:1 with femur twist/roll!
+                            if (!d.fromVulvaDrip && (zIdx == 4 || zIdx == 10)) continue;
                             ZonePoseInfo zp{};
                             if (!queryZone(hitPed, zIdx, zp)) continue;
                             const auto& zspec = kZoneSpecs_[zIdx];
@@ -2207,7 +2236,14 @@ private:
                                 spd > 0.25f && vDotN > 0.45f * spd && locZ < surfN - 0.020f) continue;
 
                             const float cleftPenalty = (isGroinCleft && !d.fromVulvaDrip) ? 0.045f : 0.0f;
-                            const float candScore = std::fabs(locZ - surfN) + cleftPenalty + pedBias;
+                            // On front torso (Chest/Belly/Pelvis), prefer the anatomically closest spine segment
+                            // so navel/lower-belly hits never get stolen by a higher bone 10+ cm away!
+                            float torsoVertBias = 0.0f;
+                            if (zIdx == 1 || zIdx == 2 || zIdx == 5) {
+                                const float yn = locY / std::max(zspec.halfV, 0.04f);
+                                torsoVertBias = 0.035f * yn * yn;
+                            }
+                            const float candScore = std::fabs(locZ - surfN) + cleftPenalty + torsoVertBias + pedBias;
                             if (candScore >= best.score) continue;
 
                             const float sx = std::sin(ax), cxA = std::cos(ax);
@@ -2512,6 +2548,25 @@ private:
         std::memcpy(cb.groundColor,   renderLight_.groundColor,   16);
         std::memcpy(cb.sceneLightPos, renderLight_.sceneLightPos, 16);
 
+        // Publish active exposed male shaft capsule so partner Face/Mouth/Chest decals NEVER project onto it
+        // and slide with the partner's head during oral scenes!
+        int shaftOwnerSlot = -1;
+        for (int a = 0; a < ppa::kMaxActors; ++a) {
+            ppa::PenisTipTelemetry tip{};
+            if (ppa::readPenisTip(a, tip) && tip.valid && tip.hasBasePos) {
+                cb.oralShaftA[0] = tip.basePos[0];
+                cb.oralShaftA[1] = tip.basePos[1];
+                cb.oralShaftA[2] = tip.basePos[2];
+                cb.oralShaftA[3] = 0.032f;  // 3.2 cm capsule radius covering full shaft & glans
+                cb.oralShaftB[0] = tip.tipPos[0] + tip.tipDir[0] * 0.015f;
+                cb.oralShaftB[1] = tip.tipPos[1] + tip.tipDir[1] * 0.015f;
+                cb.oralShaftB[2] = tip.tipPos[2] + tip.tipDir[2] * 0.015f;
+                cb.oralShaftB[3] = 1.0f;
+                shaftOwnerSlot   = a;
+                break;
+            }
+        }
+
         int count = 0;
 
         // 0. Pack OSweat v2.0 3D Bone-Locked Anatomical Sweat OBBs FIRST (`kind = 3.0`, drawn UNDER OCum!)
@@ -2555,7 +2610,7 @@ private:
 
                     const float ddx = obbCx - cam.pos[0], ddy = obbCy - cam.pos[1], ddz = obbCz - cam.pos[2];
                     const float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
-                    if (dist > 6.5f || dist < 0.04f) continue;
+                    if (dist > 6.5f || dist < 0.015f) continue;
 
                     const int primIdx = count++;
                     auto& g = cb.prims[primIdx];
@@ -2826,7 +2881,7 @@ private:
 
                 const float ddx = obbCx - cam.pos[0], ddy = obbCy - cam.pos[1], ddz = obbCz - cam.pos[2];
                 const float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
-                if (dist > 7.5f || dist < 0.04f) continue;
+                if (dist > 7.5f || dist < 0.015f) continue;
 
                 const float life = std::max(15.0f, s.maxLifeSec);
                 const float fadeStart = life * 0.55f;
@@ -2859,7 +2914,11 @@ private:
                 g.extra2[2] = s.dripMidU - midU; g.extra2[3] = s.dripMidV - midV;
                 g.extra3[0] = s.dripEndU - midU; g.extra3[1] = s.dripEndV - midV;
                 g.extra3[2] = s.seed;
-                g.extra3[3] = static_cast<float>(s.flags);
+                uint32_t packFlags = s.flags;
+                if (shaftOwnerSlot >= 0 && rec.actorSlotIdx != shaftOwnerSlot) {
+                    packFlags |= ocum_gfx::kFluidFlagExcludeShaft;
+                }
+                g.extra3[3] = static_cast<float>(packFlags);
 
                 if (syncMeta) {
                     auto& sm = syncMeta[primIdx];
@@ -2907,7 +2966,7 @@ private:
             g.posRadius[0] = gp.pos[0];   g.posRadius[1] = gp.pos[1];   g.posRadius[2] = gp.pos[2];   g.posRadius[3] = ext;
             g.rightKind[0] = gp.tan[0];   g.rightKind[1] = gp.tan[1];   g.rightKind[2] = gp.tan[2];   g.rightKind[3] = 1.0f;
             g.upAge[0]     = gp.bitan[0]; g.upAge[1]     = gp.bitan[1]; g.upAge[2]     = gp.bitan[2]; g.upAge[3]     = ext;
-            g.normAlpha[0] = gp.norm[0];  g.normAlpha[1] = gp.norm[1];  g.normAlpha[2] = gp.norm[2];  g.normAlpha[3] = 0.055f;
+            g.normAlpha[0] = gp.norm[0];  g.normAlpha[1] = gp.norm[1];  g.normAlpha[2] = gp.norm[2];  g.normAlpha[3] = 0.024f;
 
             g.params[0] = alpha;
             g.params[1] = 0.86f;
@@ -2950,7 +3009,7 @@ private:
         {phys::CumZone::Face,          1.00f, 0.96f, 0.088f, 0.110f, 0.075f,  0.008f, -0.010f, false, false, false, true }, // 0: Face
         {phys::CumZone::Neck,          0.96f, 0.98f, 0.070f, 0.064f, 0.062f,  0.000f, -0.006f, false, false, false, true }, // 1: Neck & suprasternal notch
         {phys::CumZone::Chest,         1.00f, 1.04f, 0.175f, 0.155f, 0.102f,  0.005f, -0.008f, true,  false, false, true }, // 2: Chest / cleavage / clavicles / breasts
-        {phys::CumZone::Belly,         0.82f, 0.92f, 0.165f, 0.145f, 0.084f, -0.010f, -0.006f, true,  false, false, true }, // 3: Belly / abdomen
+        {phys::CumZone::Belly,         0.82f, 0.92f, 0.165f, 0.145f, 0.084f,  0.000f, -0.006f, true,  false, false, true }, // 3: Belly / abdomen
         {phys::CumZone::Back,          0.98f, 1.04f, 0.180f, 0.195f, 0.094f,  0.000f, -0.008f, true,  false, false, true }, // 4: Upper & lower back / spine
         {phys::CumZone::LeftShoulder,  0.90f, 0.94f, 0.096f, 0.096f, 0.072f,  0.008f, -0.008f, false, true,  false, true }, // 5: Left shoulder / clavicle
         {phys::CumZone::RightShoulder, 0.90f, 0.94f, 0.096f, 0.096f, 0.072f,  0.008f, -0.008f, false, true,  false, true }, // 6: Right shoulder / clavicle
@@ -3072,26 +3131,26 @@ private:
     };
     static constexpr ZoneBoneSpec kZoneSpecs_[static_cast<size_t>(phys::CumZone::COUNT)] = {
         // boneName           id     fwdOff   upOff   halfU   halfV   Rx      Ry      baseHz  maxDrip upTilt frontPad inv    hair   cyl
-        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.076f, 0.095f, 0.068f, 0.096f, 0.044f, 0.068f, 0.00f, 0.024f, false, false, false}, // 0: Face
-        {"SKEL_Spine3",     24818,  0.098f,  0.010f, 0.178f, 0.160f, 0.155f, 0.195f, 0.105f, 0.145f, 0.08f, 0.078f, false, false, false}, // 1: Chest & Breasts
-        {"SKEL_Spine1",     24816,  0.098f,  0.000f, 0.168f, 0.155f, 0.150f, 0.185f, 0.088f, 0.145f, 0.00f, 0.052f, false, false, false}, // 2: Belly / Abdomen
-        {"SKEL_Spine2",     24817, -0.098f,  0.000f, 0.175f, 0.185f, 0.160f, 0.205f, 0.092f, 0.145f, 0.00f, 0.048f, true,  false, false}, // 3: Back
+        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.076f, 0.095f, 0.068f, 0.096f, 0.028f, 0.068f, 0.00f, 0.024f, false, false, false}, // 0: Face
+        {"SKEL_Spine4",     24818,  0.098f,  0.025f, 0.178f, 0.135f, 0.155f, 0.195f, 0.078f, 0.145f, 0.08f, 0.078f, false, false, false}, // 1: Chest & Breasts
+        {"SKEL_Spine1",     24816,  0.082f,  0.042f, 0.165f, 0.082f, 0.150f, 0.280f, 0.056f, 0.145f, 0.00f, 0.050f, false, false, false}, // 2: Belly / Navel (SKEL_Spine1 + BM_Stomach)
+        {"SKEL_Spine4",     24817, -0.098f,  0.000f, 0.175f, 0.185f, 0.160f, 0.205f, 0.064f, 0.145f, 0.00f, 0.048f, true,  false, false}, // 3: Back
         {"SKEL_L_Thigh",    58271,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.024f, 0.260f, 0.00f, 0.026f, false, false, false}, // 4: LeftInnerThigh (creampie flow)
-        {"SKEL_Pelvis",     11816,  0.086f, -0.045f, 0.158f, 0.128f, 0.140f, 0.165f, 0.074f, 0.125f, 0.00f, 0.048f, false, false, false}, // 5: Pelvis (pubis & hips)
-        {"SKEL_Neck_1",     39317,  0.055f,  0.015f, 0.064f, 0.068f, 0.058f, 0.080f, 0.044f, 0.085f, 0.00f, 0.024f, false, false, false}, // 6: Neck
-        {"SKEL_L_UpperArm", 45509,  0.044f,  0.040f, 0.105f, 0.105f, 0.082f, 0.095f, 0.072f, 0.115f, 0.42f, 0.042f, false, false, false}, // 7: LeftShoulder
-        {"SKEL_R_UpperArm", 40269,  0.044f,  0.040f, 0.105f, 0.105f, 0.082f, 0.095f, 0.072f, 0.115f, 0.42f, 0.042f, false, false, false}, // 8: RightShoulder
+        {"SKEL_Pelvis",     11816,  0.092f, -0.022f, 0.158f, 0.095f, 0.145f, 0.260f, 0.052f, 0.125f, 0.00f, 0.048f, false, false, false}, // 5: Lower Belly & Pelvis (SKEL_Pelvis + BM_Stomach_low)
+        {"SKEL_Neck_1",     39317,  0.055f,  0.010f, 0.064f, 0.068f, 0.058f, 0.080f, 0.038f, 0.085f, 0.00f, 0.024f, false, false, false}, // 6: Neck
+        {"SKEL_L_UpperArm", 45509,  0.044f,  0.040f, 0.120f, 0.145f, 0.084f, 0.120f, 0.054f, 0.115f, 0.42f, 0.046f, false, false, false}, // 7: LeftShoulder / UpperArm
+        {"SKEL_R_UpperArm", 40269,  0.044f,  0.040f, 0.120f, 0.145f, 0.084f, 0.120f, 0.054f, 0.115f, 0.42f, 0.046f, false, false, false}, // 8: RightShoulder / UpperArm
         {"SKEL_Head",       31086,  0.042f,  0.030f, 0.115f, 0.125f, 0.095f, 0.115f, 0.046f, 0.000f, 0.00f, 0.028f, false, true,  false}, // 9: Hair
         {"SKEL_R_Thigh",    51826,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.024f, 0.260f, 0.00f, 0.026f, false, false, false}, // 10: RightInnerThigh (creampie flow)
         {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.058f, 0.072f, 0.056f, 0.072f, 0.048f, 0.068f, 0.00f, 0.022f, false, false, false}, // 11: Vulva (introitus)
         {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.080f, 0.088f, 0.082f, 0.095f, 0.052f, 0.115f, 0.00f, 0.024f, false, false, false}, // 12: Perineum (gluteal bridge)
-        {"SKEL_Pelvis",     11816,  0.115f, -0.025f, 0.178f, 0.148f, 0.150f, 0.165f, 0.094f, 0.145f, 0.06f, 0.058f, false, false, false}, // 13: Buttocks (posterior glutes)
-        {"SKEL_L_Thigh",    58271,  0.000f,  0.000f, 0.105f, 0.215f, 0.088f, 0.215f, 0.054f, 0.175f, 0.00f, 0.028f, false, false, true }, // 14: LeftThighOuter (360-deg cylinder)
-        {"SKEL_R_Thigh",    51826,  0.000f,  0.000f, 0.105f, 0.215f, 0.088f, 0.215f, 0.054f, 0.175f, 0.00f, 0.028f, false, false, true }, // 15: RightThighOuter (360-deg cylinder)
-        {"SKEL_L_Calf",     63931,  0.000f,  0.000f, 0.075f, 0.205f, 0.058f, 0.205f, 0.044f, 0.155f, 0.00f, 0.024f, false, false, true }, // 16: LeftCalf (360-deg cylinder)
-        {"SKEL_R_Calf",     36864,  0.000f,  0.000f, 0.075f, 0.205f, 0.058f, 0.205f, 0.044f, 0.155f, 0.00f, 0.024f, false, false, true }, // 17: RightCalf (360-deg cylinder)
-        {"SKEL_L_Forearm",  61163,  0.000f,  0.000f, 0.060f, 0.150f, 0.046f, 0.150f, 0.042f, 0.105f, 0.00f, 0.024f, false, false, true }, // 18: LeftArm (360-deg cylinder)
-        {"SKEL_R_Forearm",  28252,  0.000f,  0.000f, 0.060f, 0.150f, 0.046f, 0.150f, 0.042f, 0.105f, 0.00f, 0.024f, false, false, true }, // 19: RightArm (360-deg cylinder)
+        {"SKEL_Pelvis",     11816,  0.115f, -0.025f, 0.178f, 0.148f, 0.150f, 0.165f, 0.068f, 0.145f, 0.06f, 0.058f, false, false, false}, // 13: Buttocks (posterior glutes)
+        {"SKEL_L_Thigh",    58271,  0.000f,  0.000f, 0.105f, 0.240f, 0.088f, 0.240f, 0.044f, 0.175f, 0.00f, 0.036f, false, false, true }, // 14: LeftThighOuter (360-deg cylinder)
+        {"SKEL_R_Thigh",    51826,  0.000f,  0.000f, 0.105f, 0.240f, 0.088f, 0.240f, 0.044f, 0.175f, 0.00f, 0.036f, false, false, true }, // 15: RightThighOuter (360-deg cylinder)
+        {"SKEL_L_Calf",     63931,  0.000f,  0.000f, 0.075f, 0.248f, 0.058f, 0.248f, 0.038f, 0.155f, 0.00f, 0.032f, false, false, true }, // 16: LeftCalf+Foot (360-deg cylinder)
+        {"SKEL_R_Calf",     36864,  0.000f,  0.000f, 0.075f, 0.248f, 0.058f, 0.248f, 0.038f, 0.155f, 0.00f, 0.032f, false, false, true }, // 17: RightCalf+Foot (360-deg cylinder)
+        {"SKEL_L_Forearm",  61163,  0.000f,  0.000f, 0.060f, 0.195f, 0.048f, 0.195f, 0.036f, 0.105f, 0.00f, 0.032f, false, false, true }, // 18: LeftArm+Hand (360-deg cylinder)
+        {"SKEL_R_Forearm",  28252,  0.000f,  0.000f, 0.060f, 0.195f, 0.048f, 0.195f, 0.036f, 0.105f, 0.00f, 0.032f, false, false, true }, // 19: RightArm+Hand (360-deg cylinder)
     };
 
     struct WorldDecalEntry {
@@ -4131,7 +4190,7 @@ private:
                                   zone == phys::CumZone::Chest || zone == phys::CumZone::Belly ||
                                   zone == phys::CumZone::Back  || zone == phys::CumZone::Buttocks ||
                                   zone == phys::CumZone::Pelvis;
-            s.hz  = std::min(zspec.baseHz, deepZone ? 0.052f : 0.026f);
+            s.hz  = std::min(zspec.baseHz, deepZone ? 0.044f : (zone == phys::CumZone::Face ? 0.024f : 0.028f));
         } else {
             // Main arterial stream impact: lush whipped viscoelastic ribbon + coalesced pool + gravity rivulet!
             s.flags    = ocum_gfx::kFluidFlagHasRibbon | ocum_gfx::kFluidFlagPool | ocum_gfx::kFluidFlagHasDrip;

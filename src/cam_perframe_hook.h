@@ -1178,40 +1178,58 @@ inline void onRenderDrawListPre(uintptr_t /*drawListMgr*/) {
     dst.qpcSec    = nowS;
     dst.vp        = vp;
 
-    const uint32_t boneSlot = static_cast<uint32_t>(vp.bufSlot >= 0 ? vp.bufSlot : 0) & 1u;
+    const int32_t wantBufSlot = (vp.bufSlot >= 0) ? (vp.bufSlot & 1) : -1;
     for (int a = 0; a < skel::kMaxActors; ++a) {
         dst.actors[a].validMask = 0;
-        const auto& src = skel::g_ocumZoneCache[a][boneSlot];
-        uint32_t s0 = src.seq.load(std::memory_order_acquire);
-        for (int sp = 0; sp < 64 && (s0 & 1u) != 0u; ++sp) {
-            _mm_pause();
-            s0 = src.seq.load(std::memory_order_acquire);
-        }
-        if (s0 == 0u || (s0 & 1u) != 0u) continue;
-        if ((nowS - src.updatedSec) > 0.35) continue;
-        for (int att = 0; att < 4; ++att) {
-            uint32_t sv = src.seq.load(std::memory_order_acquire);
-            for (int sp = 0; sp < 32 && (sv & 1u) != 0u; ++sp) {
-                _mm_pause();
-                sv = src.seq.load(std::memory_order_acquire);
+        const uint32_t wIdx = skel::g_ocumZoneWriteIdx[a].load(std::memory_order_acquire);
+        auto tryCopySlot = [&](uint32_t rSlot, bool requireBufMatch) -> bool {
+            const auto& src = skel::g_ocumZoneCache[a][rSlot];
+            for (int att = 0; att < 4; ++att) {
+                uint32_t sv = src.seq.load(std::memory_order_acquire);
+                for (int sp = 0; sp < 48 && (sv & 1u) != 0u; ++sp) {
+                    _mm_pause();
+                    sv = src.seq.load(std::memory_order_acquire);
+                }
+                if (sv == 0u || (sv & 1u) != 0u) return false;
+                if ((nowS - src.updatedSec) > 0.50) return false;
+                if (requireBufMatch && wantBufSlot >= 0 && src.bufSlot >= 0 && src.bufSlot != wantBufSlot) {
+                    return false;
+                }
+                dst.actors[a].validMask = src.validMask;
+                std::memcpy(dst.actors[a].pos,   src.pos,   sizeof(src.pos));
+                std::memcpy(dst.actors[a].fwd,   src.fwd,   sizeof(src.fwd));
+                std::memcpy(dst.actors[a].right, src.right, sizeof(src.right));
+                std::memcpy(dst.actors[a].up,    src.up,    sizeof(src.up));
+                dst.actors[a].faceFwdDist   = src.faceFwdDist;
+                dst.actors[a].mouthOpen01   = src.mouthOpen01;
+                dst.actors[a].mouthLocalU   = src.mouthLocalU;
+                dst.actors[a].mouthLocalV   = src.mouthLocalV;
+                dst.actors[a].mouthHalfW    = src.mouthHalfW;
+                dst.actors[a].mouthHalfH    = src.mouthHalfH;
+                std::memcpy(dst.actors[a].mouthWorldPos, src.mouthWorldPos, 12);
+                dst.actors[a].mouthOpenRadM = src.mouthOpenRadM;
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (src.seq.load(std::memory_order_acquire) == sv) {
+                    return dst.actors[a].validMask != 0u;
+                }
+                dst.actors[a].validMask = 0;
             }
-            if (sv == 0u || (sv & 1u) != 0u) break;
-            dst.actors[a].validMask = src.validMask;
-            std::memcpy(dst.actors[a].pos,   src.pos,   sizeof(src.pos));
-            std::memcpy(dst.actors[a].fwd,   src.fwd,   sizeof(src.fwd));
-            std::memcpy(dst.actors[a].right, src.right, sizeof(src.right));
-            std::memcpy(dst.actors[a].up,    src.up,    sizeof(src.up));
-            dst.actors[a].faceFwdDist   = src.faceFwdDist;
-            dst.actors[a].mouthOpen01   = src.mouthOpen01;
-            dst.actors[a].mouthLocalU   = src.mouthLocalU;
-            dst.actors[a].mouthLocalV   = src.mouthLocalV;
-            dst.actors[a].mouthHalfW    = src.mouthHalfW;
-            dst.actors[a].mouthHalfH    = src.mouthHalfH;
-            std::memcpy(dst.actors[a].mouthWorldPos, src.mouthWorldPos, 12);
-            dst.actors[a].mouthOpenRadM = src.mouthOpenRadM;
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (src.seq.load(std::memory_order_acquire) == sv) break;
-            dst.actors[a].validMask = 0;
+            return false;
+        };
+        // Pass 1: newest completed snapshot matching exact RAGE9 render buffer slot (zero frame skew!)
+        bool copied = false;
+        if (wantBufSlot >= 0) {
+            for (uint32_t back = 0u; back < static_cast<uint32_t>(skel::kOcumZoneRingSize); ++back) {
+                const uint32_t rSlot = (wIdx - back) & static_cast<uint32_t>(skel::kOcumZoneRingSize - 1);
+                if (tryCopySlot(rSlot, true)) { copied = true; break; }
+            }
+        }
+        // Pass 2: newest completed fresh snapshot of any slot (prevents 1-frame validMask=0 flicker during flip overlap!)
+        if (!copied) {
+            for (uint32_t back = 0u; back < static_cast<uint32_t>(skel::kOcumZoneRingSize); ++back) {
+                const uint32_t rSlot = (wIdx - back) & static_cast<uint32_t>(skel::kOcumZoneRingSize - 1);
+                if (tryCopySlot(rSlot, false)) break;
+            }
         }
     }
 

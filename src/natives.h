@@ -122,13 +122,22 @@ constexpr uint64_t _CLEAR_PLAYER_FACIAL_MOOD             = 0xCFD4D778F92C407Cull
 constexpr uint64_t CLEAR_FACIAL_IDLE_ANIM_OVERRIDE       = 0xE114E7D08D9DA933ull;
 constexpr uint64_t PLAY_FACIAL_ANIM                      = 0x5363FF121E19A357ull;
 
-// ---- Ped dirt / blood ("noDirt" option) ----
-// Source: _ref/vi-natives (PED/ClearPedEnvDirt.md, ClearPedBloodDamage.md, _GetPedDirtLevel.md)
-// and the ViceHook SDK natives.h; the two CLEAR_ ids are hash-proven (GTA V hash with its
-// 32-bit halves swapped and inverted). Every call is guarded by nativeExists.
+// ---- Ped dirt / blood ("noDirt" option & manual Clean/Wash Actors) ----
+// Source: _ref/vi-natives (PED/* & PERSCHAR/*, GTA VI 1.0.2.1 verified hashes).
+// Every call is guarded by nativeExists.
 constexpr uint64_t CLEAR_PED_ENV_DIRT                    = 0x597BAD5A9A7A26AAull;  // GTA V 0x6585D955A68452A5
 constexpr uint64_t CLEAR_PED_BLOOD_DAMAGE                = 0x5A5BA7E8701DD98Aull;  // GTA V 0x8FE22675A5A45817
 constexpr uint64_t _GET_PED_DIRT_LEVEL                   = 0xE9FD50E9639E69CCull;  // float 0 (clean) .. 2, read-only
+constexpr uint64_t CLEAR_PED_BLOOD_DAMAGE_BY_ZONE        = 0xABF7260BA91C4873ull;  // (Ped, zone=17 WholeBody)
+constexpr uint64_t CLEAR_PED_DAMAGE_DECAL_BY_ZONE_ALL    = 0x1033B5D5ADC38651ull;  // (Ped, zone=17, joaat("All")=0x45835226)
+constexpr uint64_t _CLEAR_PED_WEAR_DECALS_BY_ZONE        = 0xFDF5C2281251A7ECull;  // (Ped, zone=17 WholeBody)
+constexpr uint64_t _CLEAR_PED_OVERLAY_DAMAGE_BY_ZONE     = 0x778EAF02CB3EEEEBull;  // (Ped, zone=17 WholeBody)
+constexpr uint64_t _SET_OUTFIT_DIRT_LEVEL                = 0x93CA7214A2F6FBF2ull;  // (Ped, float 0..1)
+constexpr uint64_t _GET_PERSCHAR_INDEX_FROM_PED_INDEX    = 0xC2AFEF69CD5E1C47ull;  // (Ped) -> Entity (perschar)
+constexpr uint64_t _IS_PERSISTENT_CHARACTER_VALID        = 0x6ECCAA0C7FF20C03ull;  // (Entity) -> BOOL
+constexpr uint64_t _GET_PERSCHAR_INFO_HASH               = 0xE14D40F7F7B2B95Dull;  // (Entity) -> Hash (player_jason/player_lucia)
+constexpr uint64_t _SET_PERSCHAR_DIRT_INTENSITY          = 0x8F569CB89CA9B778ull;  // (Hash, float 0..1)
+constexpr uint64_t _RESET_PERSCHAR_DIRT                  = 0xB97DFBC724BFCF47ull;  // (Hash) -> removes peddirt zones/items only
 
 // ---- Localization ----
 constexpr uint64_t GET_CURRENT_LANGUAGE                  = 0x397CA033246E825Aull;
@@ -840,11 +849,10 @@ inline void playFacialAnim(Ped ped, uint32_t clipHash, uint32_t dictHash = 0) {
     }
 }
 
-// ---- Ped dirt / blood ("noDirt" option; script fiber only) ----
-// Deliberately NOT used: CLEAR_PED_DECORATIONS / CLEAR_PED_DAMAGE_DECAL_BY_ZONE / overlay & wear
-// decal clears (may take tattoos, makeup or other overlays), CLEAR_PED_WETNESS / _CLEAR_PED_SWEAT
-// (wet / sweaty look is wanted), _RESET_PERSCHAR_DIRT (rewrites Lucia/Jason's saved dirt state and
-// collection items, which could interfere with the undress/anatomy MetaPed items).
+// ---- Ped dirt / blood ("noDirt" option & manual Clean/Wash Actors; script fiber only) ----
+// Deliberately NOT used: CLEAR_PED_DECORATIONS (would strip tattoos/makeup).
+// `_RESET_PERSCHAR_DIRT` only removes `peddirt` zone decals and `peddirt` collection items (verified via
+// _ref/vi-natives: never touches clothing, anatomy, or `slotid_tattoo` MetaPed items).
 inline bool clearPedEnvDirt(Ped ped) {
     if (!ped.valid() || !nativeExists(nid::CLEAR_PED_ENV_DIRT)) return false;
     vh::invoke<void>(nid::CLEAR_PED_ENV_DIRT, ped);
@@ -854,6 +862,60 @@ inline bool clearPedBloodDamage(Ped ped) {
     if (!ped.valid() || !nativeExists(nid::CLEAR_PED_BLOOD_DAMAGE)) return false;
     vh::invoke<void>(nid::CLEAR_PED_BLOOD_DAMAGE, ped);
     return true;
+}
+inline bool hasPerscharDirtNatives() {
+    return nativeExists(nid::_GET_PERSCHAR_INDEX_FROM_PED_INDEX) &&
+           nativeExists(nid::_IS_PERSISTENT_CHARACTER_VALID) &&
+           nativeExists(nid::_GET_PERSCHAR_INFO_HASH) &&
+           (nativeExists(nid::_RESET_PERSCHAR_DIRT) || nativeExists(nid::_SET_PERSCHAR_DIRT_INTENSITY));
+}
+inline bool washPedDirtAndDecals(Ped ped, bool resetPerschar) {
+    if (!ped.valid()) return false;
+    bool any = false;
+    any |= clearPedEnvDirt(ped);
+    any |= clearPedBloodDamage(ped);
+    constexpr int kZoneWholeBody = 17;
+    constexpr int kDecalHashAll  = 0x45835226;  // joaat("All")
+    if (nativeExists(nid::CLEAR_PED_BLOOD_DAMAGE_BY_ZONE)) {
+        vh::invoke<void>(nid::CLEAR_PED_BLOOD_DAMAGE_BY_ZONE, ped, kZoneWholeBody);
+        any = true;
+    }
+    if (nativeExists(nid::CLEAR_PED_DAMAGE_DECAL_BY_ZONE_ALL)) {
+        vh::invoke<void>(nid::CLEAR_PED_DAMAGE_DECAL_BY_ZONE_ALL, ped, kZoneWholeBody, kDecalHashAll);
+        any = true;
+    }
+    if (nativeExists(nid::_CLEAR_PED_WEAR_DECALS_BY_ZONE)) {
+        vh::invoke<void>(nid::_CLEAR_PED_WEAR_DECALS_BY_ZONE, ped, kZoneWholeBody);
+        any = true;
+    }
+    if (nativeExists(nid::_CLEAR_PED_OVERLAY_DAMAGE_BY_ZONE)) {
+        vh::invoke<void>(nid::_CLEAR_PED_OVERLAY_DAMAGE_BY_ZONE, ped, kZoneWholeBody);
+        any = true;
+    }
+    if (nativeExists(nid::_SET_OUTFIT_DIRT_LEVEL)) {
+        vh::invoke<void>(nid::_SET_OUTFIT_DIRT_LEVEL, ped, 0.0f);
+        any = true;
+    }
+    if (resetPerschar &&
+        nativeExists(nid::_GET_PERSCHAR_INDEX_FROM_PED_INDEX) &&
+        nativeExists(nid::_IS_PERSISTENT_CHARACTER_VALID) &&
+        nativeExists(nid::_GET_PERSCHAR_INFO_HASH)) {
+        const Entity pc = vh::invoke<Entity>(nid::_GET_PERSCHAR_INDEX_FROM_PED_INDEX, ped);
+        if (pc.valid() && vh::invoke<int>(nid::_IS_PERSISTENT_CHARACTER_VALID, pc) != 0) {
+            const int infoHash = vh::invoke<int>(nid::_GET_PERSCHAR_INFO_HASH, pc);
+            if (infoHash != 0) {
+                if (nativeExists(nid::_SET_PERSCHAR_DIRT_INTENSITY)) {
+                    vh::invoke<void>(nid::_SET_PERSCHAR_DIRT_INTENSITY, infoHash, 0.0f);
+                    any = true;
+                }
+                if (nativeExists(nid::_RESET_PERSCHAR_DIRT)) {
+                    vh::invoke<void>(nid::_RESET_PERSCHAR_DIRT, infoHash);
+                    any = true;
+                }
+            }
+        }
+    }
+    return any;
 }
 // Returns -1.0f when the native is missing or the value is not finite.
 inline float getPedDirtLevel(Ped ped) {

@@ -36,6 +36,7 @@ static constexpr uint32_t kFluidFlagPool         = 1u << 3; // smooth coalesced 
 static constexpr uint32_t kFluidFlagCreampiePool = 1u << 4; // vaginal introitus / vulvar cleft meniscus pool (ZERO spray dots!)
 static constexpr uint32_t kFluidFlagCreampieFlow = 1u << 5; // seamless viscous creampie outflow rivulet (ZERO spray dots!)
 static constexpr uint32_t kFluidFlagFloorPuddle  = 1u << 6; // world-anchored 3D floor/ground puddle from fallen viscoelastic drips
+static constexpr uint32_t kFluidFlagExcludeShaft = 1u << 7; // reject pixels inside partner's exposed penis shaft capsule (zero oral face->shaft bleed!)
 
 // GPU-aligned 3D fluid primitive (128 bytes = 8 x float4; 192 * 128B = 24,576B < 64KB CBV limit)
 struct alignas(16) FluidPrimitiveGpu {
@@ -67,6 +68,8 @@ struct alignas(256) FluidFrameCB {
     float depthParams[4];   // x = hasDepth(0/1), y = hasSceneColor(0=ModeB, 1=ModeA sRGB, 2=ModeA Linear HDR), z = reversedZ(0/1), w = hasAlbedo(0/1)
     float faceMouth[4];     // x = mouthWorldX, y = mouthWorldY, z = mouthWorldZ, w = mouthOpenRadiusM
     float sweatInfo[4];     // x = float(sweatPrimCount), y = float(cumPrimCount), z = globalSweat01, w = 0
+    float oralShaftA[4];    // xyz = exposed shaft basePos (cam-rel), w = capsule exclusion radius (m)
+    float oralShaftB[4];    // xyz = exposed shaft tipPos  (cam-rel), w = active (1.0 when valid)
     FluidPrimitiveGpu prims[kMaxFluidPrimitives];
 };
 
@@ -91,6 +94,8 @@ cbuffer FrameCB : register(b0) {
     float4   gDepthParams;
     float4   gFaceMouth;
     float4   gSweatInfo;
+    float4   gOralShaftA;
+    float4   gOralShaftB;
     struct Prim {
         float4 posRadius;
         float4 rightKind;
@@ -1798,17 +1803,27 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
     reconstructSurfaceFromDepth(dPix, dMaxP, invDDim, dScene, worldPos, V, dPxSizeM, surfN, depthAO, hairRidge, silGuard);
 
     uint flags          = (uint)(p.extra3.w + 0.5);
-    bool isHair         = ((flags & 1u)  != 0u);
-    bool isCreampiePool = ((flags & 16u) != 0u);
-    bool isCreampieFlow = ((flags & 32u) != 0u);
+    bool isHair         = ((flags & 1u)   != 0u);
+    bool isCreampiePool = ((flags & 16u)  != 0u);
+    bool isCreampieFlow = ((flags & 32u)  != 0u);
     bool isCreampie     = isCreampiePool || isCreampieFlow;
-    bool isFloorPuddle  = ((flags & 64u) != 0u);
+    bool isFloorPuddle  = ((flags & 64u)  != 0u);
+
+    // Reject pixels on another actor's exposed shaft so partner Face/Mouth/Chest decals NEVER slide along it!
+    if (((flags & 128u) != 0u) && gOralShaftB.w > 0.5) {
+        float3 sA  = gOralShaftA.xyz;
+        float3 sB  = gOralShaftB.xyz;
+        float3 sAB = sB - sA;
+        float  sT  = saturate(dot(worldPos - sA, sAB) / max(dot(sAB, sAB), 1e-6));
+        if (length(worldPos - (sA + sAB * sT)) < gOralShaftA.w) discard;
+    }
 
     // Reject back-facing / grazing surfaces relative to decal projection direction!
     // ONLY the deep vulvar introitus cleft (CreampiePool) allows low-angle wrap; inner-thigh flows
     // (CreampieFlow) enforce a strict front-facing cone so outer/anterior thigh skin NEVER bleeds through!
     float projDot  = dot(surfN, obbN);
-    float projFade = isCreampiePool ? smoothstep(0.02, 0.32, projDot)
+    float projFade = isFloorPuddle  ? smoothstep(0.42, 0.70, projDot)
+                   : isCreampiePool ? smoothstep(0.02, 0.32, projDot)
                    : (isCreampieFlow ? smoothstep(0.24, 0.50, projDot) : smoothstep(0.16, 0.44, projDot));
     if (projFade <= 0.005) discard;
 
@@ -2308,6 +2323,13 @@ float4 PSSweatMain(VSOut i) : SV_TARGET {
     int zoneId = (int)(p.params.y + 0.5);
     if (zoneId == 0 && gFaceMouth.w > 0.002) {
         if (length(worldPos - gFaceMouth.xyz) < gFaceMouth.w * 1.15) discard;
+    }
+    if ((zoneId == 0 || zoneId == 6) && gOralShaftB.w > 0.5) {
+        float3 sA  = gOralShaftA.xyz;
+        float3 sB  = gOralShaftB.xyz;
+        float3 sAB = sB - sA;
+        float  sT  = saturate(dot(worldPos - sA, sAB) / max(dot(sAB, sAB), 1e-6));
+        if (length(worldPos - (sA + sAB * sT)) < gOralShaftA.w) discard;
     }
 
     // 2. Smooth depth-reconstructed skin normal + hair-strand silhouette rejection

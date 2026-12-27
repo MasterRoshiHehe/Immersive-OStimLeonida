@@ -4841,7 +4841,7 @@ static void scriptMainImpl() {
                         if (idx < 5u) {
                             std::memcpy(s_prevPos, rvp.pos, 12);
                             std::memcpy(s_prevFwd, rvp.fwd, 12);
-                            logf("OCumSync[%u]: rtSnap=%d rtLatest=%llu clRec=%llu used=%llu snap(ren=%d,upd=%d) live(ren=%d,upd=%d) |dSnapLive|=%.4fm/%.2fdeg step=%.4fm/%.2fdeg asp=%.4f sh=(%.5f,%.5f)",
+                            logf("OCumSync[%u]: rtSnap=%d rtLatest=%llu clRec=%llu used=%llu snap(ren=%d,upd=%d) live(ren=%d,upd=%d) |dSnapLive|=%.4fm/%.2fdeg step=%.4fm/%.2fdeg asp=%.4f sh=(%.5f,%.5f) zMask=0x%X/0x%X",
                                  idx, haveRtSnap ? 1 : 0,
                                  static_cast<unsigned long long>(cam_hook::getLatestRenderFrameSeq()),
                                  static_cast<unsigned long long>(recordedRtSeq),
@@ -4849,7 +4849,9 @@ static void scriptMainImpl() {
                                  rvp.renSlot, rvp.updSlot,
                                  haveLive ? liveRvp.renSlot : -1, haveLive ? liveRvp.updSlot : -1,
                                  dSnapLiveRen, angSnapLiveDeg, stepPos, stepAng,
-                                 rvp.aspect, rvp.shearX, rvp.shearY);
+                                 rvp.aspect, rvp.shearX, rvp.shearY,
+                                 haveRtSnap ? rtActors[0].validMask : 0u,
+                                 haveRtSnap ? rtActors[1].validMask : 0u);
                         }
                     }
                 }
@@ -5415,7 +5417,7 @@ static void scriptMainImpl() {
                     &out.mouthWorldPos, &out.mouthOpenRadM);
             };
             auto queryActorSlot = [](Ped ped) -> int {
-                return g_skelMgr.findActorSlotByPed(ped);
+                return static_cast<int>(g_skelMgr.getActorSlotIdx(ped));
             };
             bool bellyChanged = false;
             int  changedSlot  = -1;

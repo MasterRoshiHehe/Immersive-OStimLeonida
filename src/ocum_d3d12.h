@@ -2334,6 +2334,14 @@ private:
             snap.faceMouth[1] = static_cast<float>(static_cast<double>(snap.faceMouth[1]) - cy);
             snap.faceMouth[2] = static_cast<float>(static_cast<double>(snap.faceMouth[2]) - cz);
         }
+        if (snap.oralShaftB[3] > 0.5f) {
+            snap.oralShaftA[0] = static_cast<float>(static_cast<double>(snap.oralShaftA[0]) - cx);
+            snap.oralShaftA[1] = static_cast<float>(static_cast<double>(snap.oralShaftA[1]) - cy);
+            snap.oralShaftA[2] = static_cast<float>(static_cast<double>(snap.oralShaftA[2]) - cz);
+            snap.oralShaftB[0] = static_cast<float>(static_cast<double>(snap.oralShaftB[0]) - cx);
+            snap.oralShaftB[1] = static_cast<float>(static_cast<double>(snap.oralShaftB[1]) - cy);
+            snap.oralShaftB[2] = static_cast<float>(static_cast<double>(snap.oralShaftB[2]) - cz);
+        }
         snap.camPosCount[0]  = 0.0f; snap.camPosCount[1] = 0.0f; snap.camPosCount[2] = 0.0f;
         snap.camPosCount[3]  = static_cast<float>(count);
         snap.camRightFov[0]  = camSnap.right[0]; snap.camRightFov[1] = camSnap.right[1]; snap.camRightFov[2] = camSnap.right[2];

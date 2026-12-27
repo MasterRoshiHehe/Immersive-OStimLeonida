@@ -63,11 +63,13 @@ inline float smoothstep01(float x) {
 struct PenisTipTelemetry {
     float   tipPos[3]     = {0.0f, 0.0f, 0.0f};
     float   tipDir[3]     = {0.0f, 1.0f, 0.0f};
+    float   basePos[3]    = {0.0f, 0.0f, 0.0f};
     float   climaxThrob   = 0.0f;
     float   erectFactor   = 0.0f;
     float   depth01       = 0.0f;
     int     partnerIdx    = -1;
     bool    isPenetrating = false;
+    bool    hasBasePos    = false;
     bool    valid         = false;
     double  timestampSec  = 0.0;
 };
