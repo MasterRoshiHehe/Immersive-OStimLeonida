@@ -397,7 +397,8 @@ inline bool keyDownFast(int vk) {
         if (!w32u) w32u = LoadLibraryW(L"win32u.dll");
         return w32u ? reinterpret_cast<NtKeyFn>(GetProcAddress(w32u, "NtUserGetAsyncKeyState")) : nullptr;
     }();
-    const SHORT state = s_ntKey ? s_ntKey(vk) : GetAsyncKeyState(vk);
+    const int mappedVk = scancode::layoutVkFromUsVk(vk);
+    const SHORT state = s_ntKey ? s_ntKey(mappedVk) : GetAsyncKeyState(mappedVk);
     return (state & 0x8000) != 0;
 }
 

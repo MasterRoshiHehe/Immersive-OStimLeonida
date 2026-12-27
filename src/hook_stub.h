@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+
+#include "scancode_map.h"
 #include <cstring>
 #include <initializer_list>
 
@@ -1228,7 +1230,7 @@ inline FilterMode getMode()       { return static_cast<FilterMode>(g_mode.load(s
 inline void setToggleVk(DWORD vk) { g_toggleVk.store(vk, std::memory_order_relaxed); }
 inline void setCustomPredicate(CustomKeyPredicate fn) { g_customPred.store(fn, std::memory_order_relaxed); }
 
-inline bool shouldBlockKey(int vk) {
+inline bool shouldBlockKeyDirect(int vk) {
     const FilterMode mode = getMode();
     if (mode == FilterMode::None) return false;
     if (vk <= 0 || vk >= 256) return false;
@@ -1278,6 +1280,13 @@ inline bool shouldBlockKey(int vk) {
         }
     }
     return false;
+}
+
+inline bool shouldBlockKey(int vk) {
+    if (shouldBlockKeyDirect(vk)) return true;
+    if (getMode() == FilterMode::None) return false;
+    const int usVk = scancode::usVkFromLayoutVk(vk);
+    return (usVk != vk) && shouldBlockKeyDirect(usVk);
 }
 
 using AsyncKeyFn = SHORT(WINAPI*)(int);
@@ -1493,7 +1502,13 @@ inline UINT WINAPI hkGetRawInputData(HRAWINPUT hRaw, UINT cmd, LPVOID pData, PUI
             getMode() != FilterMode::None &&
             r >= sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD)) {
             const bool isBreak = (ri->data.keyboard.Flags & RI_KEY_BREAK) != 0;
-            if (!isBreak && shouldBlockKey(ri->data.keyboard.VKey)) {
+            const uint8_t sc   = static_cast<uint8_t>(ri->data.keyboard.MakeCode & 0xFFu);
+            const bool isExt   = (ri->data.keyboard.Flags & RI_KEY_E0) != 0;
+            const int rawVk    = static_cast<int>(ri->data.keyboard.VKey);
+            const int physVk   = (sc != 0)
+                                     ? static_cast<int>(scancode::usVkFromScanCode(sc, isExt, static_cast<DWORD>(rawVk)))
+                                     : rawVk;
+            if (!isBreak && (shouldBlockKey(rawVk) || (physVk != rawVk && shouldBlockKeyDirect(physVk)))) {
                 ri->data.keyboard.VKey     = 0;
                 ri->data.keyboard.MakeCode = 0;
                 ri->data.keyboard.Message  = 0;

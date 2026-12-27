@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.6.0) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.6.0.1) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -144,6 +144,7 @@ static uint32_t             g_lastGtaLangVal = 0u;
 
 // Menu nav auto-repeat (own accelerated key-repeat, independent of the OS repeat delay/rate)
 static std::atomic<DWORD>     g_navRepeatKey{0};
+static std::atomic<DWORD>     g_navRepeatRawKey{0};
 static std::atomic<ULONGLONG> g_navRepeatStartMs{0};
 static std::atomic<ULONGLONG> g_navRepeatNextMs{0};
 
@@ -4157,15 +4158,22 @@ static inline bool isRepeatableSearchTypingKey(DWORD vk) {
 static void pollNavAutoRepeat() {
     const DWORD rk = g_navRepeatKey.load(std::memory_order_relaxed);
     if (rk == 0) return;
-    if (!g_ui.isMenuOpen()) { g_navRepeatKey.store(0, std::memory_order_relaxed); return; }
+    if (!g_ui.isMenuOpen()) {
+        g_navRepeatKey.store(0, std::memory_order_relaxed);
+        g_navRepeatRawKey.store(0, std::memory_order_relaxed);
+        return;
+    }
     // Never repeat Backspace once text input mode has ended (prevents accidental menu close).
     if (rk == VK_BACK && !g_ui.isTextInputActive()) {
         g_navRepeatKey.store(0, std::memory_order_relaxed);
+        g_navRepeatRawKey.store(0, std::memory_order_relaxed);
         return;
     }
     // Key released (or we missed the key-up edge): stop repeating.
-    if ((GetAsyncKeyState(static_cast<int>(rk)) & 0x8000) == 0) {
+    const DWORD pollVk = g_navRepeatRawKey.load(std::memory_order_relaxed);
+    if ((GetAsyncKeyState(static_cast<int>(pollVk ? pollVk : rk)) & 0x8000) == 0) {
         g_navRepeatKey.store(0, std::memory_order_relaxed);
+        g_navRepeatRawKey.store(0, std::memory_order_relaxed);
         return;
     }
     const ULONGLONG now = GetTickCount64();
@@ -4232,7 +4240,7 @@ static void tickDiag(uint64_t nowMs) {
 }
 #endif
 
-static void onKey(DWORD key, WORD /*repeats*/, BYTE /*scanCode*/, BOOL /*isExtended*/,
+static void onKey(DWORD key, WORD /*repeats*/, BYTE scanCode, BOOL isExtended,
                   BOOL isWithAlt, BOOL wasDownBefore, BOOL isUpNow) {
     if (g_stopping.load(std::memory_order_relaxed)) return;
 
@@ -4244,28 +4252,44 @@ static void onKey(DWORD key, WORD /*repeats*/, BYTE /*scanCode*/, BOOL /*isExten
         return;
     }
 
-    if (isUpNow && g_navRepeatKey.load(std::memory_order_relaxed) == key) {
-        g_navRepeatKey.store(0, std::memory_order_relaxed);
+    const DWORD rawKey  = key;
+    const DWORD physKey = (scanCode != 0)
+                              ? scancode::usVkFromScanCode(scanCode, isExtended != 0, rawKey)
+                              : rawKey;
+
+    if (isUpNow) {
+        const DWORD rk = g_navRepeatKey.load(std::memory_order_relaxed);
+        const DWORD rrk = g_navRepeatRawKey.load(std::memory_order_relaxed);
+        if (rk != 0 && (rk == physKey || rk == rawKey || rrk == rawKey)) {
+            g_navRepeatKey.store(0, std::memory_order_relaxed);
+            g_navRepeatRawKey.store(0, std::memory_order_relaxed);
+        }
     }
 
     const bool inScene  = g_sceneActive.load(std::memory_order_relaxed);
     const bool menuOpen = g_ui.isMenuOpen();
 
     // ---- 0. Active Text-Input Mode (SEARCH_MENU typing or ACTORS_MENU rename: blocks ALL hotkeys) ----
+    // Uses the raw OS-layout VK so typing respects the user's active keyboard layout.
     if (menuOpen && g_ui.isTextInputActive()) {
         if (isUpNow) return;
-        const bool rep = g_ui.isSearchTyping() ? isRepeatableSearchTypingKey(key) : (key == VK_BACK);
+        const bool rep = g_ui.isSearchTyping() ? isRepeatableSearchTypingKey(rawKey) : (rawKey == VK_BACK);
         if (wasDownBefore) return;  // Swallow OS repeat; rep keys use pollNavAutoRepeat()
-        g_ui.handleMenuKey(key, false);
+        g_ui.handleMenuKey(rawKey, false);
         if (rep && g_ui.isTextInputActive()) {
             const ULONGLONG now = GetTickCount64();
-            g_navRepeatKey.store(key, std::memory_order_relaxed);
+            g_navRepeatKey.store(rawKey, std::memory_order_relaxed);
+            g_navRepeatRawKey.store(rawKey, std::memory_order_relaxed);
             g_navRepeatStartMs.store(now, std::memory_order_relaxed);
-            g_navRepeatNextMs.store(now + (key == VK_BACK ? 280ULL : 250ULL), std::memory_order_relaxed);
+            g_navRepeatNextMs.store(now + (rawKey == VK_BACK ? 280ULL : 250ULL), std::memory_order_relaxed);
         }
         syncKbFilterMode();
         return;
     }
+
+    // All hotkeys, menu navigation, rebind capture, and camera controls use physical US-QWERTY
+    // scancode positions so bindings work identically on AZERTY, QWERTZ, ABNT2, Cyrillic, etc.
+    key = physKey;
 
     const DWORD kMenuStart  = g_keys.menuStart.load(std::memory_order_relaxed);
     const DWORD kEndScene   = g_keys.endScene.load(std::memory_order_relaxed);
@@ -4356,6 +4380,7 @@ static void onKey(DWORD key, WORD /*repeats*/, BYTE /*scanCode*/, BOOL /*isExten
             if (navRepeatable) {
                 const ULONGLONG now = GetTickCount64();
                 g_navRepeatKey.store(key, std::memory_order_relaxed);
+                g_navRepeatRawKey.store(rawKey, std::memory_order_relaxed);
                 g_navRepeatStartMs.store(now, std::memory_order_relaxed);
                 g_navRepeatNextMs.store(now + 250ULL, std::memory_order_relaxed);  // initial hold delay
             }
@@ -4993,7 +5018,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.6.0 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.6.0.1 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs)",
          detectModLoaderHost(),
          getHookVersion(),

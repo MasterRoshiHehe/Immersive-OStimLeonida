@@ -223,10 +223,52 @@ inline int guardedBoneIndex(uintptr_t skelObj, uint32_t hash) {
     return idx;
 }
 
+inline std::atomic<uintptr_t> g_skelUpdateDirect{0};
+
+#ifndef OSTIM_PENGVIN
+// Build a tiny direct-call trampoline for crSkeleton::Update (kSkelUpdateRva) that executes the
+// verified 14-byte position-independent prologue and jumps to +0x0E (jle +0x4A).
+// Why: Third-party body-scaling mods (e.g. bbc_mods.dll) hook crSkeleton::Update to multiply bone
+// scales in-place. The game's SkeletonPose pass already invoked that hook ONCE before our post-hook
+// runs; calling g_base+kSkelUpdateRva 1-4 more times for our internal object-matrix recomputes
+// (pose, body physics, gaze, POV head-hide) would re-trigger the third-party hook and compound
+// Lucia's body scaling (S^2..S^5) on every frame! Calling the direct trampoline preserves 1x
+// third-party scaling regardless of mod load order without touching or modifying any other mod's hook.
+inline void initSkelUpdateDirectTrampoline(bool detoured) {
+    if (g_skelUpdateDirect.load(std::memory_order_acquire) != 0) return;
+    if (!g_base || kSkelUpdateRva == 0) return;
+    const uintptr_t target = g_base + kSkelUpdateRva;
+    uint8_t cur[16] = {};
+    if (!hooks::guardedPeek(target, cur, sizeof(cur))) return;
+    // Verify bytes +0x0E..+0x0F match the known jle +0x4A right after the 14-byte prologue.
+    if (cur[14] != kSkelUpdateSig.bytes[14] || cur[15] != kSkelUpdateSig.bytes[15]) return;
+    const bool cleanProlog = (std::memcmp(cur, kSkelUpdateSig.bytes, 14) == 0);
+    if (!cleanProlog && !detoured) return;
+
+    void* mem = VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!mem) return;
+    auto* code = static_cast<uint8_t*>(mem);
+    std::memcpy(code, kSkelUpdateSig.bytes, 14);
+    code[14] = 0xFF;
+    code[15] = 0x25;
+    code[16] = 0x00;
+    code[17] = 0x00;
+    code[18] = 0x00;
+    code[19] = 0x00;
+    const uint64_t resumeAddr = static_cast<uint64_t>(target + 14);
+    std::memcpy(code + 20, &resumeAddr, 8);
+    FlushInstructionCache(GetCurrentProcess(), code, 28);
+    g_skelUpdateDirect.store(reinterpret_cast<uintptr_t>(code), std::memory_order_release);
+    skelLog("[OStimGTA] skel::init: SkelUpdate direct-recompute trampoline ready (third-party scale-hook safe)");
+}
+#endif
+
 inline void guardedSkelUpdate(uintptr_t skelObj) {
     if (!g_base || skelObj < 0x10000) return;
+    const uintptr_t direct = g_skelUpdateDirect.load(std::memory_order_acquire);
+    const uintptr_t fnAddr = direct ? direct : (g_base + kSkelUpdateRva);
     __try {
-        reinterpret_cast<void(__fastcall*)(uintptr_t)>(g_base + kSkelUpdateRva)(skelObj);
+        reinterpret_cast<void(__fastcall*)(uintptr_t)>(fnAddr)(skelObj);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_poseFaults.fetch_add(1, std::memory_order_relaxed);
     }
@@ -772,6 +814,11 @@ inline bool init(uintptr_t gameBase, bool allowSignatureResolve = false) {
                           c.name, c.spec->rva, b[0], b[1], b[2], b[3], b[4], b[5]);
             skelLog(buf);
         }
+#ifndef OSTIM_PENGVIN
+        if (c.spec == &kSkelUpdateSig) {
+            initSkelUpdateDirectTrampoline(detoured);
+        }
+#endif
     }
     g_initState = 1;
     return true;
@@ -3793,9 +3840,9 @@ inline void lockSoftTissueBones(const ActorPoseSlot& actor,
         }
 
         if (dm && std::isfinite(dst[8] + dst[9] + dst[10])) {
-            const float sx = std::clamp(dst[8],  0.25f, 3.0f);
-            const float sy = std::clamp(dst[9],  0.25f, 3.0f);
-            const float sz = std::clamp(dst[10], 0.25f, 3.0f);
+            const float sx = std::clamp(dst[8],  0.15f, 4.0f);
+            const float sy = std::clamp(dst[9],  0.15f, 4.0f);
+            const float sz = std::clamp(dst[10], 0.15f, 4.0f);
             if (fresh || recaptureMorph) {
                 dm->sFilt[k][0] = sx;
                 dm->sFilt[k][1] = sy;
@@ -8029,6 +8076,14 @@ inline void shutdown(bool processTerminating) {
     hooks::job_hook::detachSlot(hooks::job_hook::g_copyJob, g_base, !processTerminating);
     hooks::job_hook::detachSlot(hooks::job_hook::g_poseJob, g_base, !processTerminating);
     hooks::pose_hook::detach(g_base, !processTerminating);
+#ifndef OSTIM_PENGVIN
+    {
+        const uintptr_t tramp = g_skelUpdateDirect.exchange(0, std::memory_order_acq_rel);
+        if (tramp && !processTerminating) {
+            VirtualFree(reinterpret_cast<void*>(tramp), 0, MEM_RELEASE);
+        }
+    }
+#endif
 
     // STEP 2: Clear hair targets, frame-sync, and triple-buffer ring with ZERO allocations
     // (never call clearAllActors() / new ActivePoseState() inside DllMain!).
