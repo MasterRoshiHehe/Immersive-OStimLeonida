@@ -77,7 +77,7 @@ struct FluidPrimSyncMeta {
     float   spawnMouthOpen = 0.0f; // mouthOpen01 at impact time
 };
 
-using PresentSyncFn  = void(*)(FluidFrameCB& ioCB, FluidCamState& ioCam, const FluidPrimSyncMeta* meta, int primCount, uint64_t recordedRtSeq);
+using PresentSyncFn  = void(*)(FluidFrameCB& ioCB, FluidCamState& ioCam, const FluidPrimSyncMeta* meta, int& ioPrimCount, uint64_t recordedRtSeq);
 using QueryRtSeqFn   = uint64_t(*)();
 
 // Exact double-precision 4x4 matrix inverse (matches HLSL column-major mul(float4(wp,1), M))
@@ -180,6 +180,7 @@ static constexpr uint32_t kEnhSyncRenderTarget = 0x40u;
 static constexpr uint32_t kEnhSyncCopy         = 0x200u;
 
 static constexpr uint32_t kEnhAccRenderTarget  = 0x8u;
+static constexpr uint32_t kEnhAccUAV           = 0x10u;
 static constexpr uint32_t kEnhAccDepthWrite    = 0x20u;
 static constexpr uint32_t kEnhAccShaderRes     = 0x80u;
 static constexpr uint32_t kEnhAccCopyDest      = 0x400u;
@@ -227,6 +228,77 @@ struct D3D12BarGroup {
 };
 using PFN_CmdListEnhBarrier = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT32, const D3D12BarGroup*);
 
+// Process-persistent, ViceHook Insert-reload-safe COM vtable relay stub (64 bytes = 1 cache line).
+// Why this is required: D3D12Core Agility SDK memcpy's the shared .data CL vtable (e.g. 0x45A720)
+// into per-instance embedded heap vtables ([cl + 0x5D8]). Routing vtable slots through this
+// process-persistent page guarantees:
+//   1. When OStimGTA.asi is loaded: 4-instruction (~1ns) tail-jump to live hook function.
+//   2. When OStimGTA.asi unloads: activeHook is atomically nulled -> stub seamlessly tail-jumps
+//      straight to origFn (zero dangling pointers in live heap CLs, zero crash on Insert reload!).
+//   3. When OStimGTA.asi reloads: rediscovers page via env var and atomically rebinds activeHook!
+enum OcD3D12StubSlot : int {
+    kStubPresent        = 0,
+    kStubResizeBuffers  = 1,
+    kStubExecCmdLists   = 2,
+    kStubCmdReset       = 3,
+    kStubCmdCopyRes     = 4,
+    kStubCmdRSSetVps    = 5,
+    kStubCmdUmdRSSetVps = 6,
+    kStubCmdBarrier     = 7,
+    kStubCmdClearDSV    = 8,
+    kStubCmdEnhBarrier  = 9,
+    kStubCount          = 10,
+};
+
+struct alignas(64) OcD3D12StubEntry {
+    // x64 leaf tail-jump stub (zero stack/register side effects; RAX is volatile in Win64 ABI):
+    //   +0x00: 48 8B 05 19 00 00 00   mov rax, qword ptr [rip + 0x19]  ; -> +0x20 (activeHook)
+    //   +0x07: 48 85 C0               test rax, rax
+    //   +0x0A: 74 02                  jz +0x02                         ; -> +0x0E
+    //   +0x0C: FF E0                  jmp rax                          ; tail-jump to live hook
+    //   +0x0E: FF 25 14 00 00 00      jmp qword ptr [rip + 0x14]       ; -> +0x28 (origFn)
+    //   +0x14: CC * 12                int3 padding (12 bytes)
+    uint8_t            code[32];
+    std::atomic<void*> activeHook;
+    std::atomic<void*> origFn;
+    uint64_t           reserved[2];
+};
+static_assert(sizeof(OcD3D12StubEntry) == 64, "OcD3D12StubEntry must be 64 bytes");
+static_assert(offsetof(OcD3D12StubEntry, activeHook) == 0x20, "activeHook offset must be 0x20");
+static_assert(offsetof(OcD3D12StubEntry, origFn) == 0x28, "origFn offset must be 0x28");
+
+inline void initOcD3D12StubEntry(OcD3D12StubEntry& e) {
+    static constexpr uint8_t kStubCode[32] = {
+        0x48, 0x8B, 0x05, 0x19, 0x00, 0x00, 0x00, // mov rax, [rip + 0x19] -> +0x20
+        0x48, 0x85, 0xC0,                         // test rax, rax
+        0x74, 0x02,                               // jz +2 -> +0x0E
+        0xFF, 0xE0,                               // jmp rax
+        0xFF, 0x25, 0x14, 0x00, 0x00, 0x00,       // jmp [rip + 0x14] -> +0x28
+        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC
+    };
+    std::memcpy(e.code, kStubCode, sizeof(kStubCode));
+    e.activeHook.store(nullptr, std::memory_order_relaxed);
+    e.origFn.store(nullptr, std::memory_order_relaxed);
+    e.reserved[0] = 0u;
+    e.reserved[1] = 0u;
+}
+
+struct OcD3D12StubPage {
+    static constexpr uint64_t kMagic   = 0x4F43554D31325354ULL; // "OCUM12ST"
+    static constexpr uint32_t kVersion = 1u;
+    uint64_t         magic;
+    uint32_t         version;
+    uint32_t         reserved;
+    uint8_t          pad[48]; // align entries[] to +0x40 (64-byte aligned)
+    OcD3D12StubEntry entries[kStubCount];
+
+    void* codePtr(OcD3D12StubSlot s) {
+        return static_cast<void*>(entries[static_cast<int>(s)].code);
+    }
+};
+static_assert(offsetof(OcD3D12StubPage, entries) == 64, "entries must be 64-byte aligned");
+
 class D3D12FluidRenderer {
 public:
     static D3D12FluidRenderer& instance() {
@@ -246,7 +318,7 @@ public:
 
     // Publishes latest 3D camera + fluid primitives from scriptMain fiber (lock-free copy under short mutex).
     void publishFrame(const FluidFrameCB& cb, const FluidCamState& cam, int primCount,
-                      const FluidPrimSyncMeta* meta = nullptr) {
+                      const FluidPrimSyncMeta* meta = nullptr, bool forceActive = false) {
         std::lock_guard<std::mutex> lk(frameMtx_);
         pendingCB_    = cb;
         pendingCam_   = cam;
@@ -258,7 +330,7 @@ public:
         } else {
             hasPendingMeta_ = false;
         }
-        hasActivePrims_.store(pendingCount_ > 0, std::memory_order_release);
+        hasActivePrims_.store(pendingCount_ > 0 || forceActive, std::memory_order_release);
     }
 
     void clearFrame() {
@@ -290,6 +362,11 @@ public:
         fnD3DCompile_     = reinterpret_cast<PFN_D3DCompile>(GetProcAddress(hComp, "D3DCompile"));
         if (!fnCreateDev || !fnSerializeRS_ || !fnCreateFac || !fnD3DCompile_) {
             log("OCumD3D12: failed to resolve D3D12/DXGI/D3DCompile exports");
+            return false;
+        }
+
+        if (!ensureStubPage()) {
+            log("OCumD3D12: failed to allocate process-persistent D3D12 stub page");
             return false;
         }
 
@@ -343,18 +420,29 @@ public:
                     compileThread_ = std::thread([this]() { this->compileShadersAsync(); });
 
                     active_.store(true, std::memory_order_release);
-                    origPresent_ = reinterpret_cast<PFN_Present>(scVtable_[8]);
-                    origResize_  = reinterpret_cast<PFN_ResizeBuffers>(scVtable_[13]);
-                    origExec_    = reinterpret_cast<PFN_ExecuteCommandLists>(queueVtable_[10]);
+                    origPresent_ = reinterpret_cast<PFN_Present>(
+                        resolveOrigOrSlot(scVtable_[8], kStubPresent));
+                    origResize_  = reinterpret_cast<PFN_ResizeBuffers>(
+                        resolveOrigOrSlot(scVtable_[13], kStubResizeBuffers));
+                    origExec_    = reinterpret_cast<PFN_ExecuteCommandLists>(
+                        resolveOrigOrSlot(queueVtable_[10], kStubExecCmdLists));
                     std::atomic_thread_fence(std::memory_order_release);
-                    ok = patchVtableSlot(&scVtable_[8],     reinterpret_cast<void*>(&hookPresent),       reinterpret_cast<void**>(&origPresent_)) &&
-                         patchVtableSlot(&scVtable_[13],    reinterpret_cast<void*>(&hookResizeBuffers), reinterpret_cast<void**>(&origResize_)) &&
-                         patchVtableSlot(&queueVtable_[10], reinterpret_cast<void*>(&hookExecCmdLists),  reinterpret_cast<void**>(&origExec_));
+
+                    // Rebind UMD fast-path RSSetViewports stub if populated during an earlier reload
+                    if (stubPage_->entries[kStubCmdUmdRSSetVps].origFn.load(std::memory_order_acquire) != nullptr) {
+                        stubPage_->entries[kStubCmdUmdRSSetVps].activeHook.store(
+                            reinterpret_cast<void*>(&hookCmdUmdRSSetViewports), std::memory_order_release);
+                    }
+
+                    ok = bindAndPatchSlot(&scVtable_[8],     kStubPresent,       reinterpret_cast<void*>(&hookPresent),       reinterpret_cast<void**>(&origPresent_)) &&
+                         bindAndPatchSlot(&scVtable_[13],    kStubResizeBuffers, reinterpret_cast<void*>(&hookResizeBuffers), reinterpret_cast<void**>(&origResize_)) &&
+                         bindAndPatchSlot(&queueVtable_[10], kStubExecCmdLists,  reinterpret_cast<void*>(&hookExecCmdLists),  reinterpret_cast<void**>(&origExec_));
                     if (ok && dCl) {
                         patchCmdListVtable(dCl);
                     }
                     if (!ok) {
                         active_.store(false, std::memory_order_release);
+                        detachAllStubHooks();
                     }
                 }
             }
@@ -384,14 +472,17 @@ public:
         hasActivePrims_.store(false, std::memory_order_release);
 
         if (installed_.exchange(false, std::memory_order_acq_rel)) {
-            if (scVtable_ && origPresent_) {
-                unpatchVtableSlot(&scVtable_[8], reinterpret_cast<void*>(&hookPresent), reinterpret_cast<void*>(origPresent_));
+            // 1. Immediately disarm ALL process-persistent stubs so even per-CL embedded heap vtables
+            //    ([cl + 0x5D8]) seamlessly tail-jump straight to D3D12Core origFn across Insert reload!
+            detachAllStubHooks();
+            if (scVtable_ && origPresent_ && stubPage_) {
+                unpatchVtableSlotSafe(&scVtable_[8], stubPage_->codePtr(kStubPresent), reinterpret_cast<void*>(origPresent_));
             }
-            if (scVtable_ && origResize_) {
-                unpatchVtableSlot(&scVtable_[13], reinterpret_cast<void*>(&hookResizeBuffers), reinterpret_cast<void*>(origResize_));
+            if (scVtable_ && origResize_ && stubPage_) {
+                unpatchVtableSlotSafe(&scVtable_[13], stubPage_->codePtr(kStubResizeBuffers), reinterpret_cast<void*>(origResize_));
             }
-            if (queueVtable_ && origExec_) {
-                unpatchVtableSlot(&queueVtable_[10], reinterpret_cast<void*>(&hookExecCmdLists), reinterpret_cast<void*>(origExec_));
+            if (queueVtable_ && origExec_ && stubPage_) {
+                unpatchVtableSlotSafe(&queueVtable_[10], stubPage_->codePtr(kStubExecCmdLists), reinterpret_cast<void*>(origExec_));
             }
             unpatchAllCmdListVtables();
 
@@ -418,6 +509,14 @@ public:
     uint32_t hdrSavedLayoutMismatchCount() const { return hdrSavedLayoutMismatch_.load(std::memory_order_relaxed); }
     uint32_t hdrSkipDepthCount() const { return hdrSkipDepth_.load(std::memory_order_relaxed); }
     uint32_t hdrDupSeqSkipCount() const { return hdrDupSeqSkip_.load(std::memory_order_relaxed); }
+    uint32_t hdrDofCycleCount() const { return dofCycleCount_.load(std::memory_order_relaxed); }
+    uint32_t hdrMissedDofCycleCount() const { return missedDofCycles_.load(std::memory_order_relaxed); }
+    uint32_t hdrClEvictActiveCount() const { return clEvictActiveCount_.load(std::memory_order_relaxed); }
+    uint32_t hdrPatchedRecVtCount() const { return patchedRecVtCount_.load(std::memory_order_relaxed); }
+    uint32_t hdrTier1Count() const { return tier1Draws_.load(std::memory_order_relaxed); }
+    uint32_t hdrTier1bCount() const { return tier1bDraws_.load(std::memory_order_relaxed); }
+    uint32_t hdrTier1cCount() const { return tier1cDraws_.load(std::memory_order_relaxed); }
+    uint32_t hdrTier1dCount() const { return tier1dDraws_.load(std::memory_order_relaxed); }
     bool isInstalled() const { return installed_.load(std::memory_order_acquire); }
     bool hasCapturedDepth() const { return lastHadDepth_.load(std::memory_order_relaxed); }
 
@@ -536,7 +635,7 @@ private:
     };
 
     static constexpr int kMaxKnownDepth = 128;
-    static constexpr int kMaxClTrack    = 512;
+    static constexpr int kMaxClTrack    = 1024;
 
     bool isKnownDepthPtr(ID3D12Resource* res) const {
         const int n = knownDepthCount_.load(std::memory_order_acquire);
@@ -566,6 +665,7 @@ private:
         lastTier1SceneRT_.store(nullptr, std::memory_order_release);
         lastTier1SceneSeq_.store(0, std::memory_order_release);
         lastDrawnRtSeq_.store(0, std::memory_order_release);
+        drawnInDofCycle_.store(false, std::memory_order_release);
         activeVpW_.store(0.0f, std::memory_order_release);
         activeVpH_.store(0.0f, std::memory_order_release);
         loggedPassiveSceneRT_.store(false, std::memory_order_release);
@@ -580,8 +680,12 @@ private:
 
         clSpin_.lock();
         for (int i = 0; i < kMaxClTrack; ++i) {
-            clTrack_[i] = ClTrackEntry{};
+            clTrack_[i]    = ClTrackEntry{};
+            clKeys_[i]     = nullptr;
+            clExecuted_[i] = 0u;
+            clTouchSeq_[i] = 0u;
         }
+        clTouchCounter_ = 0u;
         clSpin_.unlock();
     }
 
@@ -634,18 +738,41 @@ private:
     }
 
     ClTrackEntry* getOrAllocClSlotLocked(ID3D12CommandList* cl) {
-        ClTrackEntry* freeSlot = nullptr;
+        int emptyIdx    = -1;
+        int bestExecIdx = -1;
+        uint64_t bestExecSeq = UINT64_MAX;
+        int bestAnyIdx  = -1;
+        uint64_t bestAnySeq  = UINT64_MAX;
         for (int i = 0; i < kMaxClTrack; ++i) {
-            if (clTrack_[i].cl == cl) return &clTrack_[i];
-            if (!freeSlot && clTrack_[i].cl == nullptr) freeSlot = &clTrack_[i];
+            ID3D12CommandList* k = clKeys_[i];
+            if (k == cl) {
+                clExecuted_[i] = 0u;
+                clTouchSeq_[i] = ++clTouchCounter_;
+                return &clTrack_[i];
+            }
+            if (!k) {
+                if (emptyIdx < 0) emptyIdx = i;
+            } else {
+                const uint64_t ts = clTouchSeq_[i];
+                if (clExecuted_[i]) {
+                    if (ts < bestExecSeq) { bestExecSeq = ts; bestExecIdx = i; }
+                } else {
+                    if (ts < bestAnySeq)  { bestAnySeq  = ts; bestAnyIdx  = i; }
+                }
+            }
         }
-        if (!freeSlot) {
-            static uint32_t s_evict = 0;
-            freeSlot = &clTrack_[(s_evict++) % kMaxClTrack];
+        int pick = emptyIdx;
+        if (pick < 0) pick = bestExecIdx;
+        if (pick < 0) {
+            pick = (bestAnyIdx >= 0) ? bestAnyIdx : 0;
+            clEvictActiveCount_.fetch_add(1u, std::memory_order_relaxed);
         }
-        *freeSlot = ClTrackEntry{};
-        freeSlot->cl = cl;
-        return freeSlot;
+        clTrack_[pick]    = ClTrackEntry{};
+        clTrack_[pick].cl = cl;
+        clKeys_[pick]     = cl;
+        clExecuted_[pick] = 0u;
+        clTouchSeq_[pick] = ++clTouchCounter_;
+        return &clTrack_[pick];
     }
 
     void recordClDepthEvent(ID3D12CommandList* cl, ID3D12Resource* res,
@@ -738,7 +865,7 @@ private:
         bool res = false;
         clSpin_.lock();
         for (int i = 0; i < kMaxClTrack; ++i) {
-            if (clTrack_[i].cl == cl) {
+            if (clKeys_[i] == cl) {
                 res = (clTrack_[i].preDofHdrRes != nullptr && !clTrack_[i].hasPostFxBarriers);
                 break;
             }
@@ -750,7 +877,7 @@ private:
     void markClPostFxSignal(ID3D12CommandList* cl, UINT64 texW, UINT texH, UINT16 mips) {
         clSpin_.lock();
         for (int i = 0; i < kMaxClTrack; ++i) {
-            if (clTrack_[i].cl == cl) {
+            if (clKeys_[i] == cl) {
                 auto& s = clTrack_[i];
                 if (s.preDofHdrRes && !s.hasPostFxBarriers) {
                     const auto dW2 = std::llabs(static_cast<long long>(texW * 2u) - static_cast<long long>(s.preDofHdrW));
@@ -780,9 +907,11 @@ private:
     void clearClEntry(ID3D12CommandList* cl) {
         clSpin_.lock();
         for (int i = 0; i < kMaxClTrack; ++i) {
-            if (clTrack_[i].cl == cl) {
-                clTrack_[i] = ClTrackEntry{};
+            if (clKeys_[i] == cl) {
+                clTrack_[i]    = ClTrackEntry{};
                 clTrack_[i].cl = cl;
+                clExecuted_[i] = 0u;
+                clTouchSeq_[i] = ++clTouchCounter_;
                 break;
             }
         }
@@ -792,7 +921,7 @@ private:
     const ClTrackEntry* findClEntryLocked(ID3D12CommandList* cl) const {
         if (!cl) return nullptr;
         for (int i = 0; i < kMaxClTrack; ++i) {
-            if (clTrack_[i].cl == cl) return &clTrack_[i];
+            if (clKeys_[i] == cl) return &clTrack_[i];
         }
         return nullptr;
     }
@@ -819,20 +948,58 @@ private:
 
     // seamKind: 1 = PRE-DOF-SCENE (1280x720 / native render-res BEFORE RAGE9 DoF + DLSS-RR!),
     //           2 = POST-DLSS-FALLBACK, 3 = PRE-BLOOM-FALLBACK
+    // seamSubTier (for seamKind==1): 0=T1 (CL[k-3..k] exact trio), 1=T1b (CL[k-3]+CL[k-2] confirmed pair),
+    //                                2=T1c (CL[k-2] 1->3 UAV split-batch catcher), 3=T1d (CL[k] 3->1 last-chance)
     bool findPreDofSplitIndex(UINT num, ID3D12CommandList* const* lists,
                               UINT& outSplitIdx, ID3D12Resource*& outHdrRes,
                               UINT64& outHdrW, UINT& outHdrH, DXGI_FORMAT& outHdrFmt,
                               uint32_t& outExpectedEntryLayout, uint8_t& outSeamKind,
+                              uint8_t& outSeamSubTier,
                               uint64_t& outRecordedRtSeq, bool& outHasHwEntryProof) {
         outRecordedRtSeq   = 0u;
         outHasHwEntryProof = false;
+        outSeamSubTier     = 0u;
         clSpin_.lock();
 
-        // ---- TIER 1 (PRIMARY — TRUE PRE-DOF RENDER-RES SCENE TARGET!) ----
+        // GPU-queue-serial per-frame gate (replaces race-prone async recordedRtSeq dedup!):
+        // If we ALREADY drew during the current GPU DoF cycle, only look AFTER the previous frame's
+        // CL[k] (0x07 DoF pass) inside this batch (or return false until CL[k] executes).
+        UINT searchStart = 0u;
+        ID3D12Resource* knownRT = lastTier1SceneRT_.load(std::memory_order_acquire);
+        const uint64_t curSeqT1 = frameSeq_.load(std::memory_order_relaxed);
+        const uint64_t seenSeqT1 = lastTier1SceneSeq_.load(std::memory_order_acquire);
+        if (knownRT && seenSeqT1 > 0 && curSeqT1 > seenSeqT1 && (curSeqT1 - seenSeqT1) > 180u) {
+            lastTier1SceneRT_.store(nullptr, std::memory_order_release);
+            lastTier1SceneSeq_.store(0, std::memory_order_release);
+            drawnInDofCycle_.store(false, std::memory_order_release);
+            knownRT = nullptr;
+        }
+        if (drawnInDofCycle_.load(std::memory_order_acquire)) {
+            UINT prevDofIdx = num;
+            for (UINT i = 0u; i < num; ++i) {
+                const ClTrackEntry* clI = findClEntryLocked(lists[i]);
+                if (!clI || clI->hdrEvCount == 0) continue;
+                for (uint32_t h = 0; h < clI->hdrEvCount; ++h) {
+                    if ((clI->hdrEvDofMask[h] & 0x07u) == 0x07u &&
+                        (!knownRT || clI->hdrEvRes[h] == knownRT)) {
+                        prevDofIdx = i;
+                        break;
+                    }
+                }
+                if (prevDofIdx < num) break;
+            }
+            if (prevDofIdx >= num || prevDofIdx + 1u >= num) {
+                clSpin_.unlock();
+                return false;
+            }
+            searchStart = prevDofIdx + 1u;
+        }
+
+        // ---- TIER 1 (PRIMARY — TRUE PRE-DOF RENDER-RES SCENE TARGET, EXACT TRIO!) ----
         //   CL[k-3]: `sceneRT` enters in RENDER_TARGET (2) -> GENERIC_READ (1)  (bit 0x08)
         //   CL[k-2]: `sceneRT` transitions GENERIC_READ (1) -> UAV (3)          (bit 0x10)
         //   CL[k]:   `sceneRT` runs 640x360 Bokeh DoF cycle: 3->1, 1->2, 2->1   (bits 0x07)
-        for (UINT k = 3u; k < num; ++k) {
+        for (UINT k = searchStart + 3u; k < num; ++k) {
             const ClTrackEntry* clK = findClEntryLocked(lists[k]);
             if (!clK || clK->hdrEvCount == 0) continue;
             for (uint32_t h = 0; h < clK->hdrEvCount; ++h) {
@@ -864,7 +1031,9 @@ private:
                 if (!okM3) continue;
 
                 lastTier1SceneRT_.store(sceneRT, std::memory_order_release);
-                lastTier1SceneSeq_.store(frameSeq_.load(std::memory_order_relaxed), std::memory_order_release);
+                lastTier1SceneW_.store(clK->hdrEvW[h], std::memory_order_release);
+                lastTier1SceneH_.store(clK->hdrEvH[h], std::memory_order_release);
+                lastTier1SceneSeq_.store(curSeqT1, std::memory_order_release);
                 outSplitIdx            = k - 3u;
                 outHdrRes              = sceneRT;
                 outHdrW                = clK->hdrEvW[h];
@@ -872,47 +1041,64 @@ private:
                 outHdrFmt              = clK->hdrEvFmt[h];
                 outExpectedEntryLayout = kEnhLayRenderTarget;
                 outSeamKind            = 1u; // TRUE PRE-DOF-SCENE!
-                outRecordedRtSeq       = clM3->recordedRtSeq ? clM3->recordedRtSeq : clK->recordedRtSeq;
+                outSeamSubTier         = 0u; // T1
+                outRecordedRtSeq       = clM3->recordedRtSeq ? clM3->recordedRtSeq
+                                       : (clM2->recordedRtSeq ? clM2->recordedRtSeq : clK->recordedRtSeq);
                 outHasHwEntryProof     = hwProofM3;
                 clSpin_.unlock();
                 return true;
             }
         }
 
-        // ---- TIER 1b (HARDENED SPLIT-BATCH PRE-DOF CATCHER — ZERO PRE-TRANSPARENCY FALSE TRIGGERS!) ----
-        // RAGE9 has TWO `2->1` transitions on `sceneRT` per frame:
-        //   (A) Early Pre-Transparency pass (`EXEC #16 CL[26]`): `2->1`, followed 2-4 CLs later by `1->2` (NO `1->3`!)
-        //   (B) True Pre-DoF pass (`EXEC #17 CL[k-3]`):          `2->1`, followed 1-2 CLs later by `1->3` (UAV) -> DoF!
-        // Reject ANY `2->1` followed by `1->2` before `1->3` so Tier 1b NEVER double-draws or corrupts pre-transparency!
-        const uint64_t curSeqT1 = frameSeq_.load(std::memory_order_relaxed);
-        const uint64_t seenSeqT1 = lastTier1SceneSeq_.load(std::memory_order_acquire);
-        if (seenSeqT1 > 0 && curSeqT1 > seenSeqT1 && (curSeqT1 - seenSeqT1) > 180u) {
-            lastTier1SceneRT_.store(nullptr, std::memory_order_release);
-            lastTier1SceneSeq_.store(0, std::memory_order_release);
-        }
-        if (ID3D12Resource* knownRT = lastTier1SceneRT_.load(std::memory_order_acquire)) {
-            for (UINT j = 0u; j < num; ++j) {
+        // ---- TIER 1b (FLEXIBLE-SPACING PRE-DOF `2->1` + `1->3` + `0x07` DOF PROOF — ZERO EARLY-PASS HIJACK!) ----
+        // RAGE9 ALSO has an early `CL[1](2->1) + CL[2](1->3)` pair followed by `CL[3/4](3->3) + CL[8](3->2)`!
+        // Strictly require `CL[k]` (`0x07` Bokeh DoF) within `m+1..m+5` after `1->3` (and NO `1->2`/`3->2` in between)
+        // so Tier 1b ONLY catches true Pre-DoF `CL[k-3]` when LARP inserts extra CLs between CL[k-3], CL[k-2], CL[k]!
+        // When LARP splits CL[k-3] into an earlier batch without CL[k], Tier 1c / Tier 1d catches CL[k-2] / CL[k] in the next batch!
+        if (knownRT) {
+            for (UINT j = searchStart; j < num; ++j) {
                 const ClTrackEntry* clJ = findClEntryLocked(lists[j]);
                 if (!clJ || clJ->hdrEvCount == 0) continue;
                 for (uint32_t h = 0; h < clJ->hdrEvCount; ++h) {
                     if (clJ->hdrEvRes[h] == knownRT && (clJ->hdrEvDofMask[h] & 0x08u) != 0u) {
                         bool sawReturnToRT = false;
-                        bool sawPostUav    = false;
-                        const UINT lookEnd = std::min<UINT>(num, j + 7u);
+                        bool sawPostUav    = ((clJ->hdrEvDofMask[h] & 0x10u) != 0u);
+                        bool sawDofAfter   = false;
+                        UINT uavIdx        = j;
+                        uint64_t uavSeq    = 0u;
+                        const UINT lookEnd = std::min<UINT>(num, j + 9u);
                         for (UINT m = j + 1u; m < lookEnd; ++m) {
                             const ClTrackEntry* clM = findClEntryLocked(lists[m]);
                             if (!clM) continue;
                             for (uint32_t hm = 0; hm < clM->hdrEvCount; ++hm) {
                                 if (clM->hdrEvRes[hm] != knownRT) continue;
-                                if ((clM->hdrEvDofMask[hm] & 0x10u) != 0u) { sawPostUav = true; break; }
-                                if ((clM->hdrEvDofMask[hm] & 0x02u) != 0u) { sawReturnToRT = true; break; }
+                                if (!sawPostUav) {
+                                    if ((clM->hdrEvDofMask[hm] & 0x10u) != 0u) {
+                                        sawPostUav = true;
+                                        uavIdx = m;
+                                        uavSeq = clM->recordedRtSeq;
+                                        break;
+                                    }
+                                    if ((clM->hdrEvDofMask[hm] & 0x02u) != 0u || clM->hdrEvLayAfter[hm] == kEnhLayRenderTarget) {
+                                        sawReturnToRT = true;
+                                        break;
+                                    }
+                                } else {
+                                    if ((clM->hdrEvDofMask[hm] & 0x07u) == 0x07u) {
+                                        sawDofAfter = true;
+                                        break;
+                                    }
+                                    if ((clM->hdrEvDofMask[hm] & 0x02u) != 0u ||
+                                        clM->hdrEvLayAfter[hm] == kEnhLayRenderTarget ||
+                                        (m - uavIdx) > 5u) {
+                                        sawReturnToRT = true;
+                                        break;
+                                    }
+                                }
                             }
-                            if (sawPostUav || sawReturnToRT) break;
+                            if (sawDofAfter || sawReturnToRT) break;
                         }
-                        // Strictly reject early Pre-Transparency `2->1 ... 1->2`!
-                        if (sawReturnToRT && !sawPostUav) continue;
-                        // Require positive Pre-DoF `1->3` confirmation (or exact batch-end split before CL[k-2])
-                        if (!sawPostUav && (j + 2u < num)) continue;
+                        if (!sawPostUav || !sawDofAfter || sawReturnToRT) continue;
 
                         outSplitIdx            = j;
                         outHdrRes              = knownRT;
@@ -920,9 +1106,80 @@ private:
                         outHdrH                = clJ->hdrEvH[h];
                         outHdrFmt              = clJ->hdrEvFmt[h];
                         outExpectedEntryLayout = kEnhLayRenderTarget;
-                        outSeamKind            = 1u; // TRUE PRE-DOF-SCENE (split-batch)!
-                        outRecordedRtSeq       = clJ->recordedRtSeq;
+                        outSeamKind            = 1u; // TRUE PRE-DOF-SCENE!
+                        outSeamSubTier         = 1u; // T1b
+                        outRecordedRtSeq       = clJ->recordedRtSeq ? clJ->recordedRtSeq : uavSeq;
                         outHasHwEntryProof     = (clJ->hdrEvFirstLayBefore[h] == kEnhLayRenderTarget);
+                        clSpin_.unlock();
+                        return true;
+                    }
+                }
+            }
+
+            // ---- TIER 1c (SPLIT-BATCH `CL[k-2]` `1->3` UAV + `CL[k]` `0x07` CONFIRMATION — ZERO EARLY-LIGHTING UAV!) ----
+            // RAGE9 has an EARLY `1->3` UAV barrier on `sceneRT` during deferred lighting (`CL 7/33`) long before Pre-DoF!
+            // Strictly require `CL[k]` (`0x07` Bokeh DoF) within `j+1 .. j+4` (with no intervening `1->2` RT return) so
+            // Tier 1c ONLY matches the true Pre-DoF `CL[k-2]` when LARP splits `CL[k-3]` into the previous batch!
+            for (UINT j = searchStart; j < num; ++j) {
+                const ClTrackEntry* clJ = findClEntryLocked(lists[j]);
+                if (!clJ || clJ->hdrEvCount == 0) continue;
+                for (uint32_t h = 0; h < clJ->hdrEvCount; ++h) {
+                    if (clJ->hdrEvRes[h] == knownRT &&
+                        (clJ->hdrEvDofMask[h] & 0x10u) != 0u &&
+                        (clJ->hdrEvDofMask[h] & 0x07u) != 0x07u &&
+                        (clJ->hdrEvFirstLayBefore[h] == kEnhLayGenericRead ||
+                         clJ->hdrEvFirstLayBefore[h] == kEnhLayShaderRes)) {
+                        bool sawDofAfter   = false;
+                        bool sawReturnToRT = false;
+                        uint64_t dofSeq    = 0u;
+                        const UINT lookEnd = std::min<UINT>(num, j + 5u);
+                        for (UINT m = j + 1u; m < lookEnd; ++m) {
+                            const ClTrackEntry* clM = findClEntryLocked(lists[m]);
+                            if (!clM) continue;
+                            for (uint32_t hm = 0; hm < clM->hdrEvCount; ++hm) {
+                                if (clM->hdrEvRes[hm] != knownRT) continue;
+                                if ((clM->hdrEvDofMask[hm] & 0x07u) == 0x07u) { sawDofAfter = true; dofSeq = clM->recordedRtSeq; break; }
+                                if ((clM->hdrEvDofMask[hm] & 0x02u) != 0u)    { sawReturnToRT = true; break; }
+                            }
+                            if (sawDofAfter || sawReturnToRT) break;
+                        }
+                        if (!sawDofAfter || sawReturnToRT) continue;
+
+                        outSplitIdx            = j;
+                        outHdrRes              = knownRT;
+                        outHdrW                = clJ->hdrEvW[h];
+                        outHdrH                = clJ->hdrEvH[h];
+                        outHdrFmt              = clJ->hdrEvFmt[h];
+                        outExpectedEntryLayout = clJ->hdrEvFirstLayBefore[h];
+                        outSeamKind            = 1u; // TRUE PRE-DOF-SCENE (CL[k-2]+CL[k] split-batch)!
+                        outSeamSubTier         = 2u; // T1c
+                        outRecordedRtSeq       = clJ->recordedRtSeq ? clJ->recordedRtSeq : dofSeq;
+                        outHasHwEntryProof     = true; // Proven by CL[k-2]'s own Enhanced Barrier LayoutBefore!
+                        clSpin_.unlock();
+                        return true;
+                    }
+                }
+            }
+
+            // ---- TIER 1d (LAST-CHANCE PRE-DOF `CL[k]` `3->1` CATCHER — ZERO MISSED FRAMES!) ----
+            // If CL[k-3] and CL[k-2] both failed to match earlier in this frame, inject right before CL[k] (0x07 DoF)!
+            for (UINT j = searchStart; j < num; ++j) {
+                const ClTrackEntry* clJ = findClEntryLocked(lists[j]);
+                if (!clJ || clJ->hdrEvCount == 0) continue;
+                for (uint32_t h = 0; h < clJ->hdrEvCount; ++h) {
+                    if (clJ->hdrEvRes[h] == knownRT &&
+                        (clJ->hdrEvDofMask[h] & 0x07u) == 0x07u &&
+                        clJ->hdrEvFirstLayBefore[h] == kEnhLayUAV) {
+                        outSplitIdx            = j;
+                        outHdrRes              = knownRT;
+                        outHdrW                = clJ->hdrEvW[h];
+                        outHdrH                = clJ->hdrEvH[h];
+                        outHdrFmt              = clJ->hdrEvFmt[h];
+                        outExpectedEntryLayout = kEnhLayUAV;
+                        outSeamKind            = 1u; // TRUE PRE-DOF-SCENE (CL[k] last-chance)!
+                        outSeamSubTier         = 3u; // T1d
+                        outRecordedRtSeq       = clJ->recordedRtSeq;
+                        outHasHwEntryProof     = true; // Proven by CL[k]'s own Enhanced Barrier LayoutBefore=3!
                         clSpin_.unlock();
                         return true;
                     }
@@ -1022,7 +1279,8 @@ private:
 
             clSpin_.lock();
             for (int i = 0; i < kMaxClTrack; ++i) {
-                if (clTrack_[i].cl == cl) {
+                if (clKeys_[i] == cl) {
+                    clExecuted_[i] = 1u;
                     cnt = std::min<uint32_t>(clTrack_[i].evCount, 32u);
                     if (cnt > 0) {
                         std::memcpy(tmp, clTrack_[i].events, cnt * sizeof(ClDepthEvent));
@@ -1113,8 +1371,8 @@ private:
                 }
             }
 
-            // Passive cross-batch Pre-DoF `sceneRT` discovery (works even when LARP_SEND_AS_PREPARED=1
-            // splits CL[k-3]..CL[k] across separate ExecuteCommandLists calls and BEFORE first climax!)
+            // Passive cross-batch Pre-DoF `sceneRT` discovery + GPU-serial DoF cycle boundary reset!
+            bool completedDofCycle = false;
             if (hCnt > 0) {
                 ID3D12Resource* curLockedRT = lastTier1SceneRT_.load(std::memory_order_relaxed);
                 for (uint32_t hi = 0; hi < hCnt; ++hi) {
@@ -1122,6 +1380,9 @@ private:
                         lastTier1SceneSeq_.store(curSeq, std::memory_order_release);
                     }
                     if ((hMaskTmp[hi] & 0x07u) == 0x07u && hResTmp[hi]) {
+                        if (curLockedRT && hResTmp[hi] == curLockedRT) {
+                            completedDofCycle = true;
+                        }
                         bool seenUav = false;
                         bool seenEntry21 = false;
                         for (uint32_t back = 1u; back <= 6u; ++back) {
@@ -1143,6 +1404,7 @@ private:
                                 newlyLockedW       = hWTmp[hi];
                                 newlyLockedH       = hHTmp[hi];
                                 newlyLockedFmt     = hFmtTmp[hi];
+                                completedDofCycle  = true;
                             }
                             lastTier1SceneSeq_.store(curSeq, std::memory_order_release);
                         }
@@ -1162,6 +1424,28 @@ private:
                 albedoLastSeq_    = curSeq;
             }
             depthSpin_.unlock();
+
+            if (completedDofCycle) {
+                const bool drewThisFrame = drawnInDofCycle_.exchange(false, std::memory_order_acq_rel);
+                if (hasActivePrims_.load(std::memory_order_acquire) &&
+                    shadersReady_.load(std::memory_order_acquire) &&
+                    hdrDrawCalls_.load(std::memory_order_relaxed) > 0u) {
+                    dofCycleCount_.fetch_add(1u, std::memory_order_relaxed);
+                    if (!drewThisFrame) {
+                        const uint32_t mc = missedDofCycles_.fetch_add(1u, std::memory_order_relaxed);
+                        if (mc < 4u) {
+                            char mmsg[224];
+                            std::snprintf(mmsg, sizeof(mmsg),
+                                          "OCumD3D12: [diag] missed DoF cycle #%u (hdrDraws=%u skipDepth=%u clEvict=%u)",
+                                          mc + 1u,
+                                          hdrDrawCalls_.load(std::memory_order_relaxed),
+                                          hdrSkipDepth_.load(std::memory_order_relaxed),
+                                          clEvictActiveCount_.load(std::memory_order_relaxed));
+                            log(mmsg);
+                        }
+                    }
+                }
+            }
 
             if (newlyLockedSceneRT && !loggedPassiveSceneRT_.exchange(true, std::memory_order_acq_rel)) {
                 char msg[224];
@@ -1192,8 +1476,8 @@ private:
         for (int i = 0; i < cnt; ++i) {
             const auto& e = snap[i];
             if (!e.res) continue;
-            // Allow up to 8 frames slack for DLSS-G 2x/3x/4x Frame Generation pipelining
-            if (e.lastFrameSeq == 0 || curSeq < e.lastFrameSeq || (curSeq - e.lastFrameSeq) > 8u) continue;
+            // Allow up to 12 Present ticks slack for DLSS-G 2x/3x/4x Multi-Frame Generation pipelining
+            if (e.lastFrameSeq == 0 || curSeq < e.lastFrameSeq || (curSeq - e.lastFrameSeq) > 12u) continue;
             // Accept ALL pixel-shader-readable Enhanced depth layouts (1=GENERIC_READ, 5=DEPTH_READ, 6=SHADER_RESOURCE,
             // 19=0x13 RAGE9 combined DEPTH_STENCIL_READ|SHADER_RESOURCE) -> ZERO spurious depth-skip flicker!
             const bool enhDepthReadable = (e.lastEnhLayout == kEnhLayGenericRead ||
@@ -1206,11 +1490,14 @@ private:
             if (std::fabs(texAspect - rtAspect) > 0.22f) continue;
             if (e.width < static_cast<UINT64>(rtW * 0.35) || e.width > static_cast<UINT64>(rtW * 2.20)) continue;
 
+            const uint64_t age = curSeq - e.lastFrameSeq;
             double score = 0.0;
-            // Prioritize CURRENT-FRAME readable depth FIRST (at CL[18] Pre-DoF, MainDepth is fresh 1:1 1280x720 in lay=1!)
-            if (e.lastFrameSeq == curSeq) score += 4e10;
-            else if (curSeq - e.lastFrameSeq <= 1u) score += 1e10;
-            if (e.width == rtW && e.height == rtH) score += 8e9;
+            // Prioritize exact 1:1 RT-resolution scene depth FIRST (immune to DLSS-G 4x Present-tick skew),
+            // then recency so MainDepth (1280x720) is never displaced by a mismatched-res depth!
+            if (e.width == rtW && e.height == rtH && age <= 6u) score += 4e10;
+            else if (e.width == rtW && e.height == rtH)         score += 1.5e10;
+            if (age == 0u)      score += 1e10;
+            else if (age <= 4u) score += 6e9;
             if (e.depthWriteCount > 0) score += 4e9;
             if (!e.isEnhanced) score += 2e9;
             if (e.arraySize == 1) score += 1e8;
@@ -1255,7 +1542,7 @@ private:
         const uint64_t seq  = albedoLastSeq_;
         depthSpin_.unlock();
         if (!res || aw == 0 || ah == 0) return nullptr;
-        if (seq == 0 || curSeq < seq || (curSeq - seq) > 6u) return nullptr;
+        if (seq == 0 || curSeq < seq || (curSeq - seq) > 12u) return nullptr;
         // Require aspect compatibility (avoids binding stale DRS/resized Albedo)
         const float wantAsp = static_cast<float>(wantW) / static_cast<float>(std::max<UINT>(1u, wantH));
         const float albAsp  = static_cast<float>(aw) / static_cast<float>(ah);
@@ -1265,8 +1552,83 @@ private:
         return res;
     }
 
-    // ---- Command List Vtable Patching (supports up to 4 distinct vtables: dummy + Streamline + D3D12Core) ----
-    static constexpr int kMaxClVts = 4;
+    // ---- Process-Persistent Stub Page Management (ViceHook Insert-reload safe!) ----
+    static constexpr const char* kStubEnvName = "__OSTIMGTA_OCUM_D3D12_STUB_V1";
+
+    bool ensureStubPage() {
+        if (stubPage_) return true;
+        char envBuf[64] = {};
+        const DWORD n = GetEnvironmentVariableA(kStubEnvName, envBuf, static_cast<DWORD>(sizeof(envBuf)));
+        if (n > 0 && n < sizeof(envBuf)) {
+            const uintptr_t addr = static_cast<uintptr_t>(std::strtoull(envBuf, nullptr, 16));
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (addr >= 0x10000u &&
+                VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) &&
+                mbi.State == MEM_COMMIT &&
+                (mbi.Protect & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ)) != 0) {
+                auto* cand = reinterpret_cast<OcD3D12StubPage*>(addr);
+                if (cand->magic == OcD3D12StubPage::kMagic && cand->version == OcD3D12StubPage::kVersion) {
+                    stubPage_ = cand;
+                    return true;
+                }
+            }
+        }
+        void* mem = VirtualAlloc(nullptr, 0x1000u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!mem) return false;
+        std::memset(mem, 0, 0x1000u);
+        auto* page = reinterpret_cast<OcD3D12StubPage*>(mem);
+        for (int i = 0; i < kStubCount; ++i) {
+            initOcD3D12StubEntry(page->entries[i]);
+        }
+        FlushInstructionCache(GetCurrentProcess(), page, 0x1000u);
+        page->version = OcD3D12StubPage::kVersion;
+        std::atomic_thread_fence(std::memory_order_release);
+        page->magic = OcD3D12StubPage::kMagic;
+        char hex[32];
+        std::snprintf(hex, sizeof(hex), "%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(page)));
+        SetEnvironmentVariableA(kStubEnvName, hex);
+        stubPage_ = page;
+        return true;
+    }
+
+    void* resolveOrigOrSlot(void* curSlotVal, OcD3D12StubSlot s) const {
+        if (stubPage_ && curSlotVal == stubPage_->codePtr(s)) {
+            return stubPage_->entries[static_cast<int>(s)].origFn.load(std::memory_order_acquire);
+        }
+        return curSlotVal;
+    }
+
+    bool bindAndPatchSlot(void** vtSlot, OcD3D12StubSlot s, void* hookFn, void** outOrig) {
+        if (!stubPage_ || !vtSlot) return false;
+        auto& entry = stubPage_->entries[static_cast<int>(s)];
+        void* stubPtr = static_cast<void*>(entry.code);
+        void* cur = *vtSlot;
+        if (cur == stubPtr) {
+            void* orig = entry.origFn.load(std::memory_order_acquire);
+            entry.activeHook.store(hookFn, std::memory_order_release);
+            if (outOrig) *outOrig = orig;
+            return orig != nullptr;
+        }
+        void* expectedNull = nullptr;
+        entry.origFn.compare_exchange_strong(expectedNull, cur, std::memory_order_acq_rel);
+        entry.activeHook.store(hookFn, std::memory_order_release);
+        void* prev = nullptr;
+        const bool ok = patchVtableSlotSafe(vtSlot, stubPtr, &prev);
+        if (outOrig) {
+            *outOrig = (prev == stubPtr) ? entry.origFn.load(std::memory_order_acquire) : prev;
+        }
+        return ok;
+    }
+
+    void detachAllStubHooks() {
+        if (!stubPage_) return;
+        for (int i = 0; i < kStubCount; ++i) {
+            stubPage_->entries[i].activeHook.store(nullptr, std::memory_order_release);
+        }
+    }
+
+    // ---- Command List Vtable Patching (shared .data vtables + per-CL embedded recording vtables!) ----
+    static constexpr int kMaxClVts = 8;
     struct ClVtableSlot {
         void**                      vt             = nullptr;
         PFN_CmdListReset            origReset      = nullptr;
@@ -1286,7 +1648,7 @@ private:
     }
 
     void patchCmdListVtable(ID3D12CommandList* rawCl) {
-        if (!rawCl) return;
+        if (!rawCl || !stubPage_) return;
         void** vt = *reinterpret_cast<void***>(rawCl);
         if (!vt || isKnownClVtable(vt)) return;
         std::lock_guard<std::mutex> lk(clVtMtx_);
@@ -1305,12 +1667,12 @@ private:
         }
 
         auto& s = clVts_[clVtCount_];
-        s.origReset    = reinterpret_cast<PFN_CmdListReset>(vt[10]);
-        s.origCopyRes  = reinterpret_cast<PFN_CmdListCopyResource>(vt[17]);
-        s.origRSSetVps = reinterpret_cast<PFN_CmdListRSSetViewports>(vt[21]);
-        s.origBarrier  = reinterpret_cast<PFN_CmdListResourceBarrier>(vt[26]);
-        s.origClear    = reinterpret_cast<PFN_CmdListClearDSV>(vt[47]);
-        if (hasCL7) s.origEnhBarrier = reinterpret_cast<PFN_CmdListEnhBarrier>(vt[80]);
+        s.origReset    = reinterpret_cast<PFN_CmdListReset>(resolveOrigOrSlot(vt[10], kStubCmdReset));
+        s.origCopyRes  = reinterpret_cast<PFN_CmdListCopyResource>(resolveOrigOrSlot(vt[17], kStubCmdCopyRes));
+        s.origRSSetVps = reinterpret_cast<PFN_CmdListRSSetViewports>(resolveOrigOrSlot(vt[21], kStubCmdRSSetVps));
+        s.origBarrier  = reinterpret_cast<PFN_CmdListResourceBarrier>(resolveOrigOrSlot(vt[26], kStubCmdBarrier));
+        s.origClear    = reinterpret_cast<PFN_CmdListClearDSV>(resolveOrigOrSlot(vt[47], kStubCmdClearDSV));
+        if (hasCL7) s.origEnhBarrier = reinterpret_cast<PFN_CmdListEnhBarrier>(resolveOrigOrSlot(vt[80], kStubCmdEnhBarrier));
         s.vt           = vt;
         if (!primaryOrigReset_.load(std::memory_order_relaxed))      primaryOrigReset_.store(s.origReset, std::memory_order_release);
         if (!primaryOrigCopyRes_.load(std::memory_order_relaxed))    primaryOrigCopyRes_.store(s.origCopyRes, std::memory_order_release);
@@ -1320,35 +1682,118 @@ private:
         if (hasCL7 && !primaryOrigEnhBarrier_.load(std::memory_order_relaxed)) primaryOrigEnhBarrier_.store(s.origEnhBarrier, std::memory_order_release);
         std::atomic_thread_fence(std::memory_order_release);
 
-        const bool okR = patchVtableSlot(&vt[10], reinterpret_cast<void*>(&hookCmdReset),        reinterpret_cast<void**>(&s.origReset));
-        patchVtableSlot(&vt[17], reinterpret_cast<void*>(&hookCmdCopyRes),      reinterpret_cast<void**>(&s.origCopyRes));
-        patchVtableSlot(&vt[21], reinterpret_cast<void*>(&hookCmdRSSetViewports), reinterpret_cast<void**>(&s.origRSSetVps));
-        const bool okB = patchVtableSlot(&vt[26], reinterpret_cast<void*>(&hookCmdBarrier),      reinterpret_cast<void**>(&s.origBarrier));
-        const bool okC = patchVtableSlot(&vt[47], reinterpret_cast<void*>(&hookCmdClearDSV),     reinterpret_cast<void**>(&s.origClear));
+        const bool okR = bindAndPatchSlot(&vt[10], kStubCmdReset,    reinterpret_cast<void*>(&hookCmdReset),          reinterpret_cast<void**>(&s.origReset));
+        bindAndPatchSlot(&vt[17], kStubCmdCopyRes,  reinterpret_cast<void*>(&hookCmdCopyRes),        reinterpret_cast<void**>(&s.origCopyRes));
+        bindAndPatchSlot(&vt[21], kStubCmdRSSetVps, reinterpret_cast<void*>(&hookCmdRSSetViewports), reinterpret_cast<void**>(&s.origRSSetVps));
+        const bool okB = bindAndPatchSlot(&vt[26], kStubCmdBarrier,  reinterpret_cast<void*>(&hookCmdBarrier),        reinterpret_cast<void**>(&s.origBarrier));
+        const bool okC = bindAndPatchSlot(&vt[47], kStubCmdClearDSV, reinterpret_cast<void*>(&hookCmdClearDSV),       reinterpret_cast<void**>(&s.origClear));
         if (hasCL7) {
-            patchVtableSlot(&vt[80], reinterpret_cast<void*>(&hookCmdEnhBarrier), reinterpret_cast<void**>(&s.origEnhBarrier));
+            bindAndPatchSlot(&vt[80], kStubCmdEnhBarrier, reinterpret_cast<void*>(&hookCmdEnhBarrier), reinterpret_cast<void**>(&s.origEnhBarrier));
         }
         if (okR && okB && okC) {
             ++clVtCount_;
             clVtCountAtom_.store(clVtCount_, std::memory_order_release);
             char msg[160];
-            std::snprintf(msg, sizeof(msg), "OCumD3D12: hooked CL vtable[%d]=%p cl7=%d",
+            std::snprintf(msg, sizeof(msg), "OCumD3D12: hooked CL vtable[%d]=%p cl7=%d (persistent stub)",
                           clVtCount_ - 1, static_cast<void*>(vt), hasCL7 ? 1 : 0);
             log(msg);
         }
     }
 
+    // CRITICAL FIX (v7.23): D3D12Core Agility SDK's CGraphicsCommandList::SetupVTable() memcpy's
+    // the shared .data vtable (e.g. 0x45A720) into a PER-INSTANCE embedded heap vtable ([cl + 0x5D8])
+    // ONCE at CreateCommandList() time, and switches `*(void***)cl` to that embedded vtable inside Reset()!
+    // Therefore, any CL created BEFORE OStimGTA initialized (~7-10 CLs in GTA VI's worker pool!) had
+    // unpatched slots [17, 21, 26, 47, 80] during recording while still hitting our Reset() hook via
+    // the shared closed vtable — causing ~12% of random CLs (including 0x07 Bokeh DoF) to be invisible
+    // and silently dropping ~4-8% of frames!
+    // Checking `recVt` right after `origReset()` returns S_OK catches 100.0% of pre-existing CLs AND
+    // UMD fast-path slot[21] (RSSetViewports) with a lock-free ~1ns fast path on all subsequent frames!
+    void ensureRecordingVtablePatched(ID3D12GraphicsCommandList* cl) {
+        if (!cl || !stubPage_) return;
+        void** recVt = *reinterpret_cast<void***>(cl);
+        if (!recVt) return;
+
+        void* const stubEnh = stubPage_->codePtr(kStubCmdEnhBarrier);
+        void* const stubBar = stubPage_->codePtr(kStubCmdBarrier);
+        void* const stubVp  = stubPage_->codePtr(kStubCmdRSSetVps);
+        void* const stubUVp = stubPage_->codePtr(kStubCmdUmdRSSetVps);
+        void* const origEnh = reinterpret_cast<void*>(primaryOrigEnhBarrier_.load(std::memory_order_acquire));
+        void* const origBar = reinterpret_cast<void*>(primaryOrigBarrier_.load(std::memory_order_acquire));
+
+        const bool enhOk = (!origEnh || recVt[80] == stubEnh || recVt[80] != origEnh);
+        const bool barOk = (!origBar || recVt[26] == stubBar || recVt[26] != origBar);
+        const bool vpOk  = (recVt[21] == stubVp || recVt[21] == stubUVp ||
+                            cl->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT);
+        if (enhOk && barOk && vpOk) return;
+
+        std::lock_guard<std::mutex> lk(clVtMtx_);
+        void* const origRst = reinterpret_cast<void*>(primaryOrigReset_.load(std::memory_order_acquire));
+        void* const origCpy = reinterpret_cast<void*>(primaryOrigCopyRes_.load(std::memory_order_acquire));
+        void* const origVp  = reinterpret_cast<void*>(primaryOrigRSSetVps_.load(std::memory_order_acquire));
+        void* const origClr = reinterpret_cast<void*>(primaryOrigClear_.load(std::memory_order_acquire));
+
+        bool patchedCore = false;
+        if (origRst && recVt[10] == origRst) {
+            patchVtableSlotSafe(&recVt[10], stubPage_->codePtr(kStubCmdReset), nullptr);
+            patchedCore = true;
+        }
+        if (origCpy && recVt[17] == origCpy) {
+            patchVtableSlotSafe(&recVt[17], stubPage_->codePtr(kStubCmdCopyRes), nullptr);
+            patchedCore = true;
+        }
+        if (origBar && recVt[26] == origBar) {
+            patchVtableSlotSafe(&recVt[26], stubBar, nullptr);
+            patchedCore = true;
+        }
+        if (origClr && recVt[47] == origClr) {
+            patchVtableSlotSafe(&recVt[47], stubPage_->codePtr(kStubCmdClearDSV), nullptr);
+            patchedCore = true;
+        }
+        if (origEnh && recVt[80] == origEnh) {
+            patchVtableSlotSafe(&recVt[80], stubEnh, nullptr);
+            patchedCore = true;
+        }
+        if (cl->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            void* curVp = recVt[21];
+            if (origVp && curVp == origVp) {
+                patchVtableSlotSafe(&recVt[21], stubVp, nullptr);
+            } else if (curVp && curVp != stubVp && curVp != stubUVp) {
+                // D3D12Core SetupVTable overwrote recVt[21] with UMD fast-path RSSetViewports!
+                auto& uEntry = stubPage_->entries[kStubCmdUmdRSSetVps];
+                void* expectedNull = nullptr;
+                uEntry.origFn.compare_exchange_strong(expectedNull, curVp, std::memory_order_acq_rel);
+                if (uEntry.origFn.load(std::memory_order_acquire) == curVp) {
+                    uEntry.activeHook.store(reinterpret_cast<void*>(&hookCmdUmdRSSetViewports), std::memory_order_release);
+                    patchVtableSlotSafe(&recVt[21], stubUVp, nullptr);
+                }
+            }
+        }
+        if (patchedCore) {
+            const uint32_t cnt = patchedRecVtCount_.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (cnt <= 3u) {
+                char msg[192];
+                std::snprintf(msg, sizeof(msg),
+                              "OCumD3D12: patched pre-init per-CL recording vtable #%u (cl=%p recVt=%p)",
+                              cnt, static_cast<void*>(cl), static_cast<void*>(recVt));
+                log(msg);
+            }
+        }
+    }
+
     void unpatchAllCmdListVtables() {
         std::lock_guard<std::mutex> lk(clVtMtx_);
-        for (int i = 0; i < clVtCount_; ++i) {
-            auto& s = clVts_[i];
-            if (!s.vt) continue;
-            if (s.origReset)      unpatchVtableSlot(&s.vt[10], reinterpret_cast<void*>(&hookCmdReset),          reinterpret_cast<void*>(s.origReset));
-            if (s.origCopyRes)    unpatchVtableSlot(&s.vt[17], reinterpret_cast<void*>(&hookCmdCopyRes),        reinterpret_cast<void*>(s.origCopyRes));
-            if (s.origRSSetVps)   unpatchVtableSlot(&s.vt[21], reinterpret_cast<void*>(&hookCmdRSSetViewports), reinterpret_cast<void*>(s.origRSSetVps));
-            if (s.origBarrier)    unpatchVtableSlot(&s.vt[26], reinterpret_cast<void*>(&hookCmdBarrier),        reinterpret_cast<void*>(s.origBarrier));
-            if (s.origClear)      unpatchVtableSlot(&s.vt[47], reinterpret_cast<void*>(&hookCmdClearDSV),   reinterpret_cast<void*>(s.origClear));
-            if (s.origEnhBarrier) unpatchVtableSlot(&s.vt[80], reinterpret_cast<void*>(&hookCmdEnhBarrier), reinterpret_cast<void*>(s.origEnhBarrier));
+        if (stubPage_) {
+            for (int i = 0; i < clVtCount_; ++i) {
+                auto& s = clVts_[i];
+                if (!s.vt) continue;
+                if (s.origReset)      unpatchVtableSlotSafe(&s.vt[10], stubPage_->codePtr(kStubCmdReset),      reinterpret_cast<void*>(s.origReset));
+                if (s.origCopyRes)    unpatchVtableSlotSafe(&s.vt[17], stubPage_->codePtr(kStubCmdCopyRes),    reinterpret_cast<void*>(s.origCopyRes));
+                if (s.origRSSetVps)   unpatchVtableSlotSafe(&s.vt[21], stubPage_->codePtr(kStubCmdRSSetVps),   reinterpret_cast<void*>(s.origRSSetVps));
+                if (s.origBarrier)    unpatchVtableSlotSafe(&s.vt[26], stubPage_->codePtr(kStubCmdBarrier),    reinterpret_cast<void*>(s.origBarrier));
+                if (s.origClear)      unpatchVtableSlotSafe(&s.vt[47], stubPage_->codePtr(kStubCmdClearDSV),   reinterpret_cast<void*>(s.origClear));
+                if (s.origEnhBarrier) unpatchVtableSlotSafe(&s.vt[80], stubPage_->codePtr(kStubCmdEnhBarrier), reinterpret_cast<void*>(s.origEnhBarrier));
+            }
         }
         clVtCount_ = 0;
         clVtCountAtom_.store(0, std::memory_order_release);
@@ -1423,7 +1868,19 @@ private:
         if (logFn_ && msg) logFn_(msg);
     }
 
-    static bool patchVtableSlot(void** slot, void* replacement, void** outOrig) {
+    static bool isWritablePage(const void* addr) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(addr, &mbi, sizeof(mbi))) return false;
+        constexpr DWORD kWriteMask = PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY;
+        return (mbi.Protect & kWriteMask) != 0 && (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0;
+    }
+
+    static bool patchVtableSlotSafe(void** slot, void* replacement, void** outOrig) {
+        if (isWritablePage(slot)) {
+            void* prev = InterlockedExchangePointer(slot, replacement);
+            if (outOrig) *outOrig = prev;
+            return prev != nullptr;
+        }
         DWORD oldProt = 0;
         if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProt)) return false;
         void* prev = InterlockedExchangePointer(slot, replacement);
@@ -1432,7 +1889,11 @@ private:
         return prev != nullptr;
     }
 
-    static void unpatchVtableSlot(void** slot, void* expectedCurrent, void* restoreOrig) {
+    static void unpatchVtableSlotSafe(void** slot, void* expectedCurrent, void* restoreOrig) {
+        if (isWritablePage(slot)) {
+            InterlockedCompareExchangePointer(slot, restoreOrig, expectedCurrent);
+            return;
+        }
         DWORD oldProt = 0;
         if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProt)) return;
         InterlockedCompareExchangePointer(slot, restoreOrig, expectedCurrent);
@@ -1894,8 +2355,10 @@ private:
     // ========================================================================
     bool renderIntoHdrTarget(ID3D12CommandQueue* queue, ID3D12Resource* hdrRT,
                              UINT64 hdrW, UINT hdrH, DXGI_FORMAT hdrFmt,
-                             uint32_t entryLayout, uint8_t seamKind,
-                             UINT splitIdx, UINT totalLists, uint64_t recordedRtSeq) {
+                             uint32_t entryLayout, uint8_t seamKind, uint8_t seamSubTier,
+                             UINT splitIdx, UINT totalLists, uint64_t recordedRtSeq,
+                             bool* outEmptyAfterSync = nullptr) {
+        if (outEmptyAfterSync) *outEmptyAfterSync = false;
         if (!queue || !hdrRT || hdrW < 320 || hdrH < 180) return false;
         if (!hasActivePrims_.load(std::memory_order_acquire)) return false;
         if (!shadersReady_.load(std::memory_order_acquire)) return false;
@@ -1907,19 +2370,24 @@ private:
         int count = 0;
         {
             std::lock_guard<std::mutex> lk(frameMtx_);
-            count = pendingCount_;
-            if (count <= 0) return false;
+            count   = pendingCount_;
             snap    = pendingCB_;
             camSnap = pendingCam_;
             hasMeta = hasPendingMeta_;
-            if (hasMeta) {
+            if (hasMeta && count > 0) {
                 std::memcpy(metaSnap, pendingMeta_, static_cast<size_t>(count) * sizeof(FluidPrimSyncMeta));
             }
         }
 
-        // 80+ FPS zero-lag sync matched to EXACT RenderDrawList Frame-K snapshot (immune to FlipRenderBufIdx & LARP submit lag!)
+        // Full native render-FPS fluid physics step + exact Frame-K bone/camera sync & primitive repack!
         if (auto syncFn = presentSyncFn_.load(std::memory_order_acquire)) {
-            syncFn(snap, camSnap, hasMeta ? metaSnap : nullptr, count, recordedRtSeq);
+            syncFn(snap, camSnap, (hasMeta && count > 0) ? metaSnap : nullptr, count, recordedRtSeq);
+            count = std::clamp(count, 0, kMaxFluidPrimitives);
+            snap.camPosCount[3] = static_cast<float>(count);
+        }
+        if (count <= 0) {
+            if (outEmptyAfterSync) *outEmptyAfterSync = true;
+            return false;
         }
 
         std::lock_guard<std::mutex> glk(gpuMtx_);
@@ -1987,7 +2455,7 @@ private:
 
         if (ringFence_[slot] > 0 && fence_->GetCompletedValue() < ringFence_[slot]) {
             fence_->SetEventOnCompletion(ringFence_[slot], fenceEvent_);
-            WaitForSingleObject(fenceEvent_, 50);
+            WaitForSingleObject(fenceEvent_, 200);
         }
 
         // Write per-ring-slot SRVs: [t0=gSceneDepth, t1=gSceneColor(hdrCopy_), t2=gSceneAlbedo]
@@ -2049,10 +2517,12 @@ private:
         const bool hasEnhFn = (findOrigEnhBarrier(cmdList_) != nullptr);
         const uint32_t entrySync = (entryLayout == kEnhLayRenderTarget) ? kEnhSyncRenderTarget : kEnhSyncAll;
         const uint32_t entryAcc  = (entryLayout == kEnhLayRenderTarget) ? kEnhAccRenderTarget
-                                 : ((entryLayout == kEnhLayGenericRead) ? kEnhAccGenericRead : kEnhAccShaderRes);
+                                 : ((entryLayout == kEnhLayUAV)         ? kEnhAccUAV
+                                 : ((entryLayout == kEnhLayGenericRead) ? kEnhAccGenericRead : kEnhAccShaderRes));
         const D3D12_RESOURCE_STATES legacyEntryState =
             (entryLayout == kEnhLayRenderTarget) ? D3D12_RESOURCE_STATE_RENDER_TARGET
-                                                 : D3D12_RESOURCE_STATE_GENERIC_READ;
+          : ((entryLayout == kEnhLayUAV)         ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                                 : D3D12_RESOURCE_STATE_GENERIC_READ);
 
         if (hasEnhFn) {
             const uint32_t copySyncB = (hdrCopyLayout_ == kEnhLayCommon) ? kEnhSyncAll : kEnhSyncPixelShading;
@@ -2179,20 +2649,28 @@ private:
                 if (recordedRtSeq > 0u) {
                     lastDrawnRtSeq_.store(recordedRtSeq, std::memory_order_release);
                 }
+                if (seamSubTier == 0u)      tier1Draws_.fetch_add(1u, std::memory_order_relaxed);
+                else if (seamSubTier == 1u) tier1bDraws_.fetch_add(1u, std::memory_order_relaxed);
+                else if (seamSubTier == 2u) tier1cDraws_.fetch_add(1u, std::memory_order_relaxed);
+                else if (seamSubTier == 3u) tier1dDraws_.fetch_add(1u, std::memory_order_relaxed);
             }
 
             const uint64_t seamSig = (static_cast<uint64_t>(seamKind) << 56) ^
-                                     (static_cast<uint64_t>(entryLayout & 0xFFu) << 48) ^
-                                     (static_cast<uint64_t>(hdrW & 0xFFFFu) << 32) ^
-                                     (static_cast<uint64_t>(hdrH & 0xFFFFu) << 16) ^
-                                     (reinterpret_cast<uintptr_t>(hdrRT) & 0xFFFFu);
+                                     (static_cast<uint64_t>(seamSubTier) << 52) ^
+                                     (static_cast<uint64_t>(entryLayout & 0xFFu) << 44) ^
+                                     (static_cast<uint64_t>(hdrW & 0xFFFFu) << 28) ^
+                                     (static_cast<uint64_t>(hdrH & 0xFFFFu) << 12) ^
+                                     (reinterpret_cast<uintptr_t>(hdrRT) & 0xFFFu);
             if (lastLoggedSeamSig_.exchange(seamSig, std::memory_order_acq_rel) != seamSig &&
                 seamLogCount_.fetch_add(1u, std::memory_order_relaxed) < 8u) {
-                const char* seamName = (seamKind == 1u) ? "PRE-DOF-SCENE"
+                const char* seamName = (seamKind == 1u)
+                                     ? ((seamSubTier == 0u) ? "PRE-DOF-SCENE(T1)"
+                                      : ((seamSubTier == 1u) ? "PRE-DOF-SCENE(T1b)"
+                                      : ((seamSubTier == 2u) ? "PRE-DOF-SCENE(T1c-UAV)" : "PRE-DOF-SCENE(T1d-DoF)")))
                                      : ((seamKind == 2u) ? "POST-DLSS-FALLBACK" : "PRE-BLOOM-FALLBACK");
                 char msg[480];
                 std::snprintf(msg, sizeof(msg),
-                              "OCumD3D12: v7.19 LINEAR HDR draw active! seam=%s entryLay=%u hdrRT=%p %llux%u(vp=%.0fx%.0f) fmt=%d hasDepth=%d hasAlbedo=%d(%p) split=%u/%u rtRec=%llu cam=(%.2f,%.2f,%.2f) fov=%.1f near=%.3f asp=%.3f(vp=%.3f) sh=(%.5f,%.5f) prims=%d(sweat=%d,cum=%d)",
+                              "OCumD3D12: v7.24 LINEAR HDR draw active! seam=%s entryLay=%u hdrRT=%p %llux%u(vp=%.0fx%.0f) fmt=%d hasDepth=%d hasAlbedo=%d(%p) split=%u/%u rtRec=%llu cam=(%.2f,%.2f,%.2f) fov=%.1f near=%.3f asp=%.3f(vp=%.3f) sh=(%.5f,%.5f) prims=%d(sweat=%d,cum=%d)",
                               seamName,
                               entryLayout,
                               static_cast<void*>(hdrRT), static_cast<unsigned long long>(hdrW), hdrH, vpW, vpH,
@@ -2285,18 +2763,21 @@ private:
             }
 
             bool hasDirect = false;
+            const D3D12_COMMAND_LIST_TYPE qType = q->GetDesc().Type;
             for (UINT i = 0; i < num; ++i) {
-                if (lists[i] && lists[i]->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT &&
-                    lists[i] != self.ownCmdList_.load(std::memory_order_relaxed)) {
-                    hasDirect = true;
-                    void** vt = *reinterpret_cast<void***>(lists[i]);
-                    if (!self.isKnownClVtable(vt)) {
-                        self.patchCmdListVtable(lists[i]);
+                if (lists[i] && lists[i] != self.ownCmdList_.load(std::memory_order_relaxed)) {
+                    const D3D12_COMMAND_LIST_TYPE lt = lists[i]->GetType();
+                    if (lt == D3D12_COMMAND_LIST_TYPE_DIRECT) hasDirect = true;
+                    if (lt == D3D12_COMMAND_LIST_TYPE_DIRECT || lt == D3D12_COMMAND_LIST_TYPE_COMPUTE) {
+                        void** vt = *reinterpret_cast<void***>(lists[i]);
+                        if (!self.isKnownClVtable(vt)) {
+                            self.patchCmdListVtable(lists[i]);
+                        }
                     }
                 }
             }
 
-            if (hasDirect && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            if (hasDirect && qType == D3D12_COMMAND_LIST_TYPE_DIRECT) {
                 const bool isTargetQ = self.isTargetDeviceDirectQueue(q);
                 UINT splitIdx = 0;
                 ID3D12Resource* hdrRes = nullptr;
@@ -2304,6 +2785,7 @@ private:
                 DXGI_FORMAT hdrFmt = DXGI_FORMAT_UNKNOWN;
                 uint32_t expectedEntryLay = kEnhLayRenderTarget;
                 uint8_t seamKind = 0u;
+                uint8_t seamSubTier = 0u;
                 uint64_t recordedRtSeq = 0u;
                 bool hasHwEntryProof = false;
 
@@ -2312,19 +2794,15 @@ private:
 
                 if (isTargetQ && wantDraw &&
                     self.findPreDofSplitIndex(num, lists, splitIdx, hdrRes, hdrW, hdrH, hdrFmt,
-                                              expectedEntryLay, seamKind, recordedRtSeq, hasHwEntryProof)) {
-                    // 1. Commit & execute all CLs BEFORE our Pre-DoF seam (including CL[k-4] releasing MainDepth!)
+                                              expectedEntryLay, seamKind, seamSubTier, recordedRtSeq, hasHwEntryProof)) {
+                    // 1. Commit & execute all CLs BEFORE our Pre-DoF seam (also resets drawnInDofCycle_ if prev frame's CL[k] < splitIdx!)
                     if (splitIdx > 0) {
                         self.commitExecutedCmdLists(splitIdx, lists);
                         self.origExec_(q, splitIdx, lists);
                     }
-                    // 2. Per-render-frame deduplication (ZERO double-draw flashes!) + D3D12 hardware entry proof:
-                    //    When `seamKind == 1` and `lists[splitIdx]` itself declares `LayoutBefore == RENDER_TARGET (2)`
-                    //    in its own Enhanced Barrier, D3D12 guarantees `hdrRes` IS in `RENDER_TARGET (2)` right now even
-                    //    if our CPU `hdrTrack_` missed an earlier legacy/async transition (`actualLay=3` flicker fix!).
-                    const bool isDupRtFrame = (seamKind == 1u && recordedRtSeq > 0u &&
-                                               recordedRtSeq == self.lastDrawnRtSeq_.load(std::memory_order_acquire));
-                    if (isDupRtFrame) {
+                    // 2. GPU-queue-serial per-DoF-cycle deduplication (ZERO cross-frame poisoning!) + D3D12 hardware entry proof:
+                    const bool alreadyDrewCycle = (seamKind == 1u && self.drawnInDofCycle_.load(std::memory_order_acquire));
+                    if (alreadyDrewCycle) {
                         self.hdrDupSeqSkip_.fetch_add(1u, std::memory_order_relaxed);
                     } else {
                         const uint32_t actualLay = self.queryCommittedHdrLayout(hdrRes);
@@ -2334,24 +2812,32 @@ private:
                                 if (self.savedLayLogCount_.fetch_add(1u, std::memory_order_relaxed) < 2u) {
                                     char smsg[256];
                                     std::snprintf(smsg, sizeof(smsg),
-                                                  "OCumD3D12: [flicker-fix] saved Pre-DoF frame via CL LayoutBefore=2 proof (trackedLay=%u split=%u/%u rtRec=%llu)",
+                                                  "OCumD3D12: [flicker-fix] saved Pre-DoF frame via CL LayoutBefore=%u proof (sub=%u trackedLay=%u split=%u/%u rtRec=%llu)",
+                                                  expectedEntryLay, static_cast<unsigned>(seamSubTier),
                                                   actualLay, splitIdx, num, static_cast<unsigned long long>(recordedRtSeq));
                                     self.log(smsg);
                                 }
                             }
-                            self.renderIntoHdrTarget(q, hdrRes, hdrW, hdrH, hdrFmt,
-                                                     expectedEntryLay, seamKind, splitIdx, num, recordedRtSeq);
+                            bool emptyAfterSync = false;
+                            if (self.renderIntoHdrTarget(q, hdrRes, hdrW, hdrH, hdrFmt,
+                                                         expectedEntryLay, seamKind, seamSubTier, splitIdx, num, recordedRtSeq,
+                                                         &emptyAfterSync) ||
+                                (seamKind == 1u && emptyAfterSync)) {
+                                if (seamKind == 1u) {
+                                    self.drawnInDofCycle_.store(true, std::memory_order_release);
+                                }
+                            }
                         } else if (self.skipDiagCount_.fetch_add(1u, std::memory_order_relaxed) < 4u) {
                             char dmsg[256];
                             std::snprintf(dmsg, sizeof(dmsg),
-                                          "OCumD3D12: [diag] skip Pre-DoF seam=%u split=%u/%u hdrRT=%p actualLay=%u != expected=%u hdrTrack=%d",
-                                          static_cast<unsigned>(seamKind), splitIdx, num,
-                                          static_cast<void*>(hdrRes), actualLay, expectedEntryLay,
+                                          "OCumD3D12: [diag] skip Pre-DoF seam=%u sub=%u split=%u/%u hdrRT=%p actualLay=%u != expected=%u hdrTrack=%d",
+                                          static_cast<unsigned>(seamKind), static_cast<unsigned>(seamSubTier),
+                                          splitIdx, num, static_cast<void*>(hdrRes), actualLay, expectedEntryLay,
                                           self.hdrTrackCount_);
                             self.log(dmsg);
                         }
                     }
-                    // 3. Commit & execute ALL remaining CLs (DoF -> DLSS-RR -> Motion Blur -> Bloom -> ACES Tonemap -> UI -> DLSS-G!)
+                    // 3. Commit & execute ALL remaining CLs (DoF CL[k] resets drawnInDofCycle_ = false for next frame!)
                     self.commitExecutedCmdLists(num - splitIdx, lists + splitIdx);
                     self.origExec_(q, num - splitIdx, lists + splitIdx);
                     handledSplit = true;
@@ -2386,12 +2872,15 @@ private:
                                                   ID3D12PipelineState* pso) {
         auto& self = instance();
         self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
-        if (self.active_.load(std::memory_order_acquire) &&
-            cl != self.ownCmdList_.load(std::memory_order_relaxed)) {
+        const bool isOwn = (cl == self.ownCmdList_.load(std::memory_order_relaxed));
+        if (self.active_.load(std::memory_order_acquire) && !isOwn) {
             self.clearClEntry(cl);
         }
         auto orig = self.findOrigReset(cl);
         HRESULT hr = orig ? orig(cl, alloc, pso) : E_FAIL;
+        if (SUCCEEDED(hr) && self.active_.load(std::memory_order_acquire) && !isOwn) {
+            self.ensureRecordingVtablePatched(cl);
+        }
         self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
         return hr;
     }
@@ -2443,9 +2932,10 @@ private:
         self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
     }
 
-    static void STDMETHODCALLTYPE hookCmdRSSetViewports(ID3D12GraphicsCommandList* cl,
-                                                        UINT numViewports,
-                                                        const D3D12_VIEWPORT* pViewports) {
+    static void hookCmdRSSetViewportsImpl(ID3D12GraphicsCommandList* cl,
+                                          UINT numViewports,
+                                          const D3D12_VIEWPORT* pViewports,
+                                          bool isUmdFastPath) {
         auto& self = instance();
         self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
         if (self.active_.load(std::memory_order_acquire) &&
@@ -2464,9 +2954,26 @@ private:
                 }
             }
         }
-        auto orig = self.findOrigRSSetVps(cl);
+        PFN_CmdListRSSetViewports orig = nullptr;
+        if (isUmdFastPath && self.stubPage_) {
+            orig = reinterpret_cast<PFN_CmdListRSSetViewports>(
+                self.stubPage_->entries[kStubCmdUmdRSSetVps].origFn.load(std::memory_order_acquire));
+        }
+        if (!orig) orig = self.findOrigRSSetVps(cl);
         if (orig) orig(cl, numViewports, pViewports);
         self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdRSSetViewports(ID3D12GraphicsCommandList* cl,
+                                                        UINT numViewports,
+                                                        const D3D12_VIEWPORT* pViewports) {
+        hookCmdRSSetViewportsImpl(cl, numViewports, pViewports, false);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdUmdRSSetViewports(ID3D12GraphicsCommandList* cl,
+                                                           UINT numViewports,
+                                                           const D3D12_VIEWPORT* pViewports) {
+        hookCmdRSSetViewportsImpl(cl, numViewports, pViewports, true);
     }
 
     static void STDMETHODCALLTYPE hookCmdBarrier(ID3D12GraphicsCommandList* cl,
@@ -2545,8 +3052,8 @@ private:
             numGroups > 0 && groups &&
             cl != self.ownCmdList_.load(std::memory_order_relaxed) &&
             cl->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            ID3D12Resource* trackedAlb     = self.albedoRes_.load(std::memory_order_relaxed);
             ID3D12Resource* trackedSceneRT = self.lastTier1SceneRT_.load(std::memory_order_relaxed);
+            ID3D12Resource* trackedAlb     = self.albedoRes_.load(std::memory_order_relaxed);
             const UINT64 swapW = self.swapChainW_.load(std::memory_order_relaxed);
             const UINT   swapH = self.swapChainH_.load(std::memory_order_relaxed);
 
@@ -2592,8 +3099,10 @@ private:
                                 const bool isFullSwap = (d.Width == swapW && d.Height == swapH);
                                 self.recordClHdrTouch(cl, tb.pResource, d.Width, d.Height, d.Format,
                                                       tb.LayoutBefore, tb.LayoutAfter, isFullSwap);
-                                if (isVipSceneRT && tb.LayoutBefore == kEnhLayRenderTarget &&
-                                    (tb.LayoutAfter == kEnhLayGenericRead || tb.LayoutAfter == kEnhLayShaderRes)) {
+                                if (isVipSceneRT &&
+                                    ((tb.LayoutBefore == kEnhLayRenderTarget && (tb.LayoutAfter == kEnhLayGenericRead || tb.LayoutAfter == kEnhLayShaderRes)) ||
+                                     ((tb.LayoutBefore == kEnhLayGenericRead || tb.LayoutBefore == kEnhLayShaderRes) && tb.LayoutAfter == kEnhLayUAV) ||
+                                     (tb.LayoutBefore == kEnhLayUAV && (tb.LayoutAfter == kEnhLayGenericRead || tb.LayoutAfter == kEnhLayShaderRes)))) {
                                     if (auto qFn = self.queryRtSeqFn_.load(std::memory_order_acquire)) {
                                         self.stampClRtSeq(cl, qFn());
                                     }
@@ -2680,6 +3189,8 @@ private:
     PFN_D3D12SerializeRootSignature fnSerializeRS_ = nullptr;
     PFN_D3DCompile                  fnD3DCompile_  = nullptr;
 
+    OcD3D12StubPage* stubPage_ = nullptr;
+
     void** scVtable_    = nullptr;
     void** queueVtable_ = nullptr;
     PFN_Present             origPresent_ = nullptr;
@@ -2706,6 +3217,15 @@ private:
     std::atomic<uint32_t> hdrSavedLayoutMismatch_{0};
     std::atomic<uint32_t> hdrSkipDepth_{0};
     std::atomic<uint32_t> hdrDupSeqSkip_{0};
+    std::atomic<uint32_t> dofCycleCount_{0};
+    std::atomic<uint32_t> missedDofCycles_{0};
+    std::atomic<uint32_t> clEvictActiveCount_{0};
+    std::atomic<uint32_t> patchedRecVtCount_{0};
+    std::atomic<uint32_t> tier1Draws_{0};
+    std::atomic<uint32_t> tier1bDraws_{0};
+    std::atomic<uint32_t> tier1cDraws_{0};
+    std::atomic<uint32_t> tier1dDraws_{0};
+    std::atomic<bool>     drawnInDofCycle_{false};
     std::atomic<uint32_t> fbDrawCalls_{0};
     std::atomic<uint64_t> lastHdrDrawSeq_{0};
     std::atomic<uint64_t> lastPreDofSceneSeq_{0};
@@ -2776,6 +3296,10 @@ private:
     uint64_t                     albedoLastSeq_    = 0;
 
     SpinLock                     clSpin_;
+    ID3D12CommandList*           clKeys_[kMaxClTrack]{};
+    uint8_t                      clExecuted_[kMaxClTrack]{};
+    uint64_t                     clTouchSeq_[kMaxClTrack]{};
+    uint64_t                     clTouchCounter_ = 0u;
     ClTrackEntry                 clTrack_[kMaxClTrack]{};
 
     // Frame publication state

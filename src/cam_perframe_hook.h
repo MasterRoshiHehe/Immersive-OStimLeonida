@@ -1226,7 +1226,8 @@ inline uint64_t getLatestRenderFrameSeq() {
 inline bool readRenderFrameSnapshot(uint64_t targetSeq,
                                     RenderedViewportState& outVp,
                                     RenderFrameZonePod* outActors = nullptr,
-                                    uint64_t* outActualSeq = nullptr) {
+                                    uint64_t* outActualSeq = nullptr,
+                                    double* outQpcSec = nullptr) {
     const uint64_t latest = g_camHook.rtFrameSeq.load(std::memory_order_acquire);
     if (latest == 0u) return false;
     uint64_t want = (targetSeq > 0u && targetSeq <= latest && (latest - targetSeq) < static_cast<uint64_t>(kRtRingSize - 1))
@@ -1240,6 +1241,7 @@ inline bool readRenderFrameSnapshot(uint64_t targetSeq,
             continue;
         }
         const uint64_t fid = src.rtFrameId;
+        const double   qpc = src.qpcSec;
         outVp = src.vp;
         if (outActors) {
             std::memcpy(outActors, src.actors, sizeof(src.actors));
@@ -1247,6 +1249,7 @@ inline bool readRenderFrameSnapshot(uint64_t targetSeq,
         std::atomic_thread_fence(std::memory_order_acquire);
         if (src.seq.load(std::memory_order_acquire) == s0 && fid == want) {
             if (outActualSeq) *outActualSeq = fid;
+            if (outQpcSec)    *outQpcSec    = qpc;
             return true;
         }
         _mm_pause();

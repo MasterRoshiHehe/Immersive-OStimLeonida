@@ -195,12 +195,15 @@ constexpr uint64_t DISABLE_ALL_CONTROL_ACTIONS_V         = 0x5F4B6931816E599Bull
 constexpr uint64_t DISABLE_CONTROL_ACTION_VI             = swapInvertHash(0xFE99B66D079CF6BCull);
 constexpr uint64_t DISABLE_CONTROL_ACTION_V              = 0xFE99B66D079CF6BCull;
 
-// ---- HUD / Waypoint Suppression During Scenes (GTA VI 1.0.2.1 verified) ----
+// ---- HUD / Waypoint & 3D World Blip Suppression During Scenes (GTA VI 1.0.2.1 verified) ----
 constexpr uint64_t IS_WAYPOINT_ACTIVE                    = 0x3954A11BDFD4E440ull;  // HUD::IS_WAYPOINT_ACTIVE
 constexpr uint64_t GET_ACTIVE_WAYPOINT_COORDS            = 0x3C0878C4D64CF2F8ull;  // MAP::_GET_ACTIVE_WAYPOINT_COORDS
 constexpr uint64_t SET_WAYPOINT_OFF                      = 0xFDF2CBC60573BE17ull;  // MAP::SET_WAYPOINT_OFF
 constexpr uint64_t CLEAR_GPS_PLAYER_WAYPOINT             = 0xACE77ABDA781F87Aull;  // MAP::CLEAR_GPS_PLAYER_WAYPOINT
 constexpr uint64_t SET_NEW_WAYPOINT_AT_COORD             = 0x43D5F41AED047FF0ull;  // HUD::_SET_NEW_WAYPOINT_AT_COORD
+constexpr uint64_t BLIP_ADD_MODIFIER                     = 0x40E921D099D2C9B5ull;  // MAP::BLIP_ADD_MODIFIER
+constexpr uint64_t BLIP_REMOVE_MODIFIER                  = 0xC2873E904FA62842ull;  // MAP::BLIP_REMOVE_MODIFIER
+constexpr uint32_t kBlipModifierHiddenHash               = 0xB946AEF0u;            // joaat("blip_modifier_hidden")
 
 }  // namespace nid
 
@@ -1211,6 +1214,16 @@ inline void setWaypointOff() {
 inline void setNewWaypointAtCoord(float x, float y, float z, int type = 0) {
     if (!nativeExists(nid::SET_NEW_WAYPOINT_AT_COORD)) return;
     vh::invoke<void>(nid::SET_NEW_WAYPOINT_AT_COORD, x, y, z, type);
+}
+
+inline bool blipAddModifier(int blip, uint32_t modifierHash) {
+    if (!blip || !modifierHash || !nativeExists(nid::BLIP_ADD_MODIFIER)) return false;
+    return vh::invoke<BOOL>(nid::BLIP_ADD_MODIFIER, blip, static_cast<Hash>(modifierHash)) != FALSE;
+}
+
+inline bool blipRemoveModifier(int blip, uint32_t modifierHash) {
+    if (!blip || !modifierHash || !nativeExists(nid::BLIP_REMOVE_MODIFIER)) return false;
+    return vh::invoke<BOOL>(nid::BLIP_REMOVE_MODIFIER, blip, static_cast<Hash>(modifierHash)) != FALSE;
 }
 
 }  // namespace nat

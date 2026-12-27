@@ -502,8 +502,10 @@ inline bool         g_gatePatched      = false;
 inline bool         g_wePatchedGate    = false;
 inline uint8_t      g_gateOrig[3]      = {0x56, 0x57, 0x53};
 inline RegionsCache g_regions          = {};
-inline ULONGLONG    g_nextPinTick[5]   = {};
-inline ULONGLONG    g_pinExpireTick[5] = {};
+inline ULONGLONG    g_nextPinTick[5]     = {};
+inline ULONGLONG    g_pinExpireTick[5]   = {};
+inline ULONGLONG    g_donorReadyTick[5]  = {};
+inline ULONGLONG    g_donorFailedTick[5] = {};
 
 inline bool inList(const uint32_t* arr, size_t n, uint32_t v) {
     for (size_t i = 0; i < n; ++i) {
@@ -1518,18 +1520,100 @@ inline SkinInfo readPedSkinInfo(const std::vector<WornItem>& w) {
     return info;
 }
 
-inline bool pinDonorOnce(DonorSlot slot) {
+inline bool resolveDonorKey(DonorSlot slot, uint8_t key16[16]) {
     const char* name = donorName(slot);
     if (!initMetaPed() || !g_canPin || !name) return false;
     uint32_t num = 0;
     if (guardedModel(modelKey64(name), &num) != 1) return false;
-    alignas(16) uint8_t key[16] = {};
     int got = -1;
-    for (int i = 0; i < 3 && got < 0; ++i) got = guardedLook(num, 0, key);
+    for (int i = 0; i < 3 && got < 0; ++i) got = guardedLook(num, 0, key16);
     uint32_t id = 0;
-    std::memcpy(&id, key, 4);
-    if (got < 0 || !id) return false;
+    std::memcpy(&id, key16, 4);
+    return got >= 0 && id != 0;
+}
+
+inline bool pinDonorOnce(DonorSlot slot) {
+    alignas(16) uint8_t key[16] = {};
+    if (!resolveDonorKey(slot, key)) return false;
     return guardedRequest(key) == 1;
+}
+
+// Attempts to make (item, gender, effPack) resolvable via BuildItemKey by pinning `donor`.
+// Avoids spinning multi-second WAIT() loops repeatedly when the donor is already resident
+// or just timed out streaming in (prevents 100s+ scriptMain freezes across pack/item probes).
+inline bool waitDonorForBuild(DonorSlot donor, uint32_t item, uint32_t gender, uint32_t effPack,
+                              uint8_t bkey[16], ULONGLONG maxWaitMs, const Ped* aliveCheckPed = nullptr) {
+    uint32_t got = 0;
+    if (guardedBuild(item, gender, effPack, bkey) == 1) std::memcpy(&got, bkey, 4);
+    if (got == item) return true;
+    if (donor == DONOR_NONE) return false;
+
+    const int dIdx = static_cast<int>(donor);
+    if (dIdx <= 0 || dIdx >= 5) return false;
+
+    alignas(16) uint8_t donorKey[16] = {};
+    if (!resolveDonorKey(donor, donorKey)) return false;
+
+    const ULONGLONG now0 = GetTickCount64();
+    if (guardedResident(donorKey) == 1) {
+        g_donorFailedTick[dIdx] = 0;
+        g_nextPinTick[dIdx]     = now0 + 3000ULL;
+        g_pinExpireTick[dIdx]   = now0 + 20000ULL;
+        // Donor was already resident & checked recently: its catalog is already registered,
+        // so refresh the pin without blocking and bail immediately on a miss.
+        if (g_donorReadyTick[dIdx] != 0 && (now0 - g_donorReadyTick[dIdx]) < 15000ULL) {
+            guardedRequest(donorKey);
+            if (guardedBuild(item, gender, effPack, bkey) == 1) std::memcpy(&got, bkey, 4);
+            return got == item;
+        }
+        // First time observing this donor resident in this window: give 1 short frame for DB registration.
+        guardedRequest(donorKey);
+        WAIT(80);
+        if (aliveCheckPed && !nat::doesEntityExist(*aliveCheckPed)) return false;
+        g_donorReadyTick[dIdx] = GetTickCount64();
+        if (guardedBuild(item, gender, effPack, bkey) == 1) std::memcpy(&got, bkey, 4);
+        return got == item;
+    }
+
+    // If this donor already failed to stream in moments ago, do not stack multi-second stalls.
+    if (g_donorFailedTick[dIdx] != 0 && (now0 - g_donorFailedTick[dIdx]) < 10000ULL) {
+        guardedRequest(donorKey);
+        return false;
+    }
+
+    const ULONGLONG t0 = now0;
+    ULONGLONG nextAsk  = 0;
+    ULONGLONG resSince = 0;
+    while (got != item && (GetTickCount64() - t0) < maxWaitMs) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= nextAsk) {
+            guardedRequest(donorKey);
+            nextAsk = now + 900ULL;
+        }
+        WAIT(80);
+        if (aliveCheckPed && !nat::doesEntityExist(*aliveCheckPed)) return false;
+        if (guardedBuild(item, gender, effPack, bkey) == 1) std::memcpy(&got, bkey, 4);
+        if (got == item) break;
+        if (guardedResident(donorKey) == 1) {
+            if (resSince == 0) {
+                resSince = GetTickCount64();
+            } else if ((GetTickCount64() - resSince) >= 320ULL) {
+                // Donor is resident and DB had >=320ms to register its catalog; piece does not exist here.
+                break;
+            }
+        }
+    }
+
+    const ULONGLONG doneNow = GetTickCount64();
+    if (got == item || guardedResident(donorKey) == 1) {
+        g_donorReadyTick[dIdx]  = doneNow;
+        g_donorFailedTick[dIdx] = 0;
+        g_nextPinTick[dIdx]     = doneNow + 3000ULL;
+        g_pinExpireTick[dIdx]   = doneNow + 20000ULL;
+    } else {
+        g_donorFailedTick[dIdx] = doneNow;
+    }
+    return got == item;
 }
 
 // State-7 safe: ALWAYS confirms item exists in DB via BuildItemKey BEFORE RequestMetaPedAsset!
@@ -1540,27 +1624,14 @@ inline bool ensurePieceReady(DonorSlot donor, uint32_t item, uint32_t pack, Piec
     const uint32_t effPack = pack ? pack : kBasePack;
 
     alignas(16) uint8_t bkey[16] = {};
-    uint32_t got = 0;
-    if (guardedBuild(item, gender, effPack, bkey) == 1) std::memcpy(&got, bkey, 4);
-    if (got != item && donor != DONOR_NONE) {
-        const ULONGLONG t0 = GetTickCount64();
-        ULONGLONG nextAsk  = 0;
-        while (got != item && (GetTickCount64() - t0) < 3500ULL) {
-            const ULONGLONG now = GetTickCount64();
-            if (now >= nextAsk) {
-                pinDonorOnce(donor);
-                nextAsk = now + 900ULL;
-            }
-            WAIT(80);
-            if (guardedBuild(item, gender, effPack, bkey) == 1) std::memcpy(&got, bkey, 4);
-        }
-    }
-    if (got != item) return false;
+    if (!waitDonorForBuild(donor, item, gender, effPack, bkey, 3500ULL)) return false;
 
     if (donor != DONOR_NONE) {
         const ULONGLONG now = GetTickCount64();
-        g_nextPinTick[donor]   = now + 3000ULL;
-        g_pinExpireTick[donor] = now + 20000ULL;
+        g_donorReadyTick[donor]  = now;
+        g_donorFailedTick[donor] = 0;
+        g_nextPinTick[donor]     = now + 3000ULL;
+        g_pinExpireTick[donor]   = now + 20000ULL;
     }
 
     bkey[10] = 0x0F;  // every LOD (matches 0x02F800E0 & Kerosene)
@@ -2320,27 +2391,13 @@ inline bool equipRawKeyWithDonor(const Ped& p, uint64_t keyLo, uint32_t keyHi,
     // CRITICAL: ALWAYS confirm item is registered via BuildItemKey BEFORE calling RequestMetaPedAsset
     // so an unregistered piece never poisons its MetaPed asset slot to State 7.
     alignas(16) uint8_t bkey[16] = {};
-    uint32_t got = 0;
-    if (guardedBuild(item, gender, pack ? pack : kBasePack, bkey) == 1) std::memcpy(&got, bkey, 4);
-    if (got != item && donor != DONOR_NONE) {
-        const ULONGLONG t0 = GetTickCount64();
-        ULONGLONG nextAsk  = 0;
-        while (got != item && (GetTickCount64() - t0) < 4000ULL) {
-            const ULONGLONG now = GetTickCount64();
-            if (now >= nextAsk) {
-                pinDonorOnce(donor);
-                nextAsk = now + 1000ULL;
-            }
-            WAIT(100);
-            if (!nat::doesEntityExist(p)) return false;
-            if (guardedBuild(item, gender, pack ? pack : kBasePack, bkey) == 1) std::memcpy(&got, bkey, 4);
-        }
-    }
-    if (got != item) return false;
+    if (!waitDonorForBuild(donor, item, gender, pack ? pack : kBasePack, bkey, 4000ULL, &p)) return false;
     if (donor != DONOR_NONE) {
         const ULONGLONG now = GetTickCount64();
-        g_nextPinTick[donor]   = now + 3000ULL;
-        g_pinExpireTick[donor] = now + 20000ULL;
+        g_donorReadyTick[donor]  = now;
+        g_donorFailedTick[donor] = 0;
+        g_nextPinTick[donor]     = now + 3000ULL;
+        g_pinExpireTick[donor]   = now + 20000ULL;
     }
 
     alignas(16) uint8_t key16[16] = {};
@@ -4072,7 +4129,9 @@ inline bool spawnSavedCharacter1to1(const SavedCharacter& sc, Vector3 pos, float
         if (nat::doesEntityExist(outPed)) {
             cur.clear();
             readWorn(outPed, cur);
-            const uint32_t pedGender = (sc.keyGender == 1u) ? 1u : static_cast<uint32_t>(readBodyGender(outPed) == 1 ? 1 : 0);
+            // Always derive MetaPed DB slot (0 = human male & female, 1 = non-human) from the live spawned ped,
+            // never trusting a stale/corrupted sc.keyGender=1 from older saved_characters.ini files.
+            const uint32_t pedGender = (readBodyGender(outPed) == 1) ? 1u : 0u;
 
             for (const auto& sp : sc.pieces) {
                 if (!nat::doesEntityExist(outPed)) {
@@ -4133,9 +4192,7 @@ inline bool spawnSavedCharacter1to1(const SavedCharacter& sc, Vector3 pos, float
                 patchIntimateGate();
                 waitPedReadyToRender(outPed, 800);
                 if (nat::doesEntityExist(outPed)) {
-                    const uint32_t kg = (sc.keyGender == 1u)
-                        ? 1u
-                        : static_cast<uint32_t>(readBodyGender(outPed) == 1 ? 1 : 0);
+                    const uint32_t kg = (readBodyGender(outPed) == 1) ? 1u : 0u;
                     FemaleAppearance femClamped = sc.femaleApp;
                     femClamped.clamp();
                     MaleAppearance maleClamped = sc.maleApp;

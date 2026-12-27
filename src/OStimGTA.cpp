@@ -1873,8 +1873,78 @@ static cine_math::ShotContext buildCineShotContext() {
     return ctx;
 }
 
-static bool    g_savedWaypointActive = false;
-static Vector3 g_savedWaypointPos{};
+static bool             g_savedWaypointActive = false;
+static Vector3          g_savedWaypointPos{};
+static std::vector<int> g_hiddenWorldBlips;
+
+// SEH-guarded read of GTA VI 1.0.2.1 Global Blip Pool (RVA 0x07BC6828) for nearby active blip handles.
+static void collectNearbyWorldBlipHandlesSeh(uintptr_t gameBase, const Vector3& center,
+                                             float maxDistSq, std::vector<int>& outHandles) {
+    __try {
+        const uintptr_t poolPtr = *reinterpret_cast<const uintptr_t*>(gameBase + 0x07BC6828u);
+        if (!poolPtr || poolPtr < 0x10000) return;
+        const uintptr_t storage  = *reinterpret_cast<const uintptr_t*>(poolPtr + 0x00);
+        const uint32_t  stride   = *reinterpret_cast<const uint32_t*>(poolPtr + 0x08);
+        const uint32_t  cap      = *reinterpret_cast<const uint32_t*>(poolPtr + 0x0C);
+        const uintptr_t flagsPtr = *reinterpret_cast<const uintptr_t*>(poolPtr + 0x28);
+        if (!storage || !flagsPtr || stride < 0x150 || stride > 0x400 || cap == 0 || cap > 16384) return;
+
+        const uint32_t* flagsArr = reinterpret_cast<const uint32_t*>(flagsPtr);
+        const uint8_t*  baseData = reinterpret_cast<const uint8_t*>(storage);
+
+        for (uint32_t i = 0; i < cap; ++i) {
+            const uint32_t fl  = flagsArr[i];
+            const uint32_t gen = (fl >> 24) & 0x7Fu;
+            if (gen == 0 || (fl & 0x80000000u) != 0) continue;
+            const uint8_t* elem = baseData + static_cast<size_t>(i) * stride;
+            if (elem[0x14A] != 0) continue;
+            const float bx = *reinterpret_cast<const float*>(elem + 0xD0);
+            const float by = *reinterpret_cast<const float*>(elem + 0xD4);
+            const float dx = bx - center.x;
+            const float dy = by - center.y;
+            if ((dx * dx + dy * dy) <= maxDistSq) {
+                const int handle = static_cast<int>((i << 8) | gen);
+                if (handle > 0) outHandles.push_back(handle);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outHandles.clear();
+    }
+}
+
+static void suppressNearbyWorldBlipsForScene(const Vector3& center) {
+    if (!g_hiddenWorldBlips.empty()) return;
+    if (!nativeExists(nid::BLIP_ADD_MODIFIER) || !nativeExists(nid::BLIP_REMOVE_MODIFIER)) return;
+    if (addr::g_resolution.decision != addr::Decision::KnownBuild) return;
+    const uintptr_t gameBase = reinterpret_cast<uintptr_t>(getGameBase());
+    if (!gameBase) return;
+
+    std::vector<int> handles;
+    handles.reserve(64);
+    collectNearbyWorldBlipHandlesSeh(gameBase, center, 250.0f * 250.0f, handles);
+
+    int hiddenCount = 0;
+    for (int h : handles) {
+        if (nat::blipAddModifier(h, nid::kBlipModifierHiddenHash)) {
+            g_hiddenWorldBlips.push_back(h);
+            ++hiddenCount;
+        }
+    }
+    if (hiddenCount > 0) {
+        logf("World blips hidden for scene: %d nearby 3D icons suppressed via blip_modifier_hidden", hiddenCount);
+    }
+}
+
+static void restoreNearbyWorldBlipsAfterScene() {
+    if (g_hiddenWorldBlips.empty()) return;
+    int restored = 0;
+    for (int h : g_hiddenWorldBlips) {
+        nat::blipRemoveModifier(h, nid::kBlipModifierHiddenHash);
+        ++restored;
+    }
+    g_hiddenWorldBlips.clear();
+    logf("World blips restored after scene: %d 3D icons unhidden", restored);
+}
 
 static void suppressWaypointForScene() {
     if (g_savedWaypointActive) return;
@@ -1917,6 +1987,7 @@ static void stopActiveScene(bool redress) {
     restoreHiddenPlayer(true);
     restoreHiddenSceneNpcs();
     restoreWaypointAfterScene();
+    restoreNearbyWorldBlipsAfterScene();
     nat::hidePedWeaponForCutscene(nat::playerPedId(), false);
     if (g_scriptedSceneCamMode) {
         nat::setScriptedSceneMode(false);
@@ -2020,6 +2091,7 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
     nat::setScriptedSceneMode(true);
     g_scriptedSceneCamMode = true;
     suppressWaypointForScene();
+    suppressNearbyWorldBlipsForScene(g_thread.anchorPos());
 
     if (g_cfg.enableAutoModeDefault && !g_thread.isAutoMode()) {
         g_thread.toggleAutoMode();
@@ -4702,16 +4774,16 @@ static void scriptMainImpl() {
     ocum_gfx::D3D12FluidRenderer::instance().setRenderFrameSeqCallback(&cam_hook::getLatestRenderFrameSeq);
     ocum_gfx::D3D12FluidRenderer::instance().setPresentSyncCallback(
         [](ocum_gfx::FluidFrameCB& cb, ocum_gfx::FluidCamState& ioCam,
-           const ocum_gfx::FluidPrimSyncMeta* meta, int count, uint64_t recordedRtSeq) {
-            // 1. PRIMARY (v7.10): Read EXACT Frame-K Render-Thread snapshot captured on entry to
+           const ocum_gfx::FluidPrimSyncMeta* /*meta*/, int& count, uint64_t recordedRtSeq) {
+            // 1. PRIMARY (v7.10+): Read EXACT Frame-K Render-Thread snapshot captured on entry to
             //    dlDrawListMgr::RenderDrawList (0x043C38A0) BEFORE FlipRenderBufIdx (0x023CF3E0) flips g_renderBufferIndex!
-            //    Eliminates LARP Submit-Thread vs RAGE9 Render-Thread 1-frame camera-shake parallax AND pairs
-            //    gViewProj bit-for-bit with the exact same-frame skeleton bones that rendered gSceneDepth!
+            //    Pairs gViewProj + exact Frame-K qpcSec + exact same-frame skeleton bones bit-for-bit with gSceneDepth!
             int renderBufSlot = -1;
             cam_hook::RenderedViewportState rvp{};
             cam_hook::RenderFrameZonePod rtActors[skel::kMaxActors]{};
             uint64_t usedRtSeq = 0u;
-            bool haveRtSnap = cam_hook::readRenderFrameSnapshot(recordedRtSeq, rvp, rtActors, &usedRtSeq);
+            double rtQpcSec = 0.0;
+            bool haveRtSnap = cam_hook::readRenderFrameSnapshot(recordedRtSeq, rvp, rtActors, &usedRtSeq, &rtQpcSec);
             bool haveVp = haveRtSnap;
             if (!haveVp) {
                 haveVp = cam_hook::readRenderThreadViewport(rvp, /*preferRenderSlot=*/true);
@@ -4786,93 +4858,57 @@ static void scriptMainImpl() {
                     ioCam.valid  = true;
                 }
             }
-            // 2. Refresh every kind=1 Deferred 3D OBB deposit AND kind=2 hanging creampie filament
-            //    from the EXACT same Frame-K RenderDrawList skeleton snapshot (0-frame lag vs gSceneDepth)!
-            if (!meta || count <= 0) return;
-            bool faceMouthUpdated = false;
-            for (int i = 0; i < count; ++i) {
-                const auto& m = meta[i];
-                if (m.actorSlotIdx < 0 || m.actorSlotIdx >= skel::kMaxActors ||
-                    m.zoneIdx < 0 || m.zoneIdx >= skel::kOcumZoneCount) continue;
 
-                float pos[3] = {}, fwd[3] = {}, right[3] = {}, up[3] = {};
-                float faceFwd = m.baseFwdOff;
-                float mOpen = 0.0f, mU = 0.0f, mV = -0.34f, mHW = 0.0f, mHH = 0.0f;
-                float mWorldPos[3] = {}, mOpenRadM = 0.0f;
-                bool gotZone = false;
+            // 2. FULL NATIVE RENDER-FPS FLUID SIMULATION + FRAME-K REPACK (v7.24):
+            //    Steps falling ballistic drops, queued ejaculation stream segments, viscoelastic hanging
+            //    creampie filaments/pendulum/pinch-off/recoil, floor puddle ripples, skin rivulets, and
+            //    OSweat rollers on EVERY SINGLE GPU frame (30-120+ FPS instead of 11-16 Hz ViceHook ticks!),
+            //    paired 1:1 with the EXACT Frame-K RenderDrawList skeleton snapshot (0-frame lag vs gSceneDepth)!
+            const double frameQpcSec = (haveRtSnap && rtQpcSec > 0.0) ? rtQpcSec : skel::math::qpcSeconds();
+            const bool frozen = g_photoFrozen.load(std::memory_order_relaxed);
+            auto queryZoneBySlot = [&](int slotIdx, int zIdx, phys_rt::ZonePoseInfo& out) -> bool {
+                if (slotIdx < 0 || slotIdx >= skel::kMaxActors ||
+                    zIdx < 0 || zIdx >= skel::kOcumZoneCount) return false;
                 if (haveRtSnap &&
-                    (rtActors[m.actorSlotIdx].validMask & static_cast<uint16_t>(1u << m.zoneIdx)) != 0u) {
-                    const auto& za = rtActors[m.actorSlotIdx];
-                    std::memcpy(pos,   za.pos[m.zoneIdx],   12);
-                    std::memcpy(fwd,   za.fwd[m.zoneIdx],   12);
-                    std::memcpy(right, za.right[m.zoneIdx], 12);
-                    std::memcpy(up,    za.up[m.zoneIdx],    12);
-                    faceFwd   = za.faceFwdDist;
-                    mOpen     = za.mouthOpen01;
-                    mU        = za.mouthLocalU;
-                    mV        = za.mouthLocalV;
-                    mHW       = za.mouthHalfW;
-                    mHH       = za.mouthHalfH;
-                    std::memcpy(mWorldPos, za.mouthWorldPos, 12);
-                    mOpenRadM = za.mouthOpenRadM;
-                    gotZone   = true;
-                } else {
-                    gotZone = skel::readLiveOcumZonePose(m.actorSlotIdx, m.zoneIdx, pos, fwd, right, up,
-                                                         faceFwd, mOpen, mU, mV, mHW, mHH, mWorldPos, &mOpenRadM,
-                                                         renderBufSlot);
+                    (rtActors[slotIdx].validMask & static_cast<uint16_t>(1u << zIdx)) != 0u) {
+                    const auto& za = rtActors[slotIdx];
+                    out.pos           = Vector3{za.pos[zIdx][0],   za.pos[zIdx][1],   za.pos[zIdx][2]};
+                    out.fwd           = Vector3{za.fwd[zIdx][0],   za.fwd[zIdx][1],   za.fwd[zIdx][2]};
+                    out.right         = Vector3{za.right[zIdx][0], za.right[zIdx][1], za.right[zIdx][2]};
+                    out.up            = Vector3{za.up[zIdx][0],    za.up[zIdx][1],    za.up[zIdx][2]};
+                    out.faceFwdDist   = za.faceFwdDist;
+                    out.mouthOpen01   = za.mouthOpen01;
+                    out.mouthLocalU   = za.mouthLocalU;
+                    out.mouthLocalV   = za.mouthLocalV;
+                    out.mouthHalfW    = za.mouthHalfW;
+                    out.mouthHalfH    = za.mouthHalfH;
+                    out.mouthWorldPos = Vector3{za.mouthWorldPos[0], za.mouthWorldPos[1], za.mouthWorldPos[2]};
+                    out.mouthOpenRadM = za.mouthOpenRadM;
+                    return true;
                 }
-                if (!gotZone) continue;
-
-                auto& g = cb.prims[i];
-                if (m.isHangingKind2) {
-                    // 80+ FPS Frame-K live Vulva anchor lock for hanging creampie filament segments (Kind 2)
-                    g.posRadius[0] = pos[0] + m.locT[0];
-                    g.posRadius[1] = pos[1] + m.locT[1];
-                    g.posRadius[2] = pos[2] + m.locT[2];
-                    g.rightKind[0] = pos[0] + m.locB[0];
-                    g.rightKind[1] = pos[1] + m.locB[1];
-                    g.rightKind[2] = pos[2] + m.locB[2];
-                    continue;
+                float pos[3] = {}, fwd[3] = {}, right[3] = {}, up[3] = {};
+                float faceFwd = 0.074f, mOpen = 0.0f, mU = 0.0f, mV = -0.34f, mHW = 0.0f, mHH = 0.0f;
+                float mWorldPos[3] = {}, mOpenRadM = 0.0f;
+                if (skel::readLiveOcumZonePose(slotIdx, zIdx, pos, fwd, right, up,
+                                               faceFwd, mOpen, mU, mV, mHW, mHH, mWorldPos, &mOpenRadM,
+                                               renderBufSlot)) {
+                    out.pos           = Vector3{pos[0],   pos[1],   pos[2]};
+                    out.fwd           = Vector3{fwd[0],   fwd[1],   fwd[2]};
+                    out.right         = Vector3{right[0], right[1], right[2]};
+                    out.up            = Vector3{up[0],    up[1],    up[2]};
+                    out.faceFwdDist   = faceFwd;
+                    out.mouthOpen01   = mOpen;
+                    out.mouthLocalU   = mU;
+                    out.mouthLocalV   = mV;
+                    out.mouthHalfW    = mHW;
+                    out.mouthHalfH    = mHH;
+                    out.mouthWorldPos = Vector3{mWorldPos[0], mWorldPos[1], mWorldPos[2]};
+                    out.mouthOpenRadM = mOpenRadM;
+                    return true;
                 }
-
-                const float useFwdOff = (m.zoneIdx == 0) ? faceFwd : m.baseFwdOff;
-                const float nSign = m.invertNormal ? -1.0f : 1.0f;
-                const float zN[3] = {fwd[0] * nSign,   fwd[1] * nSign,   fwd[2] * nSign};
-                const float zT[3] = {right[0] * nSign, right[1] * nSign, right[2] * nSign};
-                const float zB[3] = {up[0],            up[1],            up[2]};
-
-                const float zoneCx = pos[0] + fwd[0] * useFwdOff + up[0] * m.baseUpOff;
-                const float zoneCy = pos[1] + fwd[1] * useFwdOff + up[1] * m.baseUpOff;
-                const float zoneCz = pos[2] + fwd[2] * useFwdOff + up[2] * m.baseUpOff;
-
-                const float jawDeltaM = (m.zoneIdx == 0 && m.jawWeight > 0.01f)
-                                            ? (-m.jawWeight * (mOpen - m.spawnMouthOpen) * 0.020f)
-                                            : 0.0f;
-
-                g.posRadius[0] = zoneCx + zT[0]*m.localAnchorT + zB[0]*(m.localAnchorB + jawDeltaM) + zN[0]*m.localAnchorN;
-                g.posRadius[1] = zoneCy + zT[1]*m.localAnchorT + zB[1]*(m.localAnchorB + jawDeltaM) + zN[1]*m.localAnchorN;
-                g.posRadius[2] = zoneCz + zT[2]*m.localAnchorT + zB[2]*(m.localAnchorB + jawDeltaM) + zN[2]*m.localAnchorN;
-
-                g.rightKind[0] = zT[0]*m.locT[0] + zB[0]*m.locT[1] + zN[0]*m.locT[2];
-                g.rightKind[1] = zT[1]*m.locT[0] + zB[1]*m.locT[1] + zN[1]*m.locT[2];
-                g.rightKind[2] = zT[2]*m.locT[0] + zB[2]*m.locT[1] + zN[2]*m.locT[2];
-
-                g.upAge[0]     = zT[0]*m.locB[0] + zB[0]*m.locB[1] + zN[0]*m.locB[2];
-                g.upAge[1]     = zT[1]*m.locB[0] + zB[1]*m.locB[1] + zN[1]*m.locB[2];
-                g.upAge[2]     = zT[2]*m.locB[0] + zB[2]*m.locB[1] + zN[2]*m.locB[2];
-
-                g.normAlpha[0] = zT[0]*m.locN[0] + zB[0]*m.locN[1] + zN[0]*m.locN[2];
-                g.normAlpha[1] = zT[1]*m.locN[0] + zB[1]*m.locN[1] + zN[1]*m.locN[2];
-                g.normAlpha[2] = zT[2]*m.locN[0] + zB[2]*m.locN[1] + zN[2]*m.locN[2];
-
-                if (m.zoneIdx == 0 && !faceMouthUpdated) {
-                    cb.faceMouth[0] = mWorldPos[0];
-                    cb.faceMouth[1] = mWorldPos[1];
-                    cb.faceMouth[2] = mWorldPos[2];
-                    cb.faceMouth[3] = mOpenRadM;
-                    faceMouthUpdated = true;
-                }
-            }
+                return false;
+            };
+            g_phys.stepAndPackRenderFrame(frameQpcSec, frozen, ioCam, cb, count, queryZoneBySlot);
         });
 #else
     bool camHookAttempted = false;
@@ -5239,9 +5275,16 @@ static void scriptMainImpl() {
             {
                 const auto& fr = ocum_gfx::D3D12FluidRenderer::instance();
                 if (fr.hdrDrawCalls() > 0u || fr.hdrSkipDepthCount() > 0u || fr.hdrSavedLayoutMismatchCount() > 0u) {
-                    logf("OCumD3D12Stats: hdrDraws=%u savedLay=%u skipDepth=%u dupSeqSkip=%u",
-                         fr.hdrDrawCalls(), fr.hdrSavedLayoutMismatchCount(),
-                         fr.hdrSkipDepthCount(), fr.hdrDupSeqSkipCount());
+                    logf("OCumD3D12Stats: hdrDraws=%u (t1=%u t1b=%u t1c=%u t1d=%u) dofCycles=%u missed=%u savedLay=%u skipDepth=%u dupSkip=%u clEvict=%u recVtFix=%u simSteps=%u dropF=%u hangF=%u fbSteps=%u rtSeq=%llu",
+                         fr.hdrDrawCalls(), fr.hdrTier1Count(), fr.hdrTier1bCount(),
+                         fr.hdrTier1cCount(), fr.hdrTier1dCount(),
+                         fr.hdrDofCycleCount(), fr.hdrMissedDofCycleCount(),
+                         fr.hdrSavedLayoutMismatchCount(), fr.hdrSkipDepthCount(),
+                         fr.hdrDupSeqSkipCount(), fr.hdrClEvictActiveCount(),
+                         fr.hdrPatchedRecVtCount(),
+                         g_phys.renderFluidSteps(), g_phys.renderDropSteps(),
+                         g_phys.renderHangSteps(), g_phys.scriptFallbackSteps(),
+                         static_cast<unsigned long long>(cam_hook::getLatestRenderFrameSeq()));
                 }
             }
 #endif
@@ -5363,9 +5406,15 @@ static void scriptMainImpl() {
                     out.mouthHalfW, out.mouthHalfH,
                     &out.mouthWorldPos, &out.mouthOpenRadM);
             };
+            auto queryActorSlot = [](Ped ped) -> int {
+                return g_skelMgr.findActorSlotByPed(ped);
+            };
             bool bellyChanged = false;
             int  changedSlot  = -1;
-            const bool waterWashed = g_phys.tick(dtSec, physInputs, &bellyChanged, &changedSlot, queryZoneTransform);
+            const bool waterWashed = g_phys.tick(dtSec, physInputs, &bellyChanged, &changedSlot,
+                                                 queryZoneTransform, nowSec,
+                                                 g_photoFrozen.load(std::memory_order_relaxed),
+                                                 queryActorSlot);
             if (bellyChanged && changedSlot >= 0) {
                 skel::requestSoftMorphRecapture(changedSlot, 300ULL);
             }
@@ -5393,9 +5442,6 @@ static void scriptMainImpl() {
                 const Vector3 slPos = g_thread.isActive() ? g_thread.anchorPos() : cPos;
                 const float   slRng = (g_lighting.activeLightCount() > 0) ? 4.5f : 0.0f;
                 const float   slBst = (g_lighting.activeLightCount() > 0) ? 1.25f : 0.0f;
-                auto queryActorSlot = [](Ped ped) -> int {
-                    return g_skelMgr.findActorSlotByPed(ped);
-                };
                 g_phys.publishD3D12Frame(cPos, cRot, cFov, g_freeCam.rotIsDegrees(),
                                          cNear, cFar,
                                          cHr, cMin, isInterior,

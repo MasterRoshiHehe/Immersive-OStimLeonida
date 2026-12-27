@@ -237,8 +237,9 @@ public:
 
     bool toggleGender(size_t idx, bool* outNewIsFemale = nullptr) {
         if (idx >= entries_.size()) return false;
-        entries_[idx].isFemale  = !entries_[idx].isFemale;
-        entries_[idx].keyGender = entries_[idx].isFemale ? 1u : 0u;
+        // NOTE: keyGender is the MetaPed DB table slot (0 = all human catalog pieces,
+        // both male and female; 1 = non-human/other), NOT biological sex — never mutate it here.
+        entries_[idx].isFemale = !entries_[idx].isFemale;
         if (outNewIsFemale) *outNewIsFemale = entries_[idx].isFemale;
         if (!filePath_.empty()) {
             save(filePath_);
