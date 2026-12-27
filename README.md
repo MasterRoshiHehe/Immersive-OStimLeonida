@@ -42,7 +42,7 @@
 
 - **Grand Theft Auto VI (Xbox Series build `1.0.2.1`)** via **VODKA**, **Larp**, **VIctory**, **Darner**, or **Linux PengVIn**.
 - **Mod Loader (one of the following):**
-  - **ViceHook `>= 0.3.2`** — compatible with both official ViceHook `0.9.x` ([0x000NULL/vicehook](https://github.com/0x000NULL/vicehook/releases)) and the `0.3.4` fork included with Kerosene.
+  - **VISE** or **ViceHook** (`>= 0.3.2`) — either one works (VISE already includes ViceHook).
   - **VISE (VI Script Extender)** ([letilav0/VISE](https://github.com/letilav0/VISE/releases)) — install `OStimGTA.asi` and the `OStimGTA\` folder into VISE's `plugins\` directory and ensure `enable_overlay = true` is set in `vise.ini` (default on fresh VISE installs).
   - **PengVIn (Linux)** — build `libostimgta.so` via `./build_pengvin.sh` and copy `dist/pengvin/ostimgta/` + your `OStimGTA/` assets folder into PengVIn's `mods/` directory.
 - **Standalone:** `BodyDetails.asi` and `Kerosene.asi` are not required (and 100% compatible if installed).
