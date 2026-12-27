@@ -387,6 +387,9 @@ public:
         prevCamKind_         = PrevCamKind::None;
         prevPovActor_        = 0;
         focusActorIdx_       = -1;
+        wasDofApplied_       = false;
+        lastDofCamHandle_    = 0;
+        lastFocusCamHandle_  = 0;
         povFocusDistSmooth_  = 0.0f;
         wasPovMode_          = false;
         freeFocusDistSmooth_ = 0.0f;
@@ -409,9 +412,12 @@ public:
                           const cine_math::ShotContext& ctx,
                           const photo_math::FocusCapsule* actorCapsules = nullptr,
                           int actorCapsuleCount = 0) {
-        if (camHandle == 0 || !nat::doesCamExist(camHandle)) {
-            wasPovMode_  = false;
-            wasFreeMode_ = false;
+        if (camHandle <= 0 || !nat::doesCamExist(camHandle)) {
+            wasPovMode_         = false;
+            wasFreeMode_        = false;
+            wasDofApplied_      = false;
+            lastDofCamHandle_   = 0;
+            lastFocusCamHandle_ = 0;
             return;
         }
 
@@ -539,21 +545,37 @@ public:
 
         lastFocusDist_ = dof.focusDist;
 
-        // ALWAYS drive GTA VI's native optical focus distance on scripted cameras (especially 1st-person POV
-        // with 0.02m nearClip!): otherwise DEFAULT_SCRIPTED_CAMERA leaves focus ~2-4m away in the background
-        // and blurs the partner right in front of the player's eyes!
-        nat::setCamFocusDistanceSafe(camHandle, dof.focusDist);
-
         if (dof.active) {
+            nat::setCamFocusDistanceSafe(camHandle, dof.focusDist);
+            lastFocusCamHandle_ = camHandle;
             nat::setCamDofParamsSafe(camHandle,
                                      dof.nearOutOfFocus, dof.nearInFocus,
                                      dof.farInFocus, dof.farOutOfFocus,
                                      dof.strength, dof.shallowMode);
+            wasDofApplied_    = true;
+            lastDofCamHandle_ = camHandle;
         } else {
-            // Explicit neutral deep-focus planes + exact partner focusDist eliminate GTA VI close-up foreground blur!
-            nat::setCamDofParamsSafe(camHandle, 0.01f, 0.04f, 200.0f, 400.0f, 0.0f, false);
+            // NEVER call _SET_CAM_DOF_PARAMS when DoF is disabled: GTA VI allocates/attaches a custom DoF
+            // override object at cam +0x280 whenever _SET_CUSTOM_CAM_DOF_PARAMS is invoked, causing
+            // persistent blur even with strength=0. Use _CLEAR_CAM_DOF_PARAMS to delete & null cam +0x280!
+            if (wasDofApplied_ || lastDofCamHandle_ == camHandle) {
+                nat::clearCamDofParamsSafe(camHandle);
+                wasDofApplied_    = false;
+                lastDofCamHandle_ = 0;
+            }
+
+            if (isPovCam) {
+                // In 1st-person POV (nearClip = 0.02m), keep optical focus pulled onto the close-up partner
+                // so their face stays sharp without attaching any custom DoF block.
+                nat::setCamFocusDistanceSafe(camHandle, dof.focusDist);
+                lastFocusCamHandle_ = camHandle;
+            } else if (lastFocusCamHandle_ == camHandle) {
+                // One-shot release of any previous close-up focus distance (e.g. toggling DoF OFF live in
+                // FreeCam, or switching POV -> Director on the reused CinematicCam handle) back to infinity.
+                nat::setCamFocusDistanceSafe(camHandle, 100.0f);
+                lastFocusCamHandle_ = 0;
+            }
         }
-        wasDofApplied_ = dof.active;
     }
 
 private:
@@ -780,6 +802,8 @@ private:
     float                        rollStepDeg_        = 3.0f;
     int                          focusActorIdx_      = -1;  // -1 = Auto nearest
     bool                         wasDofApplied_      = false;
+    Cam                          lastDofCamHandle_   = 0;
+    Cam                          lastFocusCamHandle_ = 0;
     float                        povFocusDistSmooth_  = 0.0f;
     bool                         wasPovMode_          = false;
     float                        freeFocusDistSmooth_ = 0.0f;

@@ -41,7 +41,9 @@ struct StageCategoryFlags {
     bool stripUnderUpper   = false;  // bras, bodice, tapes, lingerie, swimsuit
     bool stripMidLower     = false;  // pants, shorts, skirts, leg armor, dresses, costumes, basebottoms
     bool stripUnderLower   = false;  // panties/undies, lingerie, swimsuit
-    bool stripFeet         = false;  // shoes, boots, socks
+    bool stripShoes        = false;  // shoes, boots
+    bool stripSocks        = false;  // socks
+    bool stripFeet         = false;  // shoes, boots, socks (legacy/combined flag)
     bool equipUpperAnatomy = false;  // female nipples/areolas
     bool equipLowerAnatomy = false;  // female/male genitals + pubic hair
 };
@@ -77,6 +79,8 @@ inline StageCategoryFlags computeStageFlags(UndressStage stage, bool bottomOnly)
     if (s >= 2u) {
         f.stripMidUpper = true;
         f.stripMidLower = true;
+        f.stripShoes    = true;
+        f.stripSocks    = true;
         f.stripFeet     = true;  // shoes/boots/socks off on Stage 2 (main clothing layer), not with glasses/hats
     }
     if (s >= 3u) {
@@ -257,10 +261,11 @@ enum class ClothSlot : uint8_t {
     BodyGear   = 3,  // Belts, holsters, bags, pouches
     MidUpper   = 4,  // Shirts, t-shirts, tanktops, dresses
     MidLower   = 5,  // Pants, shorts, skirts
-    Feet       = 6,  // Shoes, boots, socks
-    UnderUpper = 7,  // Bras, bodice, lingerie, swimwear top
-    UnderLower = 8,  // Panties/undies, lingerie, swimwear bottom
-    COUNT      = 9,
+    Shoes      = 6,  // Shoes, boots
+    Socks      = 7,  // Socks
+    UnderUpper = 8,  // Bras, bodice, lingerie, swimwear top
+    UnderLower = 9,  // Panties/undies, lingerie, swimwear bottom
+    COUNT      = 10,
 };
 
 constexpr int kClothSlotCount = static_cast<int>(ClothSlot::COUNT);
@@ -278,7 +283,8 @@ inline const char* clothSlotToken(ClothSlot s) {
         case ClothSlot::BodyGear:   return "body_gear";
         case ClothSlot::MidUpper:   return "mid_upper";
         case ClothSlot::MidLower:   return "mid_lower";
-        case ClothSlot::Feet:       return "feet";
+        case ClothSlot::Shoes:      return "shoes";
+        case ClothSlot::Socks:      return "socks";
         case ClothSlot::UnderUpper: return "under_upper";
         case ClothSlot::UnderLower: return "under_lower";
         default:                    return "";
@@ -304,7 +310,8 @@ inline const char* clothSlotDisplayName(ClothSlot s, bool russian) {
         case ClothSlot::BodyGear:   return russian ? "Ремни / Снаряжение"  : "Belts / Holsters";
         case ClothSlot::MidUpper:   return russian ? "Футболка / Рубашка"  : "Shirt / Top";
         case ClothSlot::MidLower:   return russian ? "Штаны / Шорты"       : "Pants / Shorts";
-        case ClothSlot::Feet:       return russian ? "Обувь / Носки"       : "Shoes / Socks";
+        case ClothSlot::Shoes:      return russian ? "Обувь"               : "Shoes / Boots";
+        case ClothSlot::Socks:      return russian ? "Носки"               : "Socks";
         case ClothSlot::UnderUpper: return russian ? "Бельё (верх)"        : "Bra / Upper Underwear";
         case ClothSlot::UnderLower: return russian ? "Бельё (низ)"         : "Panties / Lower Underwear";
         default:                    return "";
@@ -319,7 +326,9 @@ inline StageCategoryFlags slotMaskToStageFlags(uint16_t stripMask, bool allowAna
     f.stripBodyGear   = (stripMask & slotBit(ClothSlot::BodyGear))   != 0;
     f.stripMidUpper   = (stripMask & slotBit(ClothSlot::MidUpper))   != 0;
     f.stripMidLower   = (stripMask & slotBit(ClothSlot::MidLower))   != 0;
-    f.stripFeet       = (stripMask & slotBit(ClothSlot::Feet))       != 0;
+    f.stripShoes      = (stripMask & slotBit(ClothSlot::Shoes))      != 0;
+    f.stripSocks      = (stripMask & slotBit(ClothSlot::Socks))      != 0;
+    f.stripFeet       = f.stripShoes && f.stripSocks;
     f.stripUnderUpper = (stripMask & slotBit(ClothSlot::UnderUpper)) != 0;
     f.stripUnderLower = (stripMask & slotBit(ClothSlot::UnderLower)) != 0;
     if (allowAnatomy) {
@@ -354,9 +363,14 @@ inline uint16_t deserializeSlotMask(const std::string& csv) {
         size_t b = tok.size();
         while (b > a && (tok[b - 1] == ' ' || tok[b - 1] == '\t' || tok[b - 1] == '\r' || tok[b - 1] == '\n')) --b;
         tok = tok.substr(a, b - a);
-        ClothSlot s{};
-        if (parseClothSlotToken(tok, s)) {
-            mask |= slotBit(s);
+        // Backward compatibility: legacy "feet" token maps to both Shoes and Socks.
+        if (tok == "feet") {
+            mask |= slotBit(ClothSlot::Shoes) | slotBit(ClothSlot::Socks);
+        } else {
+            ClothSlot s{};
+            if (parseClothSlotToken(tok, s)) {
+                mask |= slotBit(s);
+            }
         }
         pos = (comma < csv.size()) ? (comma + 1) : csv.size();
     }
@@ -373,13 +387,13 @@ inline std::vector<UndressPreset> builtinUndressPresets(bool russian) {
     const uint16_t mOuter = slotBit(ClothSlot::Headgear) | slotBit(ClothSlot::OuterUpper) |
                             slotBit(ClothSlot::Hands)    | slotBit(ClothSlot::BodyGear);
     const uint16_t mUnder = mOuter | slotBit(ClothSlot::MidUpper) | slotBit(ClothSlot::MidLower) |
-                            slotBit(ClothSlot::Feet);
+                            slotBit(ClothSlot::Shoes) | slotBit(ClothSlot::Socks);
     const uint16_t mTopOnly = slotBit(ClothSlot::Headgear) | slotBit(ClothSlot::OuterUpper) |
                               slotBit(ClothSlot::Hands)    | slotBit(ClothSlot::MidUpper) |
                               slotBit(ClothSlot::UnderUpper);
     const uint16_t mBottomOnly = slotBit(ClothSlot::BodyGear) | slotBit(ClothSlot::MidLower) |
                                  slotBit(ClothSlot::UnderLower);
-    const uint16_t mShirtShoes = mOuter | slotBit(ClothSlot::MidUpper) | slotBit(ClothSlot::Feet);
+    const uint16_t mShirtShoes = mOuter | slotBit(ClothSlot::MidUpper) | slotBit(ClothSlot::Shoes);
     return {
         {russian ? "Верхняя и аксессуары" : "Outerwear & Accessories", mOuter,             true},
         {russian ? "Без верха и обуви"    : "No Top & Shoes",          mShirtShoes,        true},
@@ -414,7 +428,7 @@ inline bool saveUserUndressPresets(const std::string& iniPath, const std::vector
     std::ofstream f(iniPath, std::ios::trunc);
     if (!f.is_open()) return false;
     f << "; OStimGTA saved undressing presets (by clothing slot type, NOT item ID)\n";
-    f << "; Valid slot tokens: headgear, outer_upper, hands, body_gear, mid_upper, mid_lower, feet, under_upper, under_lower\n";
+    f << "; Valid slot tokens: headgear, outer_upper, hands, body_gear, mid_upper, mid_lower, shoes, socks, under_upper, under_lower\n";
     f << "[Presets]\n";
     for (const auto& p : presets) {
         if (p.builtin || p.name.empty()) continue;

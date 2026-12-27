@@ -94,7 +94,8 @@ constexpr uint64_t _TRIGGER_CINEMATIC_CAM_EXIT           = 0x2C3F3E766539A5C9ull
 constexpr uint64_t _CAM_SET_SCRIPTED_SCENE_MODE          = 0xB1C4929E3F0CECF8ull;
 constexpr uint64_t SET_CAM_MOTION_BLUR_STRENGTH          = 0x9BE7E061BA0276ECull;
 constexpr uint64_t _SET_CAM_FOCUS_DISTANCE               = 0xE48A98CDEE0CD449ull;
-constexpr uint64_t _SET_CAM_DOF_PARAMS                   = 0x0B0E404D1B486BA1ull;
+constexpr uint64_t _SET_CAM_DOF_PARAMS                   = 0x0B0E404D1B486BA1ull;  // CAMERA::_SET_CUSTOM_CAM_DOF_PARAMS (allocates/sets cam +0x280)
+constexpr uint64_t _CLEAR_CAM_DOF_PARAMS                 = 0x2CF00221E03938D8ull;  // CAMERA::_CLEAR_CAM_DOF_PARAMS (deletes & nulls cam +0x280)
 
 // ---- Studio Lighting, Clock & Interior Detection (verified vi-natives) ----
 constexpr uint64_t DRAW_LIGHT_WITH_RANGE                 = 0xF206D80B2D261FB3ull;
@@ -620,12 +621,12 @@ inline void setScriptedSceneMode(bool enable) {
     }
 }
 inline void setCamMotionBlurStrength(Cam cam, float strength) {
-    if (cam == 0 || !std::isfinite(strength) || !nativeExists(nid::SET_CAM_MOTION_BLUR_STRENGTH)) return;
+    if (cam <= 0 || !std::isfinite(strength) || !nativeExists(nid::SET_CAM_MOTION_BLUR_STRENGTH)) return;
     vh::invoke<void>(nid::SET_CAM_MOTION_BLUR_STRENGTH, cam, std::clamp(strength, 0.0f, 1.0f));
 }
 inline bool setCamFocusDistanceSafe(Cam cam, float distMeters) {
     static bool s_faulted = false;
-    if (s_faulted || cam == 0 || !std::isfinite(distMeters) || !nativeExists(nid::_SET_CAM_FOCUS_DISTANCE)) {
+    if (s_faulted || cam <= 0 || !std::isfinite(distMeters) || !nativeExists(nid::_SET_CAM_FOCUS_DISTANCE)) {
         return false;
     }
     __try {
@@ -660,7 +661,7 @@ inline bool setCamDofParamsSafe(Cam cam,
                                 float strength,
                                 bool shallowMode) {
     static bool s_faulted = false;
-    if (s_faulted || cam == 0 || !nativeExists(nid::_SET_CAM_DOF_PARAMS)) return false;
+    if (s_faulted || cam <= 0 || !nativeExists(nid::_SET_CAM_DOF_PARAMS)) return false;
     if (!std::isfinite(nearOutOfFocus + nearInFocus + farInFocus + farOutOfFocus + strength)) return false;
     alignas(16) CamDofParamsBlock blk{};
     blk.nearInFocusPlane = packScriptFloat(std::max(0.05f, nearInFocus));
@@ -671,6 +672,18 @@ inline bool setCamDofParamsSafe(Cam cam,
     blk.shallowMode      = shallowMode ? 1ull : 0ull;
     __try {
         vh::invoke<void>(nid::_SET_CAM_DOF_PARAMS, cam, reinterpret_cast<Any>(&blk));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s_faulted = true;
+        return false;
+    }
+}
+// Deletes & nulls the custom DoF block at cam +0x280 (verified GTA VI 1.0.2.1 CAMERA::_CLEAR_CAM_DOF_PARAMS).
+inline bool clearCamDofParamsSafe(Cam cam) {
+    static bool s_faulted = false;
+    if (s_faulted || cam <= 0 || !nativeExists(nid::_CLEAR_CAM_DOF_PARAMS)) return false;
+    __try {
+        vh::invoke<void>(nid::_CLEAR_CAM_DOF_PARAMS, cam);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         s_faulted = true;

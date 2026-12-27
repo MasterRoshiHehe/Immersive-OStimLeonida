@@ -235,6 +235,29 @@ GENERIC_PACKS: List[Tuple[str, str]] = []
 _GENERIC_SKIP_DIRS = {"behaviors", "nemesis_engine", "anim-objects", "_zips", ".git", ".github", "source", "sources"}
 
 
+def _is_non_character_actor_path(parts_lower: Sequence[str]) -> bool:
+    """Return True if path contains meshes/actors/<X> where <X> != 'character'."""
+    for i in range(len(parts_lower) - 2):
+        if parts_lower[i] == "meshes" and parts_lower[i + 1] == "actors":
+            if parts_lower[i + 2] != "character":
+                return True
+    return False
+
+
+def _is_non_animation_hkx_filename(filename: str) -> bool:
+    """Return True for skeleton, ragdoll, behavior, or default character definition HKX files."""
+    low = filename.lower()
+    if not low.endswith(".hkx"):
+        return False
+    if low in ("defaultfemale.hkx", "defaultmale.hkx"):
+        return True
+    if low.startswith(("skeleton", "ragdoll")):
+        return True
+    if "behavior" in low:
+        return True
+    return False
+
+
 def register_generic_pack(label: str, folder: str) -> None:
     """Register a user-added OStim Standalone add-on whose layout is auto-detected."""
     if label not in PACK_ORDER:
@@ -293,8 +316,13 @@ def make_generic_excluder(root: str) -> Callable[[str], bool]:
     def excl(path: str) -> bool:
         rel = os.path.relpath(os.path.abspath(path), root_abs)
         parts = [p for p in re.split(r"[\\/]+", rel) if p and p != "."]
+        parts_low = [p.lower() for p in parts]
+        if _is_non_character_actor_path(parts_low):
+            return True
+        if parts_low and _is_non_animation_hkx_filename(parts_low[-1]):
+            return True
         for i, part in enumerate(parts):
-            low = part.lower()
+            low = parts_low[i]
             if low in _GENERIC_SKIP_DIRS:
                 return True
             if "spawn" in low and _is_spawn_variant(root_abs, parts, i):
@@ -382,7 +410,7 @@ def count_generic_pack(root: str) -> Tuple[int, int]:
     for md in layout["meshes"]:
         for dp, dn, fn in os.walk(md):
             dn[:] = [d for d in dn if not excl(os.path.join(dp, d))]
-            hkx += sum(1 for f in fn if f.lower().endswith(".hkx"))
+            hkx += sum(1 for f in fn if f.lower().endswith(".hkx") and not excl(os.path.join(dp, f)))
     for od in layout["ostim"]:
         for dp, dn, fn in os.walk(od):
             dn[:] = [d for d in dn if not excl(os.path.join(dp, d))]
@@ -520,6 +548,30 @@ def qrot_batch(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     return v + qw * t + np.cross(qxyz, t)
 
 
+def qslerp_batch(q0: np.ndarray, q1: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """Vectorized spherical linear interpolation between (M, 4) unit xyzw quaternions.
+
+    `t` has shape (M, 1) with values in [0, 1].
+    """
+    dot = np.einsum("ij,ij->i", q0, q1)
+    q1_adj = np.where((dot < 0.0)[:, None], -q1, q1)
+    dot = np.clip(np.abs(dot), 0.0, 1.0)
+
+    nlerp = qnorm_batch((1.0 - t) * q0 + t * q1_adj)
+    use_slerp = dot < 0.9995
+    if not np.any(use_slerp):
+        return nlerp
+
+    out = nlerp.copy()
+    theta = np.arccos(dot[use_slerp])
+    sin_theta = np.sin(theta)
+    t_sub = t[use_slerp, 0]
+    w0 = np.sin((1.0 - t_sub) * theta) / sin_theta
+    w1 = np.sin(t_sub * theta) / sin_theta
+    out[use_slerp] = qnorm_batch(w0[:, None] * q0[use_slerp] + w1[:, None] * q1_adj[use_slerp])
+    return out
+
+
 def enforce_hemisphere_continuity(quats: np.ndarray) -> np.ndarray:
     """Ensure w >= 0 on frame 0 and dot(q[f], q[f-1]) >= 0 for all f >= 1."""
     out = quats.copy()
@@ -592,6 +644,44 @@ def sample_tracks_batch(
 ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray]]:
     """Sample local positions & rotations for required tracks at all sample_times."""
     num_frames = sample_times.shape[0]
+    local_pos: Dict[int, np.ndarray] = {t: np.empty((num_frames, 3), dtype=np.float64) for t in track_ids}
+    local_rot: Dict[int, np.ndarray] = {t: np.empty((num_frames, 4), dtype=np.float64) for t in track_ids}
+
+    if info.anim_type == 1 or info.anim_class == "hkaInterleavedUncompressedAnimation":
+        n_tracks = info.num_transform_tracks
+        src_frames = info.num_frames
+        if n_tracks <= 0 or src_frames <= 0 or not info.interleaved_transforms:
+            raise ValueError(
+                f"Empty interleaved animation data in {info.path} "
+                f"(frames={src_frames}, tracks={n_tracks}, bytes={len(info.interleaved_transforms)})"
+            )
+        expected_floats = src_frames * n_tracks * 12
+        arr = np.frombuffer(info.interleaved_transforms, dtype="<f4", count=expected_floats).reshape(
+            src_frames, n_tracks, 12
+        )
+        if src_frames <= 1 or info.duration <= 0.0:
+            global_frames = np.zeros(num_frames, dtype=np.float64)
+        else:
+            frame_dt = info.frame_duration if info.frame_duration > 0.0 else (info.duration / (src_frames - 1))
+            global_frames = np.clip(sample_times / frame_dt, 0.0, float(src_frames - 1))
+        f0 = np.floor(global_frames).astype(np.int32)
+        f1 = np.minimum(f0 + 1, src_frames - 1)
+        alpha = (global_frames - f0)[:, None]
+        for tid in track_ids:
+            p0 = arr[f0, tid, 0:3].astype(np.float64)
+            p1 = arr[f1, tid, 0:3].astype(np.float64)
+            local_pos[tid] = (1.0 - alpha) * p0 + alpha * p1
+            r0 = qnorm_batch(arr[f0, tid, 4:8].astype(np.float64))
+            r1 = qnorm_batch(arr[f1, tid, 4:8].astype(np.float64))
+            local_rot[tid] = qslerp_batch(r0, r1, alpha)
+        return local_pos, local_rot
+
+    if info.anim_class != "hkaSplineCompressedAnimation":
+        raise ValueError(
+            f"Unsupported animation class/type in {info.path}: "
+            f"class={info.anim_class!r}, type={info.anim_type}"
+        )
+
     frames_per_block = max(1, info.max_frames_per_block - 1)
     if info.frame_duration > 0.0:
         global_frames = np.clip(
@@ -604,9 +694,6 @@ def sample_tracks_batch(
 
     block_indices = np.minimum((global_frames // frames_per_block).astype(np.int32), info.num_blocks - 1)
     local_frames = global_frames - block_indices * frames_per_block
-
-    local_pos: Dict[int, np.ndarray] = {t: np.empty((num_frames, 3), dtype=np.float64) for t in track_ids}
-    local_rot: Dict[int, np.ndarray] = {t: np.empty((num_frames, 4), dtype=np.float64) for t in track_ids}
 
     for b in range(info.num_blocks):
         frame_mask = (block_indices == b)
@@ -877,6 +964,7 @@ def resolve_fk_and_slots(
             if nm and nm not in name_to_idx:
                 name_to_idx[nm] = idx
     has_names = bool(name_to_idx)
+    all_tracks_named = (n_tracks > 0 and len(name_to_idx) == n_tracks)
 
     key_to_track: Dict[str, int] = {}
 
@@ -889,7 +977,7 @@ def resolve_fk_and_slots(
                 if c in name_to_idx:
                     tidx = name_to_idx[c]
                     break
-        if tidx is None and def_idx < n_tracks:
+        if tidx is None and not all_tracks_named and def_idx < n_tracks:
             tidx = def_idx
         if tidx is not None:
             key_to_track[key] = tidx
@@ -905,7 +993,7 @@ def resolve_fk_and_slots(
                 if c in name_to_idx:
                     tidx = name_to_idx[c]
                     break
-        if tidx is None and def_idx < n_tracks:
+        if tidx is None and not all_tracks_named and def_idx < n_tracks:
             tidx = def_idx
         if tidx is not None:
             key_to_track[sname] = tidx
@@ -954,6 +1042,10 @@ def resolve_fk_and_slots(
         parents_by_track[tidx] = key_to_track[par_key] if par_key is not None else None
 
     topo_order = _build_topo_order(parents_by_track)
+    if "PELVIS" not in key_to_track:
+        raise ValueError(
+            f"Missing required core bone 'PELVIS' (srcTracks={n_tracks}, named={len(name_to_idx)})"
+        )
     pelvis_track = key_to_track["PELVIS"]
     return slot_tracks, parents_by_track, topo_order, pelvis_track
 
@@ -972,8 +1064,31 @@ def convert_single_hkx(
 ) -> Dict:
     """Convert one .hkx file to .oanim v2 binary format and return manifest metadata."""
     info = ih.parse_hkx(hkx_path)
+    if info.anim_class not in ("hkaSplineCompressedAnimation", "hkaInterleavedUncompressedAnimation"):
+        raise ValueError(
+            f"Unsupported animation class/type in {hkx_path}: "
+            f"class={info.anim_class!r}, type={info.anim_type}, classes={info.instantiated_classes[:5]}"
+        )
     slot_tracks, parents_by_track, topo_order, pelvis_track = resolve_fk_and_slots(info)
-    num_bones = len(slot_tracks)
+    resolved_by_slot: Dict[int, int] = dict(slot_tracks)
+
+    # Require all 22 core body slots (0..21) for human character animations
+    missing_core = [sid for sid in range(22) if sid not in resolved_by_slot]
+    if missing_core:
+        raise ValueError(
+            f"Missing {len(missing_core)} core body bone slot(s) {missing_core[:6]} "
+            f"(srcTracks={info.num_transform_tracks})"
+        )
+
+    # Pad missing finger slots (22..51) with identity delta quaternions (0, 0, 0, 1)
+    # so fingerless 22-bone human HKX clips emit valid 52-bone (or 56-bone XPMSSE) .oanim v2.
+    output_slots: List[Tuple[int, Optional[int]]] = [
+        (sid, resolved_by_slot.get(sid)) for sid in range(52)
+    ]
+    if all(sid in resolved_by_slot for sid in (52, 53, 54, 55)):
+        for sid in (52, 53, 54, 55):
+            output_slots.append((sid, resolved_by_slot[sid]))
+    num_bones = len(output_slots)
 
     # Uniform target bake timestamps at 30 FPS preserving exact last frame at duration
     duration = float(info.duration)
@@ -985,7 +1100,7 @@ def convert_single_hkx(
         num_frames = num_intervals + 1
         sample_times = np.linspace(0.0, duration, num_frames, dtype=np.float64)
 
-    # Vectorized spline sampling + dynamic FK
+    # Vectorized spline/interleaved sampling + dynamic FK
     local_pos, local_rot = sample_tracks_batch(info, sample_times, topo_order)
     world_pos, world_rot = run_fk_batch(local_pos, local_rot, topo_order, parents_by_track)
 
@@ -998,15 +1113,18 @@ def convert_single_hkx(
     root_rot_delta = pelvis_delta.astype(np.float32)
 
     # Spine0 relative to pelvis (meters, character space): both are children of COM and slide against each other
-    spine0_track = dict(slot_tracks)[1]
+    spine0_track = resolved_by_slot[1]
     spine0_off = ((world_pos[spine0_track] - world_pos[pelvis_track]) * SKYRIM_TO_METERS).astype(np.float32)
 
     # Quantized int16 bone deltas (F, num_bones, 4)
     q_deltas_i16 = np.empty((num_frames, num_bones, 4), dtype=np.int16)
-    for bi, (sid, tid) in enumerate(slot_tracks):
-        qd = qnorm_batch(qmul_batch(world_rot[tid], bind_inv_by_slot[sid][None, :]))
-        qd = enforce_hemisphere_continuity(qd)
-        q_deltas_i16[:, bi, :] = np.clip(np.rint(qd * 32767.0), -32767, 32767).astype(np.int16)
+    for bi, (sid, tid) in enumerate(output_slots):
+        if tid is None:
+            q_deltas_i16[:, bi, :] = (0, 0, 0, 32767)
+        else:
+            qd = qnorm_batch(qmul_batch(world_rot[tid], bind_inv_by_slot[sid][None, :]))
+            qd = enforce_hemisphere_continuity(qd)
+            q_deltas_i16[:, bi, :] = np.clip(np.rint(qd * 32767.0), -32767, 32767).astype(np.int16)
 
     if not (np.all(np.isfinite(root_pos)) and np.all(np.isfinite(root_rot_delta))
             and np.all(np.isfinite(spine0_off))):
@@ -1027,7 +1145,7 @@ def convert_single_hkx(
         root_rot_delta=root_rot_delta,
         spine0_off=spine0_off,
         q_deltas=q_deltas_i16,
-        slot_ids=[sid for sid, _ in slot_tracks],
+        slot_ids=[sid for sid, _ in output_slots],
         duration=duration,
         fps=OANIM_TARGET_FPS,
         is_looping=is_looping,
@@ -1275,9 +1393,20 @@ def discover_all_pack_sources(
             return
         hkx_files: List[str] = []
         for dirpath, dirnames, filenames in os.walk(hkx_root):
-            dirnames[:] = [d for d in sorted(dirnames) if not excl(os.path.join(dirpath, d))]
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if not excl(os.path.join(dirpath, d))
+                and not _is_non_character_actor_path(
+                    [p.lower() for p in re.split(r"[\\/]+", os.path.join(dirpath, d)) if p]
+                )
+            ]
+            dp_parts_low = [p.lower() for p in re.split(r"[\\/]+", dirpath) if p]
+            if _is_non_character_actor_path(dp_parts_low):
+                continue
             for fn in sorted(filenames):
                 if fn.lower().endswith(".hkx"):
+                    if _is_non_animation_hkx_filename(fn):
+                        continue
                     fp = os.path.join(dirpath, fn)
                     if not excl(fp):
                         hkx_files.append(fp)
@@ -1970,6 +2099,21 @@ def _hash_extra_anns(extra_anns: Sequence[Tuple[float, str]]) -> str:
 # Main Pipeline Orchestrator (Programmatic API + CLI)
 # ---------------------------------------------------------------------------
 
+def _categorize_hkx_error(err_msg: str) -> str:
+    low = err_msg.lower()
+    if "unsupported havok" in low:
+        return "unsupported_hkx_format"
+    if "unrecognized hkx magic" in low:
+        return "unrecognized_magic"
+    if "unsupported animation class" in low or "empty interleaved" in low:
+        return "non_animation_or_unsupported_type"
+    if "missing required core bone" in low or "core body bone slot" in low:
+        return "non_human_or_missing_bones"
+    if "byte mismatch" in low:
+        return "corrupt_spline_block"
+    return "other_decode_error"
+
+
 def _check_cancel(cancel_event: Optional[threading.Event]) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise ConversionCancelled("Conversion cancelled by user")
@@ -2128,14 +2272,14 @@ def run_conversion(
         log(f"      Incremental cache reused: {reused_count:,} | To convert now: {len(tasks):,}")
         prog("convert", 0, max(1, len(tasks)), f"Converting 0 / {len(tasks):,} clips (cached: {reused_count:,})")
 
-        errors: List[str] = []
+        errors: List[Tuple[str, str, str]] = []
 
         def _record_result(stem: str, meta: Optional[Dict], err: Optional[str]) -> None:
+            cs = clips[stem]
             if err:
-                errors.append(err)
+                errors.append((cs.pack, stem, err))
             else:
                 assert meta is not None
-                cs = clips[stem]
                 st_stat = os.stat(cs.hkx_path)
                 meta["path"] = f"animations/{stem}.oanim"
                 meta["pack"] = cs.pack
@@ -2200,10 +2344,26 @@ def run_conversion(
                         log(f"      Progress: {done:,}/{len(tasks):,} ({rate:.0f} clips/s)...")
 
         if errors:
-            log(f"      DECODE ERRORS ({len(errors)}):")
-            for e in errors[:25]:
-                log(f"        {e}")
-            raise RuntimeError(f"HKX decode failed for {len(errors)} file(s): {errors[0]}")
+            base_errors = [(p, st, e) for p, st, e in errors if p == "OStim"]
+            addon_errors = [(p, st, e) for p, st, e in errors if p != "OStim"]
+            if base_errors:
+                log(f"      BASE OSTIM DECODE ERRORS ({len(base_errors)}):")
+                for _, _, e in base_errors[:25]:
+                    log(f"        {e}")
+                raise RuntimeError(f"HKX decode failed for {len(base_errors)} base OStim file(s): {base_errors[0][2]}")
+            if addon_errors:
+                cat_counts = Counter((p, _categorize_hkx_error(e)) for p, _, e in addon_errors)
+                log(f"      [WARN] Skipped {len(addon_errors)} unsupported/non-animation add-on .hkx clip(s):")
+                for (p, cat), cnt in cat_counts.most_common():
+                    log(f"        - [{p}] {cat}: {cnt}")
+                for p, st, e in addon_errors[:10]:
+                    log(f"          sample [{p}] {st}: {e}")
+                if len(addon_errors) > 10:
+                    log(f"          ... and {len(addon_errors) - 10} more")
+                if tasks and not manifest_anims:
+                    raise RuntimeError(
+                        f"HKX conversion produced 0 valid clips ({len(addon_errors)} failed): {addon_errors[0][2]}"
+                    )
 
         _check_cancel(cancel_event)
 

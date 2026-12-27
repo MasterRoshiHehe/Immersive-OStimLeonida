@@ -460,13 +460,20 @@ public:
         }
     }
 
+    // Calls ViceHook's blockGameInput(mask) if available (1 = VH_BLOCK_KEYBOARD, 2 = VH_BLOCK_PAD_NAV).
+    void blockViceHookInput(uint32_t mask) const {
+#if !defined(OSTIM_GAMEPAD_TEST_ONLY) && !defined(OSTIM_PENGVIN)
+        if (vhBlockGameInput_ && mask != 0u) {
+            vhBlockGameInput_(mask);
+        }
+#else
+        (void)mask;
+#endif
+    }
+
     // Calls ViceHook's blockGameInput(VH_BLOCK_PAD_NAV) if available.
     void blockViceHookPadNav() const {
-#if !defined(OSTIM_GAMEPAD_TEST_ONLY) && !defined(OSTIM_PENGVIN)
-        if (vhBlockGameInput_) {
-            vhBlockGameInput_(2u);  // VH_BLOCK_PAD_NAV
-        }
-#endif
+        blockViceHookInput(2u);  // VH_BLOCK_PAD_NAV
     }
 
     // ---- In-Process Synthetic Injection API (unit tests & programmatic control) ----

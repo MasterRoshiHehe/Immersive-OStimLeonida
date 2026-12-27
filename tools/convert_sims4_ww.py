@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import glob
 import json
@@ -206,6 +207,148 @@ def _build_s4_topo_order() -> List[str]:
 
 
 S4_TOPO_ORDER: List[str] = _build_s4_topo_order()
+
+
+def _unit_q(x: float, y: float, z: float, w: float) -> np.ndarray:
+    q = np.array([x, y, z, w], dtype=np.float64)
+    n = float(np.linalg.norm(q))
+    return q / n if n > 1e-12 else np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+
+
+_SQRT_HALF = math.sqrt(0.5)
+
+# Canonical Sims 4 adult humanoid rig rest-pose local positions (meters, parent bone space)
+# verified against real Sims 4 adult CLIPs across all 57 bones in S4_TOPO_ORDER.
+S4_REST_LOCAL_POS: Dict[str, np.ndarray] = {
+    "b__ROOT__":         np.array([0.0, 0.0, 0.0], dtype=np.float64),
+    "b__ROOT_bind__":    np.array([0.0, 1.01220, 0.0], dtype=np.float64),
+    "b__Pelvis__":       np.array([0.11118, 0.0, 0.0], dtype=np.float64),
+    "b__Spine0__":       np.array([0.11720, 0.0, 0.0], dtype=np.float64),
+    "b__Spine1__":       np.array([0.17925, 0.0, 0.0], dtype=np.float64),
+    "b__Spine2__":       np.array([0.14032, 0.0, 0.0], dtype=np.float64),
+    "b__Neck__":         np.array([0.16005, 0.0, 0.0], dtype=np.float64),
+    "b__Head__":         np.array([0.07500, 0.0, 0.0], dtype=np.float64),
+    "b__L_Clavicle__":   np.array([0.07502, -0.00371, +0.02003], dtype=np.float64),
+    "b__L_UpperArm__":   np.array([0.14000, 0.0, 0.0], dtype=np.float64),
+    "b__L_Forearm__":    np.array([0.32100, 0.0, 0.0], dtype=np.float64),
+    "b__L_Hand__":       np.array([0.28715, 0.0, 0.0], dtype=np.float64),
+    "b__R_Clavicle__":   np.array([0.07502, -0.00371, -0.02003], dtype=np.float64),
+    "b__R_UpperArm__":   np.array([0.14000, 0.0, 0.0], dtype=np.float64),
+    "b__R_Forearm__":    np.array([0.32100, 0.0, 0.0], dtype=np.float64),
+    "b__R_Hand__":       np.array([0.28715, 0.0, 0.0], dtype=np.float64),
+    "b__L_Thigh__":      np.array([0.11100, 0.0, -0.06600], dtype=np.float64),
+    "b__L_Calf__":       np.array([0.48400, 0.0, 0.0], dtype=np.float64),
+    "b__L_Foot__":       np.array([0.41900, 0.0, 0.0], dtype=np.float64),
+    "b__L_Toe__":        np.array([0.15957, 0.0, 0.0], dtype=np.float64),
+    "b__R_Thigh__":      np.array([0.11100, 0.0, +0.06600], dtype=np.float64),
+    "b__R_Calf__":       np.array([0.48400, 0.0, 0.0], dtype=np.float64),
+    "b__R_Foot__":       np.array([0.41900, 0.0, 0.0], dtype=np.float64),
+    "b__R_Toe__":        np.array([0.15957, 0.0, 0.0], dtype=np.float64),
+    "b__CAS_L_Breast__": np.array([0.12782, 0.09190, +0.07400], dtype=np.float64),
+    "b__CAS_R_Breast__": np.array([0.12782, 0.09190, -0.07400], dtype=np.float64),
+    "b__L_Butt__":       np.array([0.11100, -0.10000, -0.06600], dtype=np.float64),
+    "b__R_Butt__":       np.array([0.11100, -0.10000, +0.06600], dtype=np.float64),
+    # Left fingers
+    "b__L_Thumb0__":     np.array([0.01938, +0.00594, -0.02837], dtype=np.float64),
+    "b__L_Thumb1__":     np.array([0.03100, 0.0, 0.0], dtype=np.float64),
+    "b__L_Thumb2__":     np.array([0.03900, 0.0, 0.0], dtype=np.float64),
+    "b__L_Index0__":     np.array([0.07271, +0.00134, -0.03557], dtype=np.float64),
+    "b__L_Index1__":     np.array([0.04400, 0.0, 0.0], dtype=np.float64),
+    "b__L_Index2__":     np.array([0.02500, 0.0, 0.0], dtype=np.float64),
+    "b__L_Mid0__":       np.array([0.07585, -0.00139, -0.01324], dtype=np.float64),
+    "b__L_Mid1__":       np.array([0.04600, 0.0, 0.0], dtype=np.float64),
+    "b__L_Mid2__":       np.array([0.02900, 0.0, 0.0], dtype=np.float64),
+    "b__L_Ring0__":      np.array([0.07536, -0.00140, +0.00882], dtype=np.float64),
+    "b__L_Ring1__":      np.array([0.04400, 0.0, 0.0], dtype=np.float64),
+    "b__L_Ring2__":      np.array([0.02700, 0.0, 0.0], dtype=np.float64),
+    "b__L_Pinky0__":     np.array([0.07040, +0.00048, +0.02765], dtype=np.float64),
+    "b__L_Pinky1__":     np.array([0.04000, 0.0, 0.0], dtype=np.float64),
+    "b__L_Pinky2__":     np.array([0.02200, 0.0, 0.0], dtype=np.float64),
+    # Right fingers (mirrored Z)
+    "b__R_Thumb0__":     np.array([0.01938, +0.00594, +0.02837], dtype=np.float64),
+    "b__R_Thumb1__":     np.array([0.03100, 0.0, 0.0], dtype=np.float64),
+    "b__R_Thumb2__":     np.array([0.03900, 0.0, 0.0], dtype=np.float64),
+    "b__R_Index0__":     np.array([0.07271, +0.00134, +0.03557], dtype=np.float64),
+    "b__R_Index1__":     np.array([0.04400, 0.0, 0.0], dtype=np.float64),
+    "b__R_Index2__":     np.array([0.02500, 0.0, 0.0], dtype=np.float64),
+    "b__R_Mid0__":       np.array([0.07585, -0.00139, +0.01324], dtype=np.float64),
+    "b__R_Mid1__":       np.array([0.04600, 0.0, 0.0], dtype=np.float64),
+    "b__R_Mid2__":       np.array([0.02900, 0.0, 0.0], dtype=np.float64),
+    "b__R_Ring0__":      np.array([0.07536, -0.00140, -0.00882], dtype=np.float64),
+    "b__R_Ring1__":      np.array([0.04400, 0.0, 0.0], dtype=np.float64),
+    "b__R_Ring2__":      np.array([0.02700, 0.0, 0.0], dtype=np.float64),
+    "b__R_Pinky0__":     np.array([0.07040, +0.00048, -0.02765], dtype=np.float64),
+    "b__R_Pinky1__":     np.array([0.04000, 0.0, 0.0], dtype=np.float64),
+    "b__R_Pinky2__":     np.array([0.02200, 0.0, 0.0], dtype=np.float64),
+}
+
+# Canonical Sims 4 adult humanoid rig rest-pose local rotations (xyzw unit quaternions)
+# verified against real Sims 4 standing CLIPs. Critical non-identity bones:
+#   b__ROOT_bind__  = (0.5, 0.5, 0.5, 0.5)   (maps local +X -> +Y Up, +Y -> +Z Fwd, +Z -> +X Left)
+#   b__Pelvis__     = (0, 1, 0, 0)           (180° Y flip so pelvis +X points down toward legs)
+#   b__L/R_Clavicle__ = (0, ∓√½, 0, √½)      (±90° Y so clavicles point outward along ±X Left/Right)
+S4_REST_LOCAL_ROT: Dict[str, np.ndarray] = {
+    "b__ROOT__":         _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__ROOT_bind__":    _unit_q(0.5, 0.5, 0.5, 0.5),
+    "b__Pelvis__":       _unit_q(0.0, 1.0, 0.0, 0.0),
+    "b__Spine0__":       _unit_q(0.0, 0.0, +0.05260, +0.99862),
+    "b__Spine1__":       _unit_q(0.0, 0.0, +0.05105, +0.99870),
+    "b__Spine2__":       _unit_q(0.0, 0.0, -0.11246, +0.99366),
+    "b__Neck__":         _unit_q(0.0, 0.0, +0.31423, +0.94935),
+    "b__Head__":         _unit_q(0.0, 0.0, -0.30568, +0.95214),
+    "b__L_Clavicle__":   _unit_q(0.0, -_SQRT_HALF, 0.0, _SQRT_HALF),
+    "b__L_UpperArm__":   _unit_q(0.0, -0.62648, 0.0, 0.77944),
+    "b__L_Forearm__":    _unit_q(0.0, 0.0, +0.25882, +0.96593),
+    "b__L_Hand__":       _unit_q(+_SQRT_HALF, 0.0, 0.0, _SQRT_HALF),
+    "b__R_Clavicle__":   _unit_q(0.0, +_SQRT_HALF, 0.0, _SQRT_HALF),
+    "b__R_UpperArm__":   _unit_q(0.0, +0.62648, 0.0, 0.77944),
+    "b__R_Forearm__":    _unit_q(0.0, 0.0, +0.25882, +0.96593),
+    "b__R_Hand__":       _unit_q(-_SQRT_HALF, 0.0, 0.0, _SQRT_HALF),
+    "b__L_Thigh__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Calf__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Foot__":       _unit_q(0.0, 0.0, +0.42262, +0.90631),
+    "b__L_Toe__":        _unit_q(0.0, 0.0, +0.38582, +0.92257),
+    "b__R_Thigh__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Calf__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Foot__":       _unit_q(0.0, 0.0, +0.42262, +0.90631),
+    "b__R_Toe__":        _unit_q(0.0, 0.0, +0.38582, +0.92257),
+    "b__CAS_L_Breast__": _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__CAS_R_Breast__": _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Butt__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Butt__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    # Left fingers
+    "b__L_Thumb0__":     _unit_q(+0.45261, +0.29452, +0.02063, +0.84141),
+    "b__L_Thumb1__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Thumb2__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Index0__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Index1__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Index2__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Mid0__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Mid1__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Mid2__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Ring0__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Ring1__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Ring2__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Pinky0__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Pinky1__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__L_Pinky2__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    # Right fingers
+    "b__R_Thumb0__":     _unit_q(-0.45261, -0.29452, +0.02063, +0.84141),
+    "b__R_Thumb1__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Thumb2__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Index0__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Index1__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Index2__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Mid0__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Mid1__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Mid2__":       _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Ring0__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Ring1__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Ring2__":      _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Pinky0__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Pinky1__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+    "b__R_Pinky2__":     _unit_q(0.0, 0.0, 0.0, 1.0),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -391,13 +534,8 @@ class S4Clip:
 
 _DT_S3_10BIT = np.dtype([("t", "<u2"), ("f", "<u2"), ("p", "<u4")])
 _DT_S3_12BIT = np.dtype([("t", "<u2"), ("f", "<u2"), ("u", "<u2", (4,))])
-_DT_S3_NORM8 = np.dtype([("t", "<u2"), ("f", "<u2"), ("b", "u1", (4,))])
-_DT_S3_PAL: Dict[int, np.dtype] = {
-    1: np.dtype([("t", "<u2"), ("f", "<u2"), ("idx", "<u2", (1,)), ("pad", "<u2")]),
-    2: np.dtype([("t", "<u2"), ("f", "<u2"), ("idx", "<u2", (2,))]),
-    3: np.dtype([("t", "<u2"), ("f", "<u2"), ("idx", "<u2", (3,)), ("pad", "<u2")]),
-    4: np.dtype([("t", "<u2"), ("f", "<u2"), ("idx", "<u2", (4,))]),
-}
+_DT_S3_PAL_CACHE: Dict[Tuple[int, int], np.dtype] = {}
+_DT_S3_NORM8_CACHE: Dict[Tuple[int, int], np.dtype] = {}
 _SIGN_BITS: Dict[int, np.ndarray] = {
     k: np.array([1 << i for i in range(k)], dtype=np.uint16)[None, :]
     for k in (1, 2, 3, 4)
@@ -406,6 +544,75 @@ _CONST_TIME_0 = np.array([0.0], dtype=np.float64)
 _CONST_ZERO = {n: np.zeros((1, n), dtype=np.float64) for n in (1, 2, 3, 4)}
 _CONST_ONE = {n: np.ones((1, n), dtype=np.float64) for n in (1, 2, 3, 4)}
 _CONST_QID = np.array([[0.0, 0.0, 0.0, 1.0]], dtype=np.float64)
+_CONST_CTYPES = frozenset(range(9, 18))
+_MAX_CODEC_WARNINGS = 5
+_GLOBAL_WARN_COUNTS: Dict[str, int] = {}
+
+
+def _resolve_frame_stride(
+    min_stride: int,
+    num_frames: int,
+    chan_span: Optional[int],
+    avail_bytes: int,
+) -> int:
+    """Determine exact per-frame byte stride for S3CLIP ctype 1..8 (tightly-packed vs 4-byte-padded)."""
+    padded_stride = (min_stride + 3) & ~3
+    if chan_span is not None and chan_span > 0 and num_frames > 0:
+        est = chan_span // num_frames
+        if est >= padded_stride and num_frames * padded_stride <= avail_bytes:
+            return padded_stride
+        if est >= min_stride and num_frames * est <= avail_bytes:
+            return est
+    if num_frames * padded_stride <= avail_bytes:
+        return padded_stride
+    return min_stride
+
+
+def _get_pal_dtype(cnt: int, stride: int) -> np.dtype:
+    key = (cnt, stride)
+    dt = _DT_S3_PAL_CACHE.get(key)
+    if dt is None:
+        dt = np.dtype({
+            "names": ["t", "f", "idx"],
+            "formats": ["<u2", "<u2", ("<u2", (cnt,))],
+            "offsets": [0, 2, 4],
+            "itemsize": stride,
+        })
+        _DT_S3_PAL_CACHE[key] = dt
+    return dt
+
+
+def _get_norm8_dtype(cnt: int, stride: int) -> np.dtype:
+    key = (cnt, stride)
+    dt = _DT_S3_NORM8_CACHE.get(key)
+    if dt is None:
+        dt = np.dtype({
+            "names": ["t", "f", "b"],
+            "formats": ["<u2", "<u2", ("u1", (cnt,))],
+            "offsets": [0, 2, 4],
+            "itemsize": stride,
+        })
+        _DT_S3_NORM8_CACHE[key] = dt
+    return dt
+
+
+def _emit_codec_warning(
+    kind: str,
+    msg: str,
+    warn_cb: Optional[Callable[[str], None]] = None,
+    warn_counts: Optional[Dict[str, int]] = None,
+) -> None:
+    counts = warn_counts if warn_counts is not None else _GLOBAL_WARN_COUNTS
+    n = counts.get(kind, 0)
+    if n >= _MAX_CODEC_WARNINGS:
+        return
+    counts[kind] = n + 1
+    suffix = " (further warnings of this type suppressed)" if n + 1 == _MAX_CODEC_WARNINGS else ""
+    full = f"[Sims4-WW] Warning: {msg}{suffix}"
+    if warn_cb is not None:
+        warn_cb(full)
+    else:
+        print(full, file=sys.stderr, flush=True)
 
 
 def _decode_s3clip_channel(
@@ -418,6 +625,10 @@ def _decode_s3clip_channel(
     ctype: int,
     palette: np.ndarray,
     tick_length: float,
+    chan_span: Optional[int] = None,
+    warn_cb: Optional[Callable[[str], None]] = None,
+    warn_counts: Optional[Dict[str, int]] = None,
+    clip_name: str = "",
 ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     """Decode one S3CLIP channel into (times_sec, values_array)."""
     # Constant channel types (width = 0)
@@ -432,11 +643,17 @@ def _decode_s3clip_channel(
         return None
 
     pos = s3_off + data_off
+    avail = len(buf) - pos
+    if pos < 0 or avail <= 0:
+        return None
 
-    # Palette-indexed F1..F4 (width=2) — vectorized
+    # Palette-indexed F1..F4 (width=2) — vectorized, supports tightly-packed & 4-byte-padded frames
     if ctype in (1, 2, 3, 4):
         cnt = ctype
-        raw_arr = np.frombuffer(buf, dtype=_DT_S3_PAL[cnt], count=num_frames, offset=pos)
+        stride = _resolve_frame_stride(4 + 2 * cnt, num_frames, chan_span, avail)
+        if num_frames * stride > avail:
+            return None
+        raw_arr = np.frombuffer(buf, dtype=_get_pal_dtype(cnt, stride), count=num_frames, offset=pos)
         times = raw_arr["t"].astype(np.float64) * tick_length
         idx = raw_arr["idx"]
         plen = len(palette)
@@ -445,13 +662,18 @@ def _decode_s3clip_channel(
         else:
             u = np.zeros((num_frames, cnt), dtype=np.float64)
         fl = raw_arr["f"][:, None]
-        u = np.where((fl & _SIGN_BITS[cnt]) != 0, -u, u) * scale_v + offset_v
+        u = np.where((fl & _SIGN_BITS[cnt]) != 0, -u, u)
+        if abs(scale_v) > 1e-6:
+            u = u * scale_v + offset_v
         return times, u
 
-    # 8-bit normalized F1..F4_Normalized (width=1) — vectorized
+    # 8-bit normalized F1..F4_Normalized (width=1) — vectorized, supports tightly-packed & 4-byte-padded frames
     if ctype in (5, 6, 7, 8):
         cnt = ctype - 4
-        raw_arr = np.frombuffer(buf, dtype=_DT_S3_NORM8, count=num_frames, offset=pos)
+        stride = _resolve_frame_stride(4 + cnt, num_frames, chan_span, avail)
+        if num_frames * stride > avail:
+            return None
+        raw_arr = np.frombuffer(buf, dtype=_get_norm8_dtype(cnt, stride), count=num_frames, offset=pos)
         times = raw_arr["t"].astype(np.float64) * tick_length
         u = raw_arr["b"][:, :cnt].astype(np.float64) * (1.0 / 255.0)
         fl = raw_arr["f"][:, None]
@@ -460,6 +682,8 @@ def _decode_s3clip_channel(
 
     # 10-bit packed F3_HighPrecisionNormalized (ctype=18)
     if ctype == 18:
+        if num_frames * _DT_S3_10BIT.itemsize > avail:
+            return None
         raw_arr = np.frombuffer(buf, dtype=_DT_S3_10BIT, count=num_frames, offset=pos)
         times = raw_arr["t"].astype(np.float64) * tick_length
         fl = raw_arr["f"]
@@ -475,6 +699,8 @@ def _decode_s3clip_channel(
 
     # 10-bit packed quaternions: ctype=19 (F4_HighPrecisionNormalized_Quaternion) & ctype=21 (F3_HighPrecisionNormalized_Quaternion)
     if ctype in (19, 21):
+        if num_frames * _DT_S3_10BIT.itemsize > avail:
+            return None
         raw_arr = np.frombuffer(buf, dtype=_DT_S3_10BIT, count=num_frames, offset=pos)
         times = raw_arr["t"].astype(np.float64) * tick_length
         fl = raw_arr["f"]
@@ -483,20 +709,21 @@ def _decode_s3clip_channel(
         u0 = (pk & 0x3FF).astype(np.float64) * inv1023
         u1 = ((pk >> 10) & 0x3FF).astype(np.float64) * inv1023
         u2 = ((pk >> 20) & 0x3FF).astype(np.float64) * inv1023
-        if ctype == 19:
-            u0 = np.where((fl & 1) != 0, -u0, u0) * scale_v + offset_v
-            u1 = np.where((fl & 2) != 0, -u1, u1) * scale_v + offset_v
-            u2 = np.where((fl & 4) != 0, -u2, u2) * scale_v + offset_v
-        else:
-            u0 = np.where((fl & 1) != 0, -u0, u0)
-            u1 = np.where((fl & 2) != 0, -u1, u1)
-            u2 = np.where((fl & 4) != 0, -u2, u2)
+        u0 = np.where((fl & 1) != 0, -u0, u0)
+        u1 = np.where((fl & 2) != 0, -u1, u1)
+        u2 = np.where((fl & 4) != 0, -u2, u2)
+        if ctype == 19 or (abs(scale_v) > 1e-6 and (abs(scale_v - 1.0) > 1e-6 or abs(offset_v) > 1e-6)):
+            u0 = u0 * scale_v + offset_v
+            u1 = u1 * scale_v + offset_v
+            u2 = u2 * scale_v + offset_v
         w = np.sqrt(np.maximum(0.0, 1.0 - (u0 * u0 + u1 * u1 + u2 * u2)))
         w = np.where((fl & 8) != 0, -w, w)
         return times, ow.normalize_quats(np.stack([u0, u1, u2, w], axis=-1))
 
     # 12-bit stored in 4x u16: ctype=20 (F4_SuperHighPrecision_Quaternion)
     if ctype == 20:
+        if num_frames * _DT_S3_12BIT.itemsize > avail:
+            return None
         raw_arr = np.frombuffer(buf, dtype=_DT_S3_12BIT, count=num_frames, offset=pos)
         times = raw_arr["t"].astype(np.float64) * tick_length
         fl = raw_arr["f"][:, None]
@@ -504,6 +731,12 @@ def _decode_s3clip_channel(
         u = np.where((fl & _SIGN_BITS[4]) != 0, -u, u) * scale_v + offset_v
         return times, ow.normalize_quats(u)
 
+    _emit_codec_warning(
+        "ctype",
+        f"unhandled S3CLIP channel ctype={ctype} in clip '{clip_name or '?'}'",
+        warn_cb=warn_cb,
+        warn_counts=warn_counts,
+    )
     return None
 
 
@@ -524,7 +757,13 @@ def extract_s4_clip_name(payload: bytes) -> str:
     return payload[start:nm_end].decode("utf-8", "replace")
 
 
-def parse_s4_clip_resource(instance: int, payload: bytes) -> Optional[S4Clip]:
+def parse_s4_clip_resource(
+    instance: int,
+    payload: bytes,
+    *,
+    warn_cb: Optional[Callable[[str], None]] = None,
+    warn_counts: Optional[Dict[str, int]] = None,
+) -> Optional[S4Clip]:
     """Parse a Sims 4 ClipResource (0x6B20C4F3) payload."""
     if len(payload) < 48:
         return None
@@ -541,7 +780,7 @@ def parse_s4_clip_resource(instance: int, payload: bytes) -> Optional[S4Clip]:
         iq /= np.linalg.norm(iq)
 
     (
-        _tok, _s3ver, _s3flg, tick_len, num_ticks, _pad,
+        _tok, _s3ver, s3flg, tick_len, num_ticks, _pad,
         ch_count, pal_size, ch_off, pal_off, nm_off, src_off,
     ) = struct.unpack_from("<8sIIfHHIIIIII", payload, s3_off)
 
@@ -554,6 +793,14 @@ def parse_s4_clip_resource(instance: int, payload: bytes) -> Optional[S4Clip]:
     src_end = payload.find(b"\x00", s3_off + src_off)
     clip_name = payload[s3_off + nm_off:nm_end].decode("utf-8", "replace") if nm_end >= 0 else ""
     src_asset = payload[s3_off + src_off:src_end].decode("utf-8", "replace") if src_end >= 0 else ""
+
+    if s3flg != 0:
+        _emit_codec_warning(
+            "s3flg",
+            f"non-zero S3CLIP flags=0x{s3flg:X} in clip '{clip_name or f'0x{instance:016X}'}'",
+            warn_cb=warn_cb,
+            warn_counts=warn_counts,
+        )
 
     if pal_size > 0:
         palette = np.frombuffer(payload, dtype="<f4", count=pal_size, offset=s3_off + pal_off)
@@ -571,16 +818,39 @@ def parse_s4_clip_resource(instance: int, payload: bytes) -> Optional[S4Clip]:
         initial_offset_t=it,
     )
 
-    for ci in range(ch_count):
-        doff, target, off_v, scl_v, nfr, ctype, sub = struct.unpack_from(
-            "<IIffHBB", payload, s3_off + ch_off + ci * 20
-        )
+    chan_headers = [
+        struct.unpack_from("<IIffHBB", payload, s3_off + ch_off + ci * 20)
+        for ci in range(ch_count)
+    ]
+    # Sorted byte-offset boundaries to compute exact per-channel byte spans for ctype 1..8
+    s3_len = len(payload) - s3_off
+    boundary_set = {s3_len}
+    for b_off in (pal_off, nm_off, src_off):
+        if 0 < b_off < s3_len:
+            boundary_set.add(b_off)
+    for doff, _target, _off_v, _scl_v, nfr, ctype, _sub in chan_headers:
+        if nfr > 0 and ctype not in _CONST_CTYPES and 0 < doff < s3_len:
+            boundary_set.add(doff)
+    boundaries = sorted(boundary_set)
+
+    for doff, target, off_v, scl_v, nfr, ctype, sub in chan_headers:
         bname = S4_HASH_TO_BONE.get(target)
         if bname is None:
             continue
         if sub not in (1, 2):  # 1 = Translation, 2 = Orientation
             continue
-        decoded = _decode_s3clip_channel(payload, s3_off, doff, off_v, scl_v, nfr, ctype, palette, tick_len)
+        chan_span: Optional[int] = None
+        if nfr > 0 and ctype in (1, 2, 3, 4, 5, 6, 7, 8):
+            bi = bisect_right(boundaries, doff)
+            if bi < len(boundaries):
+                chan_span = boundaries[bi] - doff
+        decoded = _decode_s3clip_channel(
+            payload, s3_off, doff, off_v, scl_v, nfr, ctype, palette, tick_len,
+            chan_span=chan_span,
+            warn_cb=warn_cb,
+            warn_counts=warn_counts,
+            clip_name=clip_name,
+        )
         if decoded is None:
             continue
         t_arr, v_arr = decoded
@@ -599,6 +869,9 @@ def parse_s4_clip_resource(instance: int, payload: bytes) -> Optional[S4Clip]:
 def evaluate_s4_clip_to_ostim(
     clip: S4Clip,
     sample_times: np.ndarray,
+    *,
+    actor_offset_xyz: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    actor_facing_deg: float = 0.0,
 ) -> Dict[str, Any]:
     """Evaluate a Sims 4 S4Clip at uniform `sample_times` into OStimGTA character space.
 
@@ -610,7 +883,8 @@ def evaluate_s4_clip_to_ostim(
     """
     F = len(sample_times)
 
-    # 1. Resample all available bone local tracks onto uniform sample_times
+    # 1. Resample all available bone local tracks onto uniform sample_times, falling back
+    #    to canonical Sims 4 adult rig rest-pose transforms for absent bones.
     lpos: Dict[str, np.ndarray] = {}
     lrot: Dict[str, np.ndarray] = {}
     for b in S4_TOPO_ORDER:
@@ -618,14 +892,12 @@ def evaluate_s4_clip_to_ostim(
             kt, kv = clip.pos_tracks[b]
             lpos[b] = rt.resample_vec3_track(kt, kv, sample_times)
         else:
-            lpos[b] = np.zeros((F, 3), dtype=np.float64)
+            lpos[b] = np.broadcast_to(S4_REST_LOCAL_POS[b], (F, 3)).copy()
         if b in clip.rot_tracks:
             kt, kq = clip.rot_tracks[b]
             lrot[b] = rt.resample_quat_track(kt, kq, sample_times)
         else:
-            q_id = np.zeros((F, 4), dtype=np.float64)
-            q_id[:, 3] = 1.0
-            lrot[b] = q_id
+            lrot[b] = np.broadcast_to(S4_REST_LOCAL_ROT[b], (F, 4)).copy()
 
     # Apply ClipResource initial offset to b__ROOT__ if present
     if np.linalg.norm(clip.initial_offset_t) > 1e-6:
@@ -635,6 +907,16 @@ def evaluate_s4_clip_to_ostim(
             np.broadcast_to(clip.initial_offset_q, (F, 4)),
             lrot["b__ROOT__"],
         )
+
+    # Apply per-actor WickedWhims facing rotation (yaw around Sims 4 +Y Up) and position offset
+    if abs(actor_facing_deg) > 1e-6:
+        half_rad = 0.5 * math.radians(actor_facing_deg)
+        q_yaw = np.array([0.0, math.sin(half_rad), 0.0, math.cos(half_rad)], dtype=np.float64)
+        q_yaw_b = np.broadcast_to(q_yaw, (F, 4))
+        lrot["b__ROOT__"] = rt.qmul(q_yaw_b, lrot["b__ROOT__"])
+        lpos["b__ROOT__"] = rt.qrot(q_yaw_b, lpos["b__ROOT__"])
+    if any(abs(c) > 1e-6 for c in actor_offset_xyz):
+        lpos["b__ROOT__"] = lpos["b__ROOT__"] + np.array(actor_offset_xyz, dtype=np.float64)[None, :]
 
     # 2. Vectorized FK in Sims 4 space (unit * unit stays unit; final q_d is normalized below)
     wpos_s4: Dict[str, np.ndarray] = {}
@@ -652,7 +934,7 @@ def evaluate_s4_clip_to_ostim(
     wpos_o = {b: p @ C_S4_TO_OSTIM.T for b, p in wpos_s4.items()}
 
     # Use anatomical hip-joint midpoint as pelvis rootPos (matches Skyrim PELVIS within ~1 cm!)
-    if "b__L_Thigh__" in clip.pos_tracks and "b__R_Thigh__" in clip.pos_tracks:
+    if "b__L_Thigh__" in wpos_o and "b__R_Thigh__" in wpos_o:
         pelvis_pos = 0.5 * (wpos_o["b__L_Thigh__"] + wpos_o["b__R_Thigh__"])
     else:
         pelvis_pos = wpos_o["b__Pelvis__"].copy()
@@ -838,7 +1120,11 @@ def parse_ww_xml(xml_bytes: bytes, stbl: Dict[int, str]) -> List[WWAnimDef]:
                     ox = float(_xml_text(ac, "animation_x_offset") or "0")
                     oy = float(_xml_text(ac, "animation_y_offset") or "0")
                     oz = float(_xml_text(ac, "animation_z_offset") or "0")
-                    ofacing = float(_xml_text(ac, "animation_facing_offset") or "0")
+                    ofacing = float(
+                        _xml_text(ac, "animation_angle_offset")
+                        or _xml_text(ac, "animation_facing_offset")
+                        or "0"
+                    )
                 except ValueError:
                     ox, oy, oz, ofacing = 0.0, 0.0, 0.0, 0.0
                 inter: List[Tuple[int, str, str, bool]] = []
@@ -1044,19 +1330,23 @@ def _ww_convert_batch(
         float,
         set[str],
     ],
-) -> Tuple[List[Tuple[int, str, Dict[str, Any], Dict[str, Dict[str, Any]]]], int]:
+) -> Tuple[List[Tuple[int, str, Dict[str, Any], Dict[str, Dict[str, Any]]]], int, List[str]]:
     """Top-level picklable worker: decodes raw S4 CLIPs, runs FK, and writes .oanim files for a batch."""
     items, anim_dir, pack_name, fps, valid_actions = batch_args
     clip_cache: Dict[int, Optional[S4Clip]] = {}
     out_results: List[Tuple[int, str, Dict[str, Any], Dict[str, Dict[str, Any]]]] = []
     skipped = 0
+    batch_warnings: List[str] = []
+    warn_counts: Dict[str, int] = {}
 
     for order_idx, scene_id, anim, raw_actor_clips in items:
         actor_clips: List[S4Clip] = []
         missing = False
         for inst, raw_bytes in raw_actor_clips:
             if inst not in clip_cache:
-                clip_cache[inst] = parse_s4_clip_resource(inst, raw_bytes)
+                clip_cache[inst] = parse_s4_clip_resource(
+                    inst, raw_bytes, warn_cb=batch_warnings.append, warn_counts=warn_counts
+                )
             c = clip_cache[inst]
             if c is None or not c.rot_tracks:
                 missing = True
@@ -1076,7 +1366,15 @@ def _ww_convert_batch(
         num_frames = num_intervals + 1
         sample_times = np.linspace(0.0, duration, num_frames, dtype=np.float64)
 
-        evals = [evaluate_s4_clip_to_ostim(c, sample_times) for c in actor_clips]
+        evals = [
+            evaluate_s4_clip_to_ostim(
+                c,
+                sample_times,
+                actor_offset_xyz=ac_def.offset_xyz,
+                actor_facing_deg=ac_def.facing_deg,
+            )
+            for ac_def, c in zip(anim.actors, actor_clips)
+        ]
 
         furn = _ww_location_to_ostim_furniture(anim.locations)
         pelvis_list = [ev["pelvis_pos"] for ev in evals]
@@ -1169,7 +1467,7 @@ def _ww_convert_batch(
 
         out_results.append((order_idx, scene_id, scene_obj, local_clips))
 
-    return out_results, skipped
+    return out_results, skipped, batch_warnings
 
 
 def convert_ww_packages(
@@ -1299,9 +1597,19 @@ def convert_ww_packages(
     done_count = 0
     last_log_bucket = 0
     all_results: List[Tuple[int, str, Dict[str, Any], Dict[str, Dict[str, Any]]]] = []
+    pkg_warnings_emitted = 0
 
-    def _on_batch_done(batch_res: List[Tuple[int, str, Dict[str, Any], Dict[str, Dict[str, Any]]]], batch_skip: int, batch_n: int) -> None:
-        nonlocal done_count, last_log_bucket, skipped
+    def _on_batch_done(
+        batch_res: List[Tuple[int, str, Dict[str, Any], Dict[str, Dict[str, Any]]]],
+        batch_skip: int,
+        batch_n: int,
+        batch_warns: Sequence[str] = (),
+    ) -> None:
+        nonlocal done_count, last_log_bucket, skipped, pkg_warnings_emitted
+        for wm in batch_warns:
+            if pkg_warnings_emitted < _MAX_CODEC_WARNINGS * 2:
+                log(wm)
+                pkg_warnings_emitted += 1
         all_results.extend(batch_res)
         skipped += batch_skip
         done_count += batch_n
@@ -1337,8 +1645,8 @@ def convert_ww_packages(
                             f_rem.cancel()
                         import convert_ostim as _co
                         raise _co.ConversionCancelled("Conversion cancelled by user")
-                    b_res, b_skip = fut.result()
-                    _on_batch_done(b_res, b_skip, fut_to_n[fut])
+                    b_res, b_skip, b_warns = fut.result()
+                    _on_batch_done(b_res, b_skip, fut_to_n[fut], b_warns)
             ran_parallel = True
         except (RuntimeError, OSError, BrokenPipeError) as exc:
             log(f"[Sims4-WW] Parallel worker fallback to single-process ({exc})")
@@ -1351,8 +1659,8 @@ def convert_ww_packages(
             if cancel_event is not None and cancel_event.is_set():
                 import convert_ostim as _co
                 raise _co.ConversionCancelled("Conversion cancelled by user")
-            b_res, b_skip = _ww_convert_batch((b, anim_dir, pack_name, fps, valid_actions))
-            _on_batch_done(b_res, b_skip, len(b))
+            b_res, b_skip, b_warns = _ww_convert_batch((b, anim_dir, pack_name, fps, valid_actions))
+            _on_batch_done(b_res, b_skip, len(b), b_warns)
 
     all_results.sort(key=lambda x: x[0])
     new_manifest_clips: Dict[str, Dict[str, Any]] = {}

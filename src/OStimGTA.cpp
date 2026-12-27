@@ -1951,7 +1951,7 @@ static void collectNearbyWorldBlipHandlesSeh(uintptr_t gameBase, const Vector3& 
 static void suppressNearbyWorldBlipsForScene(const Vector3& center) {
     if (!g_hiddenWorldBlips.empty()) return;
     if (!nativeExists(nid::BLIP_ADD_MODIFIER) || !nativeExists(nid::BLIP_REMOVE_MODIFIER)) return;
-    if (addr::g_resolution.decision != addr::Decision::KnownBuild) return;
+    if (!addr::g_resolution.isKnownLayout()) return;
     const uintptr_t gameBase = reinterpret_cast<uintptr_t>(getGameBase());
     if (!gameBase) return;
 
@@ -4603,20 +4603,30 @@ static void tickGamepad(uint64_t nowMs) {
     const bool menuOpen = g_ui.isMenuOpen();
     const bool inScene  = g_thread.isActive();
 
+    // ---- 1. Suppress conflicting GTA native & launcher-layer controls when OStim UI or FreeCam is active ----
+    // Must run even when no gamepad is connected: under LARP/LMB/VODKA, the layer translates keyboard
+    // keys (e.g. Up Arrow -> DPAD_UP -> in-game phone) unless VH_BLOCK_KEYBOARD (1) is requested each tick.
+    if (menuOpen) {
+        g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
+        if (gf.connected) {
+            nat::disableAllControlActions(0);
+        } else {
+            // Belt-and-suspenders RAGE-level phone suppression (INPUT_PHONE=27, INPUT_CELLPHONE_UP=172)
+            nat::disableControlAction(0, 27, true);
+            nat::disableControlAction(0, 172, true);
+        }
+    } else if (inScene && g_freeCam.isActive()) {
+        g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
+        if (gf.connected) {
+            nat::disableAllControlActions(0);
+        }
+    }
+
     if (!gf.connected) {
         if (cam_hook::isInstalled()) {
             cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
         }
         return;
-    }
-
-    // ---- 1. Suppress conflicting GTA native controls when OStim UI or FreeCam is active ----
-    if (menuOpen) {
-        g_gamepad.blockViceHookPadNav();
-        nat::disableAllControlActions(0);
-    } else if (inScene && g_freeCam.isActive()) {
-        g_gamepad.blockViceHookPadNav();
-        nat::disableAllControlActions(0);
     }
 
     // ---- 2. Menu Open Chord (default LB+RB; configurable in OStimGTA.ini) ----

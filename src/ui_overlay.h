@@ -459,7 +459,7 @@ enum class UiCommandType : uint8_t {
     LIGHT_SET_AUTO,             // subArg: 0=mode delta, 1=preset delta, 2=intensity delta, 3=range delta, 4=rim delta, 5=toggle crotchFill
     LIGHT_CUSTOM_OP,            // intArg = slot (0..2), subArg: 0=toggle, 1=placeCam, 2=snapFace, 3=snapCenter, 4=preset delta, 5=intensity delta, 6=range delta, 7=resetAll
     // Per-slot undressing & saveable type-based presets
-    TOGGLE_CLOTH_SLOT,          // intArg = actorSlot, intValue = ClothSlot (0..8)
+    TOGGLE_CLOTH_SLOT,          // intArg = actorSlot, intValue = ClothSlot (0..9)
     APPLY_UNDRESS_PRESET,       // intArg = actorSlot, intValue = presetIdx
     SAVE_UNDRESS_PRESET,        // intArg = actorSlot
     DELETE_UNDRESS_PRESET,      // intValue = presetIdx
@@ -2088,7 +2088,7 @@ private:
         if (wardrobeActorIdx_ >= actorCount) wardrobeActorIdx_ = 0;
 
         const int presetCount = static_cast<int>(view_.undressPresets.size());
-        // Tab 0 (Slots): Row 0 = Actor selector, Rows 1..9 = 9 ClothSlots
+        // Tab 0 (Slots): Row 0 = Actor selector, Rows 1..10 = 10 ClothSlots
         // Tab 1 (Presets): Row 0 = Actor selector, Row 1 = Save current as preset, Rows 2.. = presets
         const int totalRows = (wardrobeTab_ == 0) ? (1 + vsu::kClothSlotCount) : (2 + presetCount);
 
@@ -5971,6 +5971,24 @@ private:
                  x + 0.010f, fy + 0.007f, 0.0108f, col::kTextDim, 0);
     }
 
+    static const char* clothSlotLabel(vsu::ClothSlot sl) {
+        using i18n::Str;
+        using i18n::tr;
+        switch (sl) {
+            case vsu::ClothSlot::Headgear:   return tr(Str::SlotHeadgear);
+            case vsu::ClothSlot::OuterUpper: return tr(Str::SlotOuterUpper);
+            case vsu::ClothSlot::Hands:      return tr(Str::SlotHands);
+            case vsu::ClothSlot::BodyGear:   return tr(Str::SlotBodyGear);
+            case vsu::ClothSlot::MidUpper:   return tr(Str::SlotMidUpper);
+            case vsu::ClothSlot::MidLower:   return tr(Str::SlotMidLower);
+            case vsu::ClothSlot::Shoes:      return tr(Str::SlotShoes);
+            case vsu::ClothSlot::Socks:      return tr(Str::SlotSocks);
+            case vsu::ClothSlot::UnderUpper: return tr(Str::SlotUnderUpper);
+            case vsu::ClothSlot::UnderLower: return tr(Str::SlotUnderLower);
+            default:                         return "";
+        }
+    }
+
     void drawWardrobeMenu(const UiViewState& st, int cursor, int scroll, int tab, int actorIdx) {
         const bool ru = (i18n::getLang() == i18n::Lang::RU);
         const int actorCount = static_cast<int>(st.actors.size());
@@ -6042,7 +6060,7 @@ private:
             } else if (tab == 0) {
                 const auto sl = static_cast<vsu::ClothSlot>(idx - 1);
                 const uint16_t bit = vsu::slotBit(sl);
-                lbl = vsu::clothSlotDisplayName(sl, ru);
+                lbl = clothSlotLabel(sl);
                 if (wornMask & bit) {
                     val = ru ? "[Надето] → Снять" : "[Worn] → Strip";
                     vc  = col::kAccentGreen;

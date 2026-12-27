@@ -597,11 +597,13 @@ private:
         static constexpr uint32_t kMaxEv = 32;
         ClDepthEvent       events[kMaxEv]{};
 
-        // Pre-DoF PostFX seam detection (e.g., RAGE9 CL[12]: bbW x bbH R16G16B16A16_FLOAT RT->GENERIC_READ + half-res DoF / quarter-res Bloom!)
+        // Pre-DoF PostFX seam detection (e.g., RAGE9 CL[12]: bbW x bbH R16G16B16A16_FLOAT RT/UAV->GENERIC_READ + half-res DoF / quarter-res Bloom!)
         ID3D12Resource*    preDofHdrRes      = nullptr;
         UINT64             preDofHdrW        = 0;
         UINT               preDofHdrH        = 0;
         DXGI_FORMAT        preDofHdrFmt      = DXGI_FORMAT_UNKNOWN;
+        uint32_t           preDofHdrEntryLay = kEnhLayRenderTarget;
+        bool               preDofHdrFullSwap = false;
         bool               hasPostFxBarriers = false;
 
         // Track ALL transitions on render-res & display-res HDR RTs (e.g. 1280x720 scene720 & 1920x1080 hdrA):
@@ -664,6 +666,7 @@ private:
         recentHdrHead_ = 0;
         lastTier1SceneRT_.store(nullptr, std::memory_order_release);
         lastTier1SceneSeq_.store(0, std::memory_order_release);
+        lastTier3Seq_.store(0, std::memory_order_release);
         lastDrawnRtSeq_.store(0, std::memory_order_release);
         drawnInDofCycle_.store(false, std::memory_order_release);
         activeVpW_.store(0.0f, std::memory_order_release);
@@ -850,13 +853,24 @@ private:
                 slot->hdrEvDofMask[idx]        = m;
             }
         }
-        // Flag PostFX Bloom CL candidate (Tier 2 fallback: full swapchain-sized hdrA entering in RT (2) -> READ)
-        if (isFullSwapSize && !touchedBeforeInCl && !slot->preDofHdrRes &&
-            layBefore == kEnhLayRenderTarget && isReadableAfter) {
-            slot->preDofHdrRes = hdrRes;
-            slot->preDofHdrW   = w;
-            slot->preDofHdrH   = h;
-            slot->preDofHdrFmt = fmt;
+        // Flag PostFX Bloom CL candidate (Tier 2 fallback: HDR RT entering in RT(2) or UAV(3) -> READ).
+        // Prefer full-swapchain-sized R16G16B16A16_FLOAT over render-res or R11G11B10_FLOAT candidates.
+        if (!touchedBeforeInCl && isWriteToRead &&
+            (layBefore == kEnhLayRenderTarget || layBefore == kEnhLayUAV)) {
+            const bool betterCand =
+                (!slot->preDofHdrRes) ||
+                (isFullSwapSize && !slot->preDofHdrFullSwap) ||
+                (isFullSwapSize == slot->preDofHdrFullSwap &&
+                 fmt == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+                 slot->preDofHdrFmt != DXGI_FORMAT_R16G16B16A16_FLOAT);
+            if (betterCand) {
+                slot->preDofHdrRes      = hdrRes;
+                slot->preDofHdrW        = w;
+                slot->preDofHdrH        = h;
+                slot->preDofHdrFmt      = fmt;
+                slot->preDofHdrEntryLay = layBefore;
+                slot->preDofHdrFullSwap = isFullSwapSize;
+            }
         }
         clSpin_.unlock();
     }
@@ -874,23 +888,22 @@ private:
         return res;
     }
 
-    void markClPostFxSignal(ID3D12CommandList* cl, UINT64 texW, UINT texH, UINT16 mips) {
+    void markClPostFxSignal(ID3D12CommandList* cl, UINT64 texW, UINT texH, UINT16 mips, UINT64 swapW, UINT swapH) {
         clSpin_.lock();
-        for (int i = 0; i < kMaxClTrack; ++i) {
-            if (clKeys_[i] == cl) {
-                auto& s = clTrack_[i];
-                if (s.preDofHdrRes && !s.hasPostFxBarriers) {
-                    const auto dW2 = std::llabs(static_cast<long long>(texW * 2u) - static_cast<long long>(s.preDofHdrW));
-                    const auto dH2 = std::llabs(static_cast<long long>(texH * 2u) - static_cast<long long>(s.preDofHdrH));
-                    const auto dW4 = std::llabs(static_cast<long long>(texW * 4u) - static_cast<long long>(s.preDofHdrW));
-                    const auto dH4 = std::llabs(static_cast<long long>(texH * 4u) - static_cast<long long>(s.preDofHdrH));
-                    const bool isHalfDoF  = (dW2 <= 2 && dH2 <= 2);
-                    const bool isQtrBloom = (mips >= 5u && dW4 <= 4 && dH4 <= 4);
-                    if (isHalfDoF || isQtrBloom) {
-                        s.hasPostFxBarriers = true;
-                    }
+        ClTrackEntry* s = getOrAllocClSlotLocked(cl);
+        if (!s->hasPostFxBarriers) {
+            const UINT64 refW = s->preDofHdrRes ? s->preDofHdrW : swapW;
+            const UINT   refH = s->preDofHdrRes ? s->preDofHdrH : swapH;
+            if (refW >= 320u && refH >= 180u) {
+                const auto dW2 = std::llabs(static_cast<long long>(texW * 2u) - static_cast<long long>(refW));
+                const auto dH2 = std::llabs(static_cast<long long>(texH * 2u) - static_cast<long long>(refH));
+                const auto dW4 = std::llabs(static_cast<long long>(texW * 4u) - static_cast<long long>(refW));
+                const auto dH4 = std::llabs(static_cast<long long>(texH * 4u) - static_cast<long long>(refH));
+                const bool isHalfDoF  = (dW2 <= 4 && dH2 <= 4);
+                const bool isQtrBloom = (mips >= 4u && dW4 <= 8 && dH4 <= 8);
+                if (isHalfDoF || isQtrBloom) {
+                    s->hasPostFxBarriers = true;
                 }
-                break;
             }
         }
         clSpin_.unlock();
@@ -1195,57 +1208,204 @@ private:
             clSpin_.unlock();
             return false; // Tier 1 / Tier 1b Pre-DoF is active — never double-draw in PostFX!
         }
+        if (lastHdrDrawSeq_.load(std::memory_order_acquire) == curSeq) {
+            clSpin_.unlock();
+            return false; // Already drew via Tier 2 / Tier 3 this frame!
+        }
 
         UINT bloomIdx = num;
         ID3D12Resource* hdrA = nullptr;
         UINT64 hdrW = 0;
         UINT   hdrH = 0;
         DXGI_FORMAT hdrFmt = DXGI_FORMAT_UNKNOWN;
+        uint32_t hdrEntryLay = kEnhLayRenderTarget;
+        uint64_t hdrRecSeq = 0u;
 
         for (UINT li = 0; li < num; ++li) {
             const ClTrackEntry* e = findClEntryLocked(lists[li]);
             if (e && e->preDofHdrRes && e->hasPostFxBarriers) {
-                bloomIdx = li;
-                hdrA     = e->preDofHdrRes;
-                hdrW     = e->preDofHdrW;
-                hdrH     = e->preDofHdrH;
-                hdrFmt   = e->preDofHdrFmt;
+                bloomIdx    = li;
+                hdrA        = e->preDofHdrRes;
+                hdrW        = e->preDofHdrW;
+                hdrH        = e->preDofHdrH;
+                hdrFmt      = e->preDofHdrFmt;
+                hdrEntryLay = e->preDofHdrEntryLay;
+                hdrRecSeq   = e->recordedRtSeq;
                 break;
             }
         }
-        if (!hdrA || bloomIdx >= num) {
+        if (hdrA && bloomIdx < num) {
+            for (int k = static_cast<int>(bloomIdx) - 1; k >= 0; --k) {
+                const ClTrackEntry* s = findClEntryLocked(lists[k]);
+                if (!s) continue;
+                for (uint32_t h = 0; h < s->hdrEvCount; ++h) {
+                    if (s->hdrEvRes[h] == hdrA && s->hdrEvEndedWrite[h] &&
+                        (s->hdrEvLayAfter[h] == kEnhLayGenericRead || s->hdrEvLayAfter[h] == kEnhLayShaderRes)) {
+                        outSplitIdx            = static_cast<UINT>(k + 1);
+                        outHdrRes              = hdrA;
+                        outHdrW                = hdrW;
+                        outHdrH                = hdrH;
+                        outHdrFmt              = hdrFmt;
+                        outExpectedEntryLayout = s->hdrEvLayAfter[h];
+                        outSeamKind            = 2u; // POST-DLSS-FALLBACK
+                        outRecordedRtSeq       = s->recordedRtSeq ? s->recordedRtSeq : hdrRecSeq;
+                        outHasHwEntryProof     = true;
+                        clSpin_.unlock();
+                        return true;
+                    }
+                }
+            }
+
+            outSplitIdx            = bloomIdx;
+            outHdrRes              = hdrA;
+            outHdrW                = hdrW;
+            outHdrH                = hdrH;
+            outHdrFmt              = hdrFmt;
+            outExpectedEntryLayout = hdrEntryLay;
+            outSeamKind            = 3u; // PRE-BLOOM-FALLBACK
+            outRecordedRtSeq       = hdrRecSeq;
+            outHasHwEntryProof     = true;
             clSpin_.unlock();
-            return false;
+            return true;
         }
 
-        for (int k = static_cast<int>(bloomIdx) - 1; k >= 0; --k) {
-            const ClTrackEntry* s = findClEntryLocked(lists[k]);
-            if (!s) continue;
-            for (uint32_t h = 0; h < s->hdrEvCount; ++h) {
-                if (s->hdrEvRes[h] == hdrA && s->hdrEvEndedWrite[h] &&
-                    (s->hdrEvLayAfter[h] == kEnhLayGenericRead || s->hdrEvLayAfter[h] == kEnhLayShaderRes)) {
-                    outSplitIdx            = static_cast<UINT>(k + 1);
-                    outHdrRes              = hdrA;
-                    outHdrW                = hdrW;
-                    outHdrH                = hdrH;
-                    outHdrFmt              = hdrFmt;
-                    outExpectedEntryLayout = s->hdrEvLayAfter[h];
-                    outSeamKind            = 2u; // POST-DLSS-FALLBACK
-                    clSpin_.unlock();
-                    return true;
+        clSpin_.unlock();
+
+        // ---- TIER 3 (DARNER / DOF-OFF GENERIC HDR SCENE RT FALLBACK) ----
+        // Only activates when Tier 1 has been inactive >16 frames AND Tier 2 did not match,
+        // after >=15 direct-exec misses (or once already locked onto Tier 3). Zero impact on VODKA!
+        const bool t1Inactive = (lastT1 == 0u || curSeq < lastT1 || (curSeq - lastT1) > 16u);
+        const bool t3Allowed  = t1Inactive &&
+                                (diagNoSplitTicks_.load(std::memory_order_relaxed) >= 15u ||
+                                 lastTier3Seq_.load(std::memory_order_acquire) > 0u);
+        if (!t3Allowed) return false;
+
+        return findTier3HdrFallback(num, lists, curSeq, outSplitIdx, outHdrRes, outHdrW, outHdrH,
+                                    outHdrFmt, outExpectedEntryLayout, outSeamKind,
+                                    outRecordedRtSeq, outHasHwEntryProof);
+    }
+
+    bool findTier3HdrFallback(UINT num, ID3D12CommandList* const* lists, uint64_t curSeq,
+                              UINT& outSplitIdx, ID3D12Resource*& outHdrRes,
+                              UINT64& outHdrW, UINT& outHdrH, DXGI_FORMAT& outHdrFmt,
+                              uint32_t& outExpectedEntryLayout, uint8_t& outSeamKind,
+                              uint64_t& outRecordedRtSeq, bool& outHasHwEntryProof) {
+        const UINT64 swapW = swapChainW_.load(std::memory_order_relaxed);
+        const UINT   swapH = swapChainH_.load(std::memory_order_relaxed);
+
+        struct ScoredCand {
+            ID3D12Resource* res   = nullptr;
+            int             score = -1;
+        };
+        ScoredCand top[4]{};
+        int topCnt = 0;
+
+        depthSpin_.lock();
+        UINT64 bestDepthW = 0;
+        UINT   bestDepthH = 0;
+        uint32_t bestDepthTr = 0;
+        for (int i = 0; i < depthTableCount_; ++i) {
+            const auto& d = depthTable_[i];
+            if (!d.res || d.lastFrameSeq == 0 || curSeq < d.lastFrameSeq || (curSeq - d.lastFrameSeq) > 12u) continue;
+            if (d.transitionCount >= bestDepthTr) {
+                bestDepthTr = d.transitionCount;
+                bestDepthW  = d.width;
+                bestDepthH  = d.height;
+            }
+        }
+        for (int i = 0; i < hdrTrackCount_; ++i) {
+            const auto& e = hdrTrack_[i];
+            if (!e.res || e.width < 320u || e.height < 180u) continue;
+            if (e.lastSeq == 0 || curSeq < e.lastSeq || (curSeq - e.lastSeq) > 8u) continue;
+            if ((e.seenMask & 0x05u) == 0u) continue; // must have transitioned write(RT/UAV)->read at least once
+
+            int sc = 0;
+            if ((e.seenMask & 0x07u) == 0x07u)      sc += 4000; // full 3->1, 1->2, 2->1 lifecycle (even if split across CLs)
+            else if ((e.seenMask & 0x15u) == 0x15u) sc += 2500; // multi-pass RT + UAV scene color buffer
+            else if ((e.seenMask & 0x06u) == 0x06u) sc += 1500; // read->RT->read composited scene buffer
+            else if ((e.seenMask & 0x04u) != 0u)    sc += 800;  // RT->read
+            else                                    sc += 400;  // UAV->read
+
+            if (e.fmt == DXGI_FORMAT_R16G16B16A16_FLOAT) sc += 1000;
+            else if (e.fmt == DXGI_FORMAT_R11G11B10_FLOAT) sc += 400;
+
+            if (bestDepthW > 0u && e.width == bestDepthW && e.height == bestDepthH) sc += 800;
+            if (swapW > 0u && swapH > 0u &&
+                std::llabs(static_cast<long long>(e.width)  - static_cast<long long>(swapW)) <= 32 &&
+                std::llabs(static_cast<long long>(e.height) - static_cast<long long>(swapH)) <= 32) {
+                sc += 700;
+            }
+            sc += static_cast<int>(std::min<uint32_t>(e.touchCount, 200u));
+
+            int ins = topCnt;
+            if (topCnt < 4) {
+                topCnt++;
+            } else if (sc <= top[3].score) {
+                continue;
+            } else {
+                ins = 3;
+            }
+            while (ins > 0 && sc > top[ins - 1].score) {
+                top[ins] = top[ins - 1];
+                --ins;
+            }
+            top[ins] = {e.res, sc};
+        }
+        depthSpin_.unlock();
+
+        if (topCnt == 0) return false;
+
+        clSpin_.lock();
+        for (int c = 0; c < topCnt; ++c) {
+            ID3D12Resource* cand = top[c].res;
+            // Pass A: inject right BEFORE the last CL in this batch where cand enters in RT(2)/UAV(3) -> READ(1/6)
+            for (int j = static_cast<int>(num) - 1; j >= 0; --j) {
+                const ClTrackEntry* clJ = findClEntryLocked(lists[j]);
+                if (!clJ || clJ->hdrEvCount == 0) continue;
+                for (uint32_t h = 0; h < clJ->hdrEvCount; ++h) {
+                    if (clJ->hdrEvRes[h] == cand &&
+                        (clJ->hdrEvFirstLayBefore[h] == kEnhLayRenderTarget ||
+                         clJ->hdrEvFirstLayBefore[h] == kEnhLayUAV) &&
+                        (clJ->hdrEvDofMask[h] & 0x05u) != 0u) {
+                        outSplitIdx            = static_cast<UINT>(j);
+                        outHdrRes              = cand;
+                        outHdrW                = clJ->hdrEvW[h];
+                        outHdrH                = clJ->hdrEvH[h];
+                        outHdrFmt              = clJ->hdrEvFmt[h];
+                        outExpectedEntryLayout = clJ->hdrEvFirstLayBefore[h];
+                        outSeamKind            = 4u; // HDR-FALLBACK(T3)
+                        outRecordedRtSeq       = clJ->recordedRtSeq;
+                        outHasHwEntryProof     = true;
+                        clSpin_.unlock();
+                        return true;
+                    }
+                }
+            }
+            // Pass B: inject right AFTER the last CL in this batch where cand ended write(RT/UAV)->READ(1/6)
+            for (int j = static_cast<int>(num) - 1; j >= 0; --j) {
+                const ClTrackEntry* clJ = findClEntryLocked(lists[j]);
+                if (!clJ || clJ->hdrEvCount == 0) continue;
+                for (uint32_t h = 0; h < clJ->hdrEvCount; ++h) {
+                    if (clJ->hdrEvRes[h] == cand && clJ->hdrEvEndedWrite[h] &&
+                        (clJ->hdrEvLayAfter[h] == kEnhLayGenericRead ||
+                         clJ->hdrEvLayAfter[h] == kEnhLayShaderRes)) {
+                        outSplitIdx            = static_cast<UINT>(j + 1);
+                        outHdrRes              = cand;
+                        outHdrW                = clJ->hdrEvW[h];
+                        outHdrH                = clJ->hdrEvH[h];
+                        outHdrFmt              = clJ->hdrEvFmt[h];
+                        outExpectedEntryLayout = clJ->hdrEvLayAfter[h];
+                        outSeamKind            = 4u; // HDR-FALLBACK(T3)
+                        outRecordedRtSeq       = clJ->recordedRtSeq;
+                        outHasHwEntryProof     = true;
+                        clSpin_.unlock();
+                        return true;
+                    }
                 }
             }
         }
-
-        outSplitIdx            = bloomIdx;
-        outHdrRes              = hdrA;
-        outHdrW                = hdrW;
-        outHdrH                = hdrH;
-        outHdrFmt              = hdrFmt;
-        outExpectedEntryLayout = kEnhLayRenderTarget;
-        outSeamKind            = 3u; // PRE-BLOOM-FALLBACK
         clSpin_.unlock();
-        return true;
+        return false;
     }
 
     uint32_t queryCommittedHdrLayout(ID3D12Resource* hdrRes) {
@@ -1344,15 +1504,22 @@ private:
                 bool found = false;
                 for (int k = 0; k < hdrTrackCount_; ++k) {
                     if (hdrTrack_[k].res == hResTmp[hi]) {
-                        hdrTrack_[k].layout  = hLayTmp[hi];
-                        hdrTrack_[k].lastSeq = curSeq;
+                        hdrTrack_[k].width      = hWTmp[hi];
+                        hdrTrack_[k].height     = hHTmp[hi];
+                        hdrTrack_[k].fmt        = hFmtTmp[hi];
+                        hdrTrack_[k].layout     = hLayTmp[hi];
+                        hdrTrack_[k].lastSeq    = curSeq;
+                        hdrTrack_[k].touchCount++;
+                        hdrTrack_[k].seenMask  |= hMaskTmp[hi];
                         found = true;
                         break;
                     }
                 }
                 if (!found) {
+                    const HdrLayoutTrack rec{hResTmp[hi], hWTmp[hi], hHTmp[hi], hFmtTmp[hi],
+                                             hLayTmp[hi], curSeq, 1u, hMaskTmp[hi]};
                     if (hdrTrackCount_ < kMaxHdrTrack) {
-                        hdrTrack_[hdrTrackCount_++] = {hResTmp[hi], hLayTmp[hi], curSeq};
+                        hdrTrack_[hdrTrackCount_++] = rec;
                     } else {
                         // LRU eviction (never evict the active locked Pre-DoF sceneRT!)
                         int evictIdx = -1;
@@ -1365,7 +1532,7 @@ private:
                             }
                         }
                         if (evictIdx >= 0) {
-                            hdrTrack_[evictIdx] = {hResTmp[hi], hLayTmp[hi], curSeq};
+                            hdrTrack_[evictIdx] = rec;
                         }
                     }
                 }
@@ -1385,13 +1552,13 @@ private:
                         }
                         bool seenUav = false;
                         bool seenEntry21 = false;
-                        for (uint32_t back = 1u; back <= 6u; ++back) {
+                        for (uint32_t back = 1u; back <= 12u; ++back) {
                             const uint32_t idx = (recentHdrHead_ + kRecentHdrRing - back) % kRecentHdrRing;
                             const auto& prev = recentHdrRing_[idx];
                             for (uint32_t p = 0; p < prev.count; ++p) {
                                 if (prev.res[p] == hResTmp[hi]) {
                                     if ((prev.mask[p] & 0x10u) != 0u) seenUav = true;
-                                    if ((prev.mask[p] & 0x08u) != 0u) seenEntry21 = true;
+                                    if ((prev.mask[p] & 0x0Cu) != 0u) seenEntry21 = true;
                                 }
                             }
                         }
@@ -2661,6 +2828,8 @@ private:
                 else if (seamSubTier == 1u) tier1bDraws_.fetch_add(1u, std::memory_order_relaxed);
                 else if (seamSubTier == 2u) tier1cDraws_.fetch_add(1u, std::memory_order_relaxed);
                 else if (seamSubTier == 3u) tier1dDraws_.fetch_add(1u, std::memory_order_relaxed);
+            } else if (seamKind == 4u) {
+                lastTier3Seq_.store(curSeq, std::memory_order_release);
             }
 
             const uint64_t seamSig = (static_cast<uint64_t>(seamKind) << 56) ^
@@ -2675,7 +2844,8 @@ private:
                                      ? ((seamSubTier == 0u) ? "PRE-DOF-SCENE(T1)"
                                       : ((seamSubTier == 1u) ? "PRE-DOF-SCENE(T1b)"
                                       : ((seamSubTier == 2u) ? "PRE-DOF-SCENE(T1c-UAV)" : "PRE-DOF-SCENE(T1d-DoF)")))
-                                     : ((seamKind == 2u) ? "POST-DLSS-FALLBACK" : "PRE-BLOOM-FALLBACK");
+                                     : ((seamKind == 2u) ? "POST-DLSS-FALLBACK"
+                                      : ((seamKind == 3u) ? "PRE-BLOOM-FALLBACK" : "HDR-FALLBACK(T3)"));
                 char msg[480];
                 std::snprintf(msg, sizeof(msg),
                               "OCumD3D12: v7.24 LINEAR HDR draw active! seam=%s entryLay=%u hdrRT=%p %llux%u(vp=%.0fx%.0f) fmt=%d hasDepth=%d hasAlbedo=%d(%p) split=%u/%u rtRec=%llu cam=(%.2f,%.2f,%.2f) fov=%.1f near=%.3f asp=%.3f(vp=%.3f) sh=(%.5f,%.5f) prims=%d(sweat=%d,cum=%d)",
@@ -2814,7 +2984,7 @@ private:
                         self.hdrDupSeqSkip_.fetch_add(1u, std::memory_order_relaxed);
                     } else {
                         const uint32_t actualLay = self.queryCommittedHdrLayout(hdrRes);
-                        if (actualLay == expectedEntryLay || (seamKind == 1u && hasHwEntryProof)) {
+                        if (actualLay == expectedEntryLay || hasHwEntryProof) {
                             if (actualLay != expectedEntryLay) {
                                 self.hdrSavedLayoutMismatch_.fetch_add(1u, std::memory_order_relaxed);
                                 if (self.savedLayLogCount_.fetch_add(1u, std::memory_order_relaxed) < 2u) {
@@ -2846,22 +3016,16 @@ private:
                         }
                     }
                     // 3. Commit & execute ALL remaining CLs (DoF CL[k] resets drawnInDofCycle_ = false for next frame!)
-                    self.commitExecutedCmdLists(num - splitIdx, lists + splitIdx);
-                    self.origExec_(q, num - splitIdx, lists + splitIdx);
+                    if (splitIdx < num) {
+                        self.commitExecutedCmdLists(num - splitIdx, lists + splitIdx);
+                        self.origExec_(q, num - splitIdx, lists + splitIdx);
+                    }
                     handledSplit = true;
                 } else {
                     if (wantDraw && self.hdrDrawCalls_.load(std::memory_order_relaxed) == 0u) {
                         const uint32_t missN = self.diagNoSplitTicks_.fetch_add(1u, std::memory_order_relaxed);
                         if (missN == 120u) {
-                            char dmsg[256];
-                            std::snprintf(dmsg, sizeof(dmsg),
-                                          "OCumD3D12: [diag] 120 direct execs w/ active prims but 0 HDR draws (isTargetQ=%d lockedRT=%p hdrTrack=%d depthTable=%d num=%u)",
-                                          isTargetQ ? 1 : 0,
-                                          static_cast<void*>(self.lastTier1SceneRT_.load(std::memory_order_relaxed)),
-                                          self.hdrTrackCount_,
-                                          self.knownDepthCount_.load(std::memory_order_relaxed),
-                                          num);
-                            self.log(dmsg);
+                            self.logHdrTrackDiagnostics(isTargetQ, num);
                         }
                     }
                     self.commitExecutedCmdLists(num, lists);
@@ -3096,15 +3260,17 @@ private:
                         if (d.Width == d.Height || d.Width < 320 || d.Height < 180) continue;
 
                         if (isHdrLay && swapW > 0 && swapH > 0 &&
-                            d.Width >= (swapW / 3u) && d.Width <= swapW &&
-                            d.Height >= (swapH / 3u) && d.Height <= swapH &&
+                            d.Width >= (swapW / 3u) && d.Width <= (swapW * 2u) &&
+                            d.Height >= (swapH / 3u) && d.Height <= (swapH * 2u) &&
                             d.MipLevels == 1 && d.DepthOrArraySize == 1 &&
                             (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
                             (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format == DXGI_FORMAT_R11G11B10_FLOAT)) {
                             const auto aspDiff = std::llabs(static_cast<long long>(d.Width * swapH) -
                                                             static_cast<long long>(swapW * d.Height));
                             if (aspDiff <= static_cast<long long>(swapW * 24u)) {
-                                const bool isFullSwap = (d.Width == swapW && d.Height == swapH);
+                                const bool isFullSwap =
+                                    (std::llabs(static_cast<long long>(d.Width)  - static_cast<long long>(swapW)) <= 32 &&
+                                     std::llabs(static_cast<long long>(d.Height) - static_cast<long long>(swapH)) <= 32);
                                 self.recordClHdrTouch(cl, tb.pResource, d.Width, d.Height, d.Format,
                                                       tb.LayoutBefore, tb.LayoutAfter, isFullSwap);
                                 if (isVipSceneRT &&
@@ -3117,9 +3283,9 @@ private:
                                 }
                             }
                         }
-                        if (isPostFxLay &&
+                        if ((isPostFxLay || (isHdrLay && swapW > 32u && swapH > 32u && d.Width + 32u < swapW)) &&
                             (d.Format == DXGI_FORMAT_R11G11B10_FLOAT || d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-                            self.markClPostFxSignal(cl, d.Width, d.Height, d.MipLevels);
+                            self.markClPostFxSignal(cl, d.Width, d.Height, d.MipLevels, swapW, swapH);
                         }
 
                         if ((isDepthLay || isKnownD) &&
@@ -3193,6 +3359,74 @@ private:
         return match;
     }
 
+    void logHdrTrackDiagnostics(bool isTargetQ, UINT num) {
+        const UINT64 swapW = swapChainW_.load(std::memory_order_relaxed);
+        const UINT   swapH = swapChainH_.load(std::memory_order_relaxed);
+        const uint64_t curSeq = frameSeq_.load(std::memory_order_relaxed);
+        ID3D12Resource* lockedRT = lastTier1SceneRT_.load(std::memory_order_relaxed);
+
+        HdrLayoutTrack hSnap[kMaxHdrTrack]{};
+        int hCnt = 0;
+        DepthResInfo dSnap[kMaxKnownDepth]{};
+        int dCnt = 0;
+        depthSpin_.lock();
+        hCnt = hdrTrackCount_;
+        for (int i = 0; i < hCnt; ++i) hSnap[i] = hdrTrack_[i];
+        dCnt = depthTableCount_;
+        for (int i = 0; i < dCnt; ++i) dSnap[i] = depthTable_[i];
+        depthSpin_.unlock();
+
+        char dmsg[320];
+        std::snprintf(dmsg, sizeof(dmsg),
+                      "OCumD3D12: [diag] 120 direct execs w/ active prims but 0 HDR draws (isTargetQ=%d lockedRT=%p hdrTrack=%d depthTable=%d num=%u swap=%llux%u seq=%llu)",
+                      isTargetQ ? 1 : 0, static_cast<void*>(lockedRT),
+                      hCnt, dCnt, num,
+                      static_cast<unsigned long long>(swapW), swapH,
+                      static_cast<unsigned long long>(curSeq));
+        log(dmsg);
+
+        if (hCnt > 0) {
+            std::sort(hSnap, hSnap + hCnt, [](const HdrLayoutTrack& a, const HdrLayoutTrack& b) {
+                if (a.touchCount != b.touchCount) return a.touchCount > b.touchCount;
+                return a.lastSeq > b.lastSeq;
+            });
+            char hbuf[512];
+            int pos = std::snprintf(hbuf, sizeof(hbuf), "OCumD3D12: [diag] top HDR RTs:");
+            const int showH = std::min(hCnt, 6);
+            for (int i = 0; i < showH && pos < static_cast<int>(sizeof(hbuf)) - 72; ++i) {
+                const auto& e = hSnap[i];
+                const uint64_t age = (curSeq >= e.lastSeq) ? (curSeq - e.lastSeq) : 0u;
+                pos += std::snprintf(hbuf + pos, sizeof(hbuf) - static_cast<size_t>(pos),
+                                     " [%d]%llux%u/f%d/n%u/m%02X/l%u/a%llu",
+                                     i, static_cast<unsigned long long>(e.width), e.height,
+                                     static_cast<int>(e.fmt), e.touchCount,
+                                     static_cast<unsigned>(e.seenMask), e.layout,
+                                     static_cast<unsigned long long>(age));
+            }
+            log(hbuf);
+        }
+        if (dCnt > 0) {
+            std::sort(dSnap, dSnap + dCnt, [](const DepthResInfo& a, const DepthResInfo& b) {
+                if (a.lastFrameSeq != b.lastFrameSeq) return a.lastFrameSeq > b.lastFrameSeq;
+                return a.transitionCount > b.transitionCount;
+            });
+            char dbuf[448];
+            int pos = std::snprintf(dbuf, sizeof(dbuf), "OCumD3D12: [diag] top Depth RTs:");
+            const int showD = std::min(dCnt, 4);
+            for (int i = 0; i < showD && pos < static_cast<int>(sizeof(dbuf)) - 72; ++i) {
+                const auto& e = dSnap[i];
+                const uint64_t age = (curSeq >= e.lastFrameSeq) ? (curSeq - e.lastFrameSeq) : 0u;
+                pos += std::snprintf(dbuf + pos, sizeof(dbuf) - static_cast<size_t>(pos),
+                                     " [%d]%llux%u/f%d/e%d/l%u/s%X/a%llu",
+                                     i, static_cast<unsigned long long>(e.width), e.height,
+                                     static_cast<int>(e.rawFmt), e.isEnhanced ? 1 : 0,
+                                     e.lastEnhLayout, static_cast<unsigned>(e.lastState),
+                                     static_cast<unsigned long long>(age));
+            }
+            log(dbuf);
+        }
+    }
+
     void (*logFn_)(const char*) = nullptr;
     PFN_D3D12SerializeRootSignature fnSerializeRS_ = nullptr;
     PFN_D3DCompile                  fnD3DCompile_  = nullptr;
@@ -3244,6 +3478,7 @@ private:
     std::atomic<float>           activeVpW_{0.0f};
     std::atomic<float>           activeVpH_{0.0f};
     std::atomic<uint64_t>        lastTier1SceneSeq_{0};
+    std::atomic<uint64_t>        lastTier3Seq_{0};
     std::atomic<bool>     loggedPassiveSceneRT_{false};
     std::atomic<uint64_t> lastLoggedSeamSig_{0};
     std::atomic<uint32_t> seamLogCount_{0};
@@ -3274,9 +3509,14 @@ private:
 
     // Depth, Albedo & Full-Res HDR Layout tracking state
     struct HdrLayoutTrack {
-        ID3D12Resource* res     = nullptr;
-        uint32_t        layout  = kEnhLayUndefined;
-        uint64_t        lastSeq = 0;
+        ID3D12Resource* res        = nullptr;
+        UINT64          width      = 0;
+        UINT            height     = 0;
+        DXGI_FORMAT     fmt        = DXGI_FORMAT_UNKNOWN;
+        uint32_t        layout     = kEnhLayUndefined;
+        uint64_t        lastSeq    = 0;
+        uint32_t        touchCount = 0;
+        uint8_t         seenMask   = 0; // union of hdrEvDofMask bits (0x01=3->1,0x02=1->2,0x04=2->1,0x08=entry2->1,0x10=1->3)
     };
     static constexpr int         kMaxHdrTrack = 256;
     struct RecentHdrCl {

@@ -280,6 +280,15 @@ inline constexpr uint32_t kUnderLowerCats[] = {
     0x1FA32872u, 0x12E116B2u, 0xDBF778A1u, // swimsuit
 };
 
+inline constexpr uint32_t kShoesCats[] = {
+    0xD7C6BADDu, 0xC694E875u, 0xF861E7CAu, // shoes
+    0x777EC6EFu, 0x2393DFC8u, 0xABDEF141u, // boots
+};
+
+inline constexpr uint32_t kSocksCats[] = {
+    0x7B420F92u, 0x0F8C1911u, 0x6034E61Eu, // socks
+};
+
 inline constexpr uint32_t kFeetCats[] = {
     0xD7C6BADDu, 0xC694E875u, 0xF861E7CAu, // shoes
     0x777EC6EFu, 0x2393DFC8u, 0xABDEF141u, // boots
@@ -695,8 +704,8 @@ inline bool applyResolvedAddresses(const addr::Resolution& r) {
     kRvaEngineLock  = r.rva[addr::EngineLock];
     kRvaLockAcquire = r.rva[addr::LockAcquire];
     kRvaLockRelease = r.rva[addr::LockRelease];
-    kRemoveRva      = r.forFeature(addr::kRemoval, addr::RemoveCategories);
-    kRemoveItemRva  = r.forFeature(addr::kRemoval, addr::RemoveItem);
+    kRemoveRva      = r.rva[addr::RemoveCategories];
+    kRemoveItemRva  = r.rva[addr::RemoveItem];
     kModelRva       = r.forFeature(addr::kDonorPin, addr::ModelInfo);
     kLookRva        = r.forFeature(addr::kDonorPin, addr::DefaultLook);
     kRecordRva      = r.forFeature(addr::kWholeLook, addr::OutfitRecord);
@@ -721,12 +730,24 @@ inline bool initMetaPed() {
 
     uint32_t pe = 0, stamp = 0, imgSize = 0;
     std::memcpy(&pe, reinterpret_cast<const void*>(g_base + 0x3C), 4);
-    if (pe > 0x400 || !readable(g_base + pe, 0x60)) return false;
+    if (pe > 0x1000 || !readable(g_base + pe, 0x60)) return false;
     std::memcpy(&stamp, reinterpret_cast<const void*>(g_base + pe + 8), 4);
     std::memcpy(&imgSize, reinterpret_cast<const void*>(g_base + pe + 0x50), 4);
-    const bool knownBuild = (stamp == kBuildStamp && imgSize == kImageSize);
-    if (!knownBuild && !applyResolvedAddresses(addr::g_resolution)) return false;
-    if (!nativeExists(nid::WEAR_METAPED_PIECE)) return false;
+    const bool knownBuild  = (stamp == kBuildStamp && imgSize == kImageSize);
+    const bool knownLayout = knownBuild || addr::g_resolution.isKnownLayout();
+    if (!knownBuild && !applyResolvedAddresses(addr::g_resolution)) {
+        char logBuf[192];
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[OStimGTA] MetaPed: init skipped (applyResolvedAddresses failed; decision=%d undressOk=%d)",
+                      static_cast<int>(addr::g_resolution.decision),
+                      addr::g_resolution.featureOk(addr::kUndress) ? 1 : 0);
+        logLine(logBuf);
+        return false;
+    }
+    if (!nativeExists(nid::WEAR_METAPED_PIECE)) {
+        logLine("[OStimGTA] MetaPed: init skipped (WEAR_METAPED_PIECE native missing)");
+        return false;
+    }
 
     const bool okCore =
         sameOrDetoured(kResolveRva, kResolveSig, sizeof(kResolveSig)) &&
@@ -734,7 +755,14 @@ inline bool initMetaPed() {
         sameOrDetoured(kKeyRva, kKeySig, sizeof(kKeySig)) &&
         sameOrDetoured(kResidentRva, kResidentSig, sizeof(kResidentSig)) &&
         sameOrDetoured(kRequestRva, kRequestSig, sizeof(kRequestSig));
-    if (!okCore) return false;
+    if (!okCore) {
+        char logBuf[192];
+        std::snprintf(logBuf, sizeof(logBuf),
+                      "[OStimGTA] MetaPed: init skipped (core signature mismatch; knownBuild=%d knownLayout=%d)",
+                      knownBuild ? 1 : 0, knownLayout ? 1 : 0);
+        logLine(logBuf);
+        return false;
+    }
 
     g_canRemove     = sameOrDetoured(kRemoveRva, kRemoveSig, sizeof(kRemoveSig), 10);
     g_canRemoveItem = sameOrDetoured(kRemoveItemRva, kRemoveItemSig, sizeof(kRemoveItemSig));
@@ -746,7 +774,7 @@ inline bool initMetaPed() {
     g_canLookup     = sameOrDetoured(kLookupRva, kLookupSig, sizeof(kLookupSig));
     g_canExpr       = sameOrDetoured(kExprObjRva, kExprObjSig, sizeof(kExprObjSig)) &&
                       sameOrDetoured(kSetExprRva, kSetExprSig, sizeof(kSetExprSig));
-    g_canKind3Req   = knownBuild &&
+    g_canKind3Req   = knownLayout &&
                       sameOrDetoured(kHasKind3Rva, kHasKind3Sig, sizeof(kHasKind3Sig)) &&
                       sameOrDetoured(kPedGenderCompRva, kPedGenderCompSig, sizeof(kPedGenderCompSig)) &&
                       sameOrDetoured(kReqAllocRva, kReqAllocSig, sizeof(kReqAllocSig)) &&
@@ -2908,7 +2936,8 @@ inline int undressPedVsuStage(Ped ped, vsu::UndressStage stage, bool bottomOnly,
         if (fl.stripHeadgear && inList(kHeadgearCats, std::size(kHeadgearCats), x.cat)) take = true;
         if (fl.stripHands && inList(kHandsCats, std::size(kHandsCats), x.cat)) take = true;
         if (fl.stripBodyGear && inList(kBodyGearCats, std::size(kBodyGearCats), x.cat)) take = true;
-        if (fl.stripFeet && inList(kFeetCats, std::size(kFeetCats), x.cat)) take = true;
+        if (fl.stripShoes && inList(kShoesCats, std::size(kShoesCats), x.cat)) take = true;
+        if (fl.stripSocks && inList(kSocksCats, std::size(kSocksCats), x.cat)) take = true;
 
         if (bodySafe) {
             if (fl.stripOuterUpper && inList(kOuterUpperCats, std::size(kOuterUpperCats), x.cat)) take = true;
@@ -3084,7 +3113,8 @@ inline bool categoryToClothSlot(uint32_t cat, vsu::ClothSlot& out) {
     if (inList(kOuterUpperCats, std::size(kOuterUpperCats), cat))  { out = vsu::ClothSlot::OuterUpper; return true; }
     if (inList(kHandsCats, std::size(kHandsCats), cat))            { out = vsu::ClothSlot::Hands;      return true; }
     if (inList(kBodyGearCats, std::size(kBodyGearCats), cat))      { out = vsu::ClothSlot::BodyGear;   return true; }
-    if (inList(kFeetCats, std::size(kFeetCats), cat))              { out = vsu::ClothSlot::Feet;       return true; }
+    if (inList(kShoesCats, std::size(kShoesCats), cat))            { out = vsu::ClothSlot::Shoes;      return true; }
+    if (inList(kSocksCats, std::size(kSocksCats), cat))            { out = vsu::ClothSlot::Socks;      return true; }
     if (inList(kUnderUpperCats, std::size(kUnderUpperCats), cat))  { out = vsu::ClothSlot::UnderUpper; return true; }
     if (inList(kUnderLowerCats, std::size(kUnderLowerCats), cat))  { out = vsu::ClothSlot::UnderLower; return true; }
     if (inList(kMidUpperCats, std::size(kMidUpperCats), cat) ||
@@ -3281,23 +3311,31 @@ inline int applyPedUndressMask(Ped ped, uint16_t targetStripMask, bool applyAnat
         }
     }
 
-    // Restore requested saved items (inner before outer, skip player socks when restoring footwear)
+    // Restore requested saved items (inner before outer, skip player socks when restoring footwear together)
     if (!toRestore.empty() && nat::doesEntityExist(ped)) {
+        // User explicitly restored one or more slots via modular undressing — pause auto-re-strip enforcement
+        // so tickUndressEnforcement() does not immediately strip the restored garment back off.
+        saved.enforceActive = false;
         if (changed > 0) waitPedReadyToRender(ped, 500);
-        static constexpr uint32_t kSockCats[] = { 0x7B420F92u, 0x0F8C1911u, 0x6034E61Eu };
-        static constexpr uint32_t kFootwearCats[] = {
-            0xD7C6BADDu, 0xC694E875u, 0xF861E7CAu,
-            0x777EC6EFu, 0x2393DFC8u, 0xABDEF141u,
-        };
+        std::stable_sort(toRestore.begin(), toRestore.end(),
+                         [](const SavedPieceKey& a, const SavedPieceKey& b) {
+                             const bool aSock = inList(kSocksCats, std::size(kSocksCats), a.cat);
+                             const bool bSock = inList(kSocksCats, std::size(kSocksCats), b.cat);
+                             if (aSock != bSock) return aSock;
+                             const bool aShoe = inList(kShoesCats, std::size(kShoesCats), a.cat);
+                             const bool bShoe = inList(kShoesCats, std::size(kShoesCats), b.cat);
+                             if (aShoe != bShoe) return !aShoe;
+                             return false;
+                         });
         bool restoringFootwear = false;
         for (const auto& sp : toRestore) {
-            if (inList(kFootwearCats, std::size(kFootwearCats), sp.cat)) { restoringFootwear = true; break; }
+            if (inList(kShoesCats, std::size(kShoesCats), sp.cat)) { restoringFootwear = true; break; }
         }
         const bool skipPlayerSocks = restoringFootwear && isPlayer;
         const uint32_t g = (saved.keyGender == 1u) ? 1u : 0u;
         for (const auto& sp : toRestore) {
             if (!nat::doesEntityExist(ped) || !sp.item) continue;
-            if (skipPlayerSocks && inList(kSockCats, std::size(kSockCats), sp.cat)) continue;
+            if (skipPlayerSocks && inList(kSocksCats, std::size(kSocksCats), sp.cat)) continue;
             bool ok = false;
             if (sp.hasKey && sp.keyLo && sp.keyHi) {
                 ok = equipRawPieceKey(ped, sp.keyLo, sp.keyHi, sp.item);
@@ -3435,7 +3473,8 @@ inline void tickUndressEnforcement(bool sceneActive) {
                 if (fl.stripHeadgear && inList(kHeadgearCats, std::size(kHeadgearCats), x.cat)) { ++reappeared; continue; }
                 if (fl.stripHands && inList(kHandsCats, std::size(kHandsCats), x.cat)) { ++reappeared; continue; }
                 if (fl.stripBodyGear && inList(kBodyGearCats, std::size(kBodyGearCats), x.cat)) { ++reappeared; continue; }
-                if (fl.stripFeet && inList(kFeetCats, std::size(kFeetCats), x.cat)) { ++reappeared; continue; }
+                if (fl.stripShoes && inList(kShoesCats, std::size(kShoesCats), x.cat)) { ++reappeared; continue; }
+                if (fl.stripSocks && inList(kSocksCats, std::size(kSocksCats), x.cat)) { ++reappeared; continue; }
                 if (bodySafe) {
                     if (fl.stripOuterUpper && inList(kOuterUpperCats, std::size(kOuterUpperCats), x.cat)) { ++reappeared; continue; }
                     if (fl.stripMidUpper && inList(kMidUpperCats, std::size(kMidUpperCats), x.cat) &&
@@ -3678,21 +3717,16 @@ inline int redressPed(Ped ped) {
     // On player ped (Jason), slip-on footwear originally hides his socks; re-equipping socks via
     // wearMetaPedPiece exposes tall white crew socks over his bare ankles, so skip socks when
     // restoring shoes/boots on the player.
-    static constexpr uint32_t kSockCats[] = { 0x7B420F92u, 0x0F8C1911u, 0x6034E61Eu };
-    static constexpr uint32_t kFootwearCats[] = {
-        0xD7C6BADDu, 0xC694E875u, 0xF861E7CAu, // shoes
-        0x777EC6EFu, 0x2393DFC8u, 0xABDEF141u, // boots
-    };
     bool restoringFootwear = false;
     for (const auto& sp : saved.removedItems) {
-        if (inList(kFootwearCats, std::size(kFootwearCats), sp.cat)) {
+        if (inList(kShoesCats, std::size(kShoesCats), sp.cat)) {
             restoringFootwear = true;
             break;
         }
     }
     const bool skipPlayerSocks = restoringFootwear && nat::isPedAPlayer(ped);
     auto layerPriority = [&](uint32_t cat) -> int {
-        if (inList(kSockCats, std::size(kSockCats), cat)) return 0;
+        if (inList(kSocksCats, std::size(kSocksCats), cat)) return 0;
         if (inList(kUnderLowerCats, std::size(kUnderLowerCats), cat) ||
             inList(kUnderUpperCats, std::size(kUnderUpperCats), cat)) return 1;
         if (inList(kSkinBackedLowerCats, std::size(kSkinBackedLowerCats), cat) ||
@@ -3700,7 +3734,7 @@ inline int redressPed(Ped ped) {
             inList(kSkinBackedFullCats, std::size(kSkinBackedFullCats), cat)) return 2;
         if (inList(kMidLowerCats, std::size(kMidLowerCats), cat) ||
             inList(kMidUpperCats, std::size(kMidUpperCats), cat)) return 3;
-        if (inList(kFeetCats, std::size(kFeetCats), cat)) return 4;  // shoes/boots AFTER socks
+        if (inList(kShoesCats, std::size(kShoesCats), cat)) return 4;  // shoes/boots AFTER socks
         if (inList(kOuterUpperCats, std::size(kOuterUpperCats), cat)) return 5;
         if (inList(kBodyGearCats, std::size(kBodyGearCats), cat)) return 6;
         return 7;
@@ -3725,7 +3759,7 @@ inline int redressPed(Ped ped) {
             addPairs.reserve(saved.removedItems.size());
             for (const auto& sp : saved.removedItems) {
                 if (!sp.item) continue;
-                if (skipPlayerSocks && inList(kSockCats, std::size(kSockCats), sp.cat)) continue;
+                if (skipPlayerSocks && inList(kSocksCats, std::size(kSocksCats), sp.cat)) continue;
                 const uint32_t pk = sp.keyLo ? static_cast<uint32_t>(sp.keyLo >> 32) : kBasePack;
                 addPairs.push_back(ItemPackPair{sp.item, pk ? pk : kBasePack});
             }
@@ -3787,7 +3821,7 @@ inline int redressPed(Ped ped) {
     for (const auto& sp : saved.removedItems) {
         if (!nat::doesEntityExist(ped)) break;
         if (!sp.item) continue;
-        if (skipPlayerSocks && inList(kSockCats, std::size(kSockCats), sp.cat)) continue;
+        if (skipPlayerSocks && inList(kSocksCats, std::size(kSocksCats), sp.cat)) continue;
         if (tryEquipSaved(sp)) ++restored;
         else failedFirstPass.push_back(sp);
     }
@@ -3807,7 +3841,7 @@ inline int redressPed(Ped ped) {
             if (readWorn(ped, postWorn)) {
                 std::vector<uint32_t> sockCatsToStrip;
                 for (const auto& w : postWorn) {
-                    if (inList(kSockCats, std::size(kSockCats), w.cat)) {
+                    if (inList(kSocksCats, std::size(kSocksCats), w.cat)) {
                         sockCatsToStrip.push_back(w.cat);
                     }
                 }
