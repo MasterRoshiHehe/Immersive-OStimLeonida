@@ -1273,6 +1273,7 @@ private:
         FloatDeg,     // e.g. 55°
         FloatRate,    // e.g. 0.35/s
         FloatRawPct,  // 0..100 stored as %, shown as %
+        IntAutoCount, // 0 = Auto, 1..N = explicit integer count
     };
 
     struct SettingItemDesc {
@@ -1334,6 +1335,8 @@ private:
             {Str::SetCumEffects,       SettingKind::Bool,        &OStimConfig::enableCumEffects,        nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetCumDecals,        SettingKind::Bool,        &OStimConfig::enableCumDecals,         nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetCumStrength,      SettingKind::FloatMult,   nullptr, &OStimConfig::cumStrength,             0.0f,  2.0f, 0.1f},
+            {Str::SetCumJetIntensity,  SettingKind::FloatMult,   nullptr, &OStimConfig::cumJetIntensity,         0.2f,  2.5f, 0.1f},
+            {Str::SetCumSpurtCount,    SettingKind::IntAutoCount,nullptr, nullptr,                               0.0f, 15.0f, 1.0f, &OStimConfig::cumSpurtCount},
             {Str::SetCumDuration,      SettingKind::FloatSec,    nullptr, &OStimConfig::cumDurationSec,         30.0f,600.0f,15.0f},
             {Str::SetInflation,        SettingKind::Bool,        &OStimConfig::enableInflation,         nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetInflationStrength,SettingKind::FloatMult,   nullptr, &OStimConfig::inflationStrength,       0.0f,  2.0f, 0.1f},
@@ -2629,6 +2632,13 @@ private:
             const int d = (dir != 0) ? dir : +1;
             int curVal = std::clamp(c.*(desc.iField), 0, 2);
             c.*(desc.iField) = (curVal + d + 3) % 3;
+        } else if (desc.kind == SettingKind::IntAutoCount && desc.iField != nullptr) {
+            const int d = (dir != 0) ? dir : +1;
+            const int lo = static_cast<int>(std::lround(desc.minVal));
+            const int hi = static_cast<int>(std::lround(desc.maxVal));
+            int curVal = std::clamp(c.*(desc.iField), lo, hi);
+            const int stepI = std::max(1, static_cast<int>(std::lround(desc.step)));
+            c.*(desc.iField) = std::clamp(curVal + d * stepI, lo, hi);
         } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
             c.*(desc.bField) = !(c.*(desc.bField));
         } else if (desc.fField != nullptr) {
@@ -4682,6 +4692,17 @@ private:
                                              : tr(Str::VsuOff);
                 std::snprintf(val, sizeof(val), "◄ %s ►", mTxt);
                 vc = (mv == 0) ? col::kTextDim : col::kAccentPink;
+            } else if (desc.kind == SettingKind::IntAutoCount && desc.iField != nullptr) {
+                const int iv = std::clamp(c.*(desc.iField),
+                                          static_cast<int>(std::lround(desc.minVal)),
+                                          static_cast<int>(std::lround(desc.maxVal)));
+                if (iv <= 0) {
+                    std::snprintf(val, sizeof(val), "◄ %s ►", tr(Str::LangAuto));
+                    vc = col::kAccentTeal;
+                } else {
+                    std::snprintf(val, sizeof(val), "◄ %d ►", iv);
+                    vc = col::kAccentPink;
+                }
             } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
                 const bool bv = c.*(desc.bField);
                 std::snprintf(val, sizeof(val), "%s", boolTxt(bv));

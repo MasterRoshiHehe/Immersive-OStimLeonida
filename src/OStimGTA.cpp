@@ -1238,7 +1238,9 @@ static ThreadCallbacks makeThreadCallbacks() {
             torsoPos  = Vector3{pBase.x, pBase.y, pBase.z + 0.24f};
             Vector3 zPos{}, zFwd{}, zRight{}, zUp{};
             float fDist = 0.0f, mO = 0.0f, mU = 0.0f, mV = 0.0f, mW = 0.0f, mH = 0.0f;
-            if (g_skelMgr.getActorZoneWorldTransform(partnerPed, 11 /*Vulva*/, zPos, zFwd, zRight, zUp, fDist, mO, mU, mV, mW, mH) ||
+            const int prefPelvisZone = (penisTargetMode == 5) ? 12 /*Perineum*/ : 11 /*Vulva*/;
+            if (g_skelMgr.getActorZoneWorldTransform(partnerPed, prefPelvisZone, zPos, zFwd, zRight, zUp, fDist, mO, mU, mV, mW, mH) ||
+                g_skelMgr.getActorZoneWorldTransform(partnerPed, 11 /*Vulva*/, zPos, zFwd, zRight, zUp, fDist, mO, mU, mV, mW, mH) ||
                 g_skelMgr.getActorZoneWorldTransform(partnerPed, 5 /*Pelvis*/, zPos, zFwd, zRight, zUp, fDist, mO, mU, mV, mW, mH)) {
                 pelvisPos = zPos;
             }
@@ -2995,6 +2997,8 @@ static void processUiCommands() {
                 g_cfg.enableCumEffects            = p.enableCumEffects;
                 g_cfg.enableCumDecals             = p.enableCumDecals;
                 g_cfg.cumStrength                 = std::clamp(p.cumStrength, 0.0f, 2.0f);
+                g_cfg.cumJetIntensity             = std::clamp(p.cumJetIntensity, 0.2f, 2.5f);
+                g_cfg.cumSpurtCount               = std::clamp(p.cumSpurtCount, 0, 15);
                 g_cfg.cumDurationSec              = std::clamp(p.cumDurationSec, 30.0f, 600.0f);
                 g_cfg.enableSweat                 = p.enableSweat;
                 g_cfg.sweatStrength               = std::clamp(p.sweatStrength, 0.0f, 2.0f);
@@ -4874,7 +4878,7 @@ static void scriptMainImpl() {
                 if (slotIdx < 0 || slotIdx >= skel::kMaxActors ||
                     zIdx < 0 || zIdx >= skel::kOcumZoneCount) return false;
                 if (haveRtSnap &&
-                    (rtActors[slotIdx].validMask & static_cast<uint16_t>(1u << zIdx)) != 0u) {
+                    (rtActors[slotIdx].validMask & (1u << zIdx)) != 0u) {
                     const auto& za = rtActors[slotIdx];
                     out.pos           = Vector3{za.pos[zIdx][0],   za.pos[zIdx][1],   za.pos[zIdx][2]};
                     out.fwd           = Vector3{za.fwd[zIdx][0],   za.fwd[zIdx][1],   za.fwd[zIdx][2]};

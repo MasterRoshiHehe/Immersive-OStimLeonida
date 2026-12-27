@@ -76,10 +76,10 @@ struct RenderedViewportState {
     int32_t renSlot   = -1;
 };
 
-// Plain-POD snapshot of one actor's 13 OCum bone zones captured atomically alongside grcViewport
+// Plain-POD snapshot of one actor's 20 OCum bone zones captured atomically alongside grcViewport
 // on RAGE9's Render Thread at RenderDrawList entry (0x043C38A0), strictly BEFORE FlipRenderBufIdx (0x023CF3E0)!
 struct RenderFrameZonePod {
-    uint16_t validMask = 0;
+    uint32_t validMask = 0;
     float    pos[skel::kOcumZoneCount][3]   = {};
     float    fwd[skel::kOcumZoneCount][3]   = {};
     float    right[skel::kOcumZoneCount][3] = {};

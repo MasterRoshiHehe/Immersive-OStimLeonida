@@ -167,15 +167,28 @@ void testOCumContextSpurtsAndLayers() {
     in.hasPartner = false;
     EXPECT_EQ(classifyCumContext(in), CumContext::Ground);
 
-    // Internal Vaginal
+    // Internal Vaginal (genuine penetration)
     in.hasPartner          = true;
     in.penisTargetMode     = 4;
-    in.distToPartnerPelvis = 0.22f;
+    in.hasPenisTip         = true;
+    in.isPenetrating       = true;
+    in.depth01             = 0.55f;
+    in.distToPartnerPelvis = 0.14f;
     EXPECT_EQ(classifyCumContext(in), CumContext::InternalVaginal);
     EXPECT_TRUE(isInternalCumContext(CumContext::InternalVaginal));
 
-    // Internal Anal
-    in.penisTargetMode = 5;
+    // Pulled-back / non-penetrating vaginal scene MUST NOT silently trigger internal creampie!
+    in.isPenetrating       = false;
+    in.depth01             = 0.0f;
+    in.distToPartnerPelvis = 0.42f;
+    in.distToPartnerTorso  = 0.50f;
+    EXPECT_TRUE(!isInternalCumContext(classifyCumContext(in)));
+
+    // Internal Anal (genuine penetration)
+    in.penisTargetMode     = 5;
+    in.isPenetrating       = true;
+    in.depth01             = 0.40f;
+    in.distToPartnerPelvis = 0.15f;
     EXPECT_EQ(classifyCumContext(in), CumContext::InternalAnal);
     EXPECT_TRUE(isInternalCumContext(CumContext::InternalAnal));
 
@@ -218,6 +231,24 @@ void testOCumContextSpurtsAndLayers() {
     EXPECT_TRUE(ptfxCount >= 4 && ptfxCount <= 7);
     EXPECT_EQ(decalCount, 1);
     EXPECT_EQ(inflCount, 0);
+
+    // Explicit spurt count override (12 shots) must fire all 12 shots even with short climaxDurationSec
+    sp.start(CumContext::ChestBelly, 1, 3.0f, 1.0f, /*spurtCountOverride=*/12);
+    int overrideSpurts = 0;
+    for (int step = 0; step < 500; ++step) {
+        const auto o = sp.step(0.02f, 0.0f, false, 0.0f, 1.0f);
+        if (o.firePtfx) ++overrideSpurts;
+    }
+    EXPECT_EQ(overrideSpurts, 12);
+
+    // Explicit spurt count override = 1 fires exactly 1 shot
+    sp.start(CumContext::Facial, 1, 5.0f, 1.0f, /*spurtCountOverride=*/1);
+    int singleSpurt = 0;
+    for (int step = 0; step < 260; ++step) {
+        const auto o = sp.step(0.02f, 0.0f, false, 0.0f, 1.0f);
+        if (o.firePtfx) ++singleSpurt;
+    }
+    EXPECT_EQ(singleSpurt, 1);
 
     // Spurt pulse sync — deeply internal vaginal suppresses early PTFX, triggers inflation once, commits decal once
     sp.start(CumContext::InternalVaginal, 1, 5.0f, 1.0f);

@@ -690,6 +690,8 @@ enum class Str : uint16_t {
     SetCumEffects,
     SetCumDecals,
     SetCumStrength,
+    SetCumJetIntensity,
+    SetCumSpurtCount,
     SetCumDuration,
     SetSweat,
     SetSweatStrength,
@@ -3152,6 +3154,32 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
      "OCum 強度",
      "OCum 强度",
      "OCum 強度"},
+    /* SetCumJetIntensity */
+    {"OCum Jet Intensity",
+     "Puissance du Jet OCum",
+     "OCum-Strahlstärke",
+     "Intensità Getto OCum",
+     "Intensidad del Chorro OCum",
+     "Intensidade do Jato OCum",
+     "Siła Strumienia OCum",
+     "Интенсивность струи (OCum)",
+     "OCum 분사 강도",
+     "OCum 噴射強度",
+     "OCum 喷射强度",
+     "OCum 噴射強度"},
+    /* SetCumSpurtCount */
+    {"OCum Spurt Count",
+     "Nombre de Jets OCum",
+     "OCum-Stöße Anzahl",
+     "Numero di Getti OCum",
+     "Cantidad de Chorros OCum",
+     "Quantidade de Jatos OCum",
+     "Liczba Wystrzałów OCum",
+     "Количество выстрелов (OCum)",
+     "OCum 발사 횟수",
+     "OCum 噴射回数",
+     "OCum 喷射次数",
+     "OCum 噴射次數"},
     /* SetCumDuration */
     {"OCum Drying Duration",
      "Durée de Séchage OCum",
@@ -3517,6 +3545,12 @@ inline const char* settingDesc(Str id) {
         case Str::SetCumStrength:
             return ru ? "Интенсивность и масштаб эффектов и следов OCum (1.0x = норма)."
                       : "Scale and intensity multiplier for OCum particle jets and stains.";
+        case Str::SetCumJetIntensity:
+            return ru ? "Напор, скорость, дальность и объём баллистической струи OCum (1.0x = норма)."
+                      : "Ballistic pressure, velocity, reach, and volume of OCum ejaculation jets.";
+        case Str::SetCumSpurtCount:
+            return ru ? "Количество выстрелов за оргазм (Авто = по силе OCum, или 1..15 вручную)."
+                      : "Number of ejaculation spurts per climax (Auto = by OCum intensity, or 1..15).";
         case Str::SetCumDuration:
             return ru ? "Через сколько секунд следы высыхают сами (в воде смываются сразу)."
                       : "Seconds before stains dry naturally (entering water washes them instantly).";

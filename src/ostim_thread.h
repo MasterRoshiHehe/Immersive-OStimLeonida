@@ -862,7 +862,10 @@ public:
                 auto scanHint = [&](const std::string& raw) {
                     const std::string lo = strutil::toLower(raw);
                     if (lo.find("pullout") != std::string::npos || lo.find("pull_out") != std::string::npos ||
-                        lo.find("cumon") != std::string::npos) isPullout = true;
+                        lo.find("cumon") != std::string::npos || lo.find("cum_on") != std::string::npos ||
+                        lo.find("ejaculation_on") != std::string::npos || lo.find("ejaculate on") != std::string::npos ||
+                        lo.find("cumshot") != std::string::npos || lo.find("bukkake") != std::string::npos ||
+                        lo.find("external") != std::string::npos) isPullout = true;
                     if (lo.find("facial") != std::string::npos || lo.find("onface") != std::string::npos ||
                         lo.find("cumface") != std::string::npos) isFacial = true;
                     if (lo.find("boobjob") != std::string::npos || lo.find("chest") != std::string::npos ||

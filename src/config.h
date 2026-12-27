@@ -85,6 +85,8 @@ struct OStimConfig {
     bool  enableCumEffects      = true;   // Directed PTFX jets synced with PPA climaxThrob
     bool  enableCumDecals       = true;   // Context-aware body stain layers + ground decals
     float cumStrength           = 1.0f;   // 0.0 .. 2.0
+    float cumJetIntensity       = 1.0f;   // 0.2 .. 2.5 (ballistic jet pressure, velocity, reach & stream volume)
+    int   cumSpurtCount         = 0;      // 0 = Auto (by cumStrength), 1..15 = explicit spurt shots per climax
     float cumDurationSec        = 180.0f; // 30.0 .. 600.0 (drying timer; washed earlier in water)
     bool  enableSweat           = true;   // Continuous sweat & glossy skin wetness driven by arousal/stamina
     float sweatStrength         = 1.0f;   // 0.0 .. 2.0
@@ -214,6 +216,8 @@ struct OStimConfig {
         enableCumEffects            = def.enableCumEffects;
         enableCumDecals             = def.enableCumDecals;
         cumStrength                 = def.cumStrength;
+        cumJetIntensity             = def.cumJetIntensity;
+        cumSpurtCount               = def.cumSpurtCount;
         cumDurationSec              = def.cumDurationSec;
         enableSweat                 = def.enableSweat;
         sweatStrength               = def.sweatStrength;
@@ -705,6 +709,8 @@ struct OStimConfig {
                 if      (key == "ENABLECUMEFFECTS")     enableCumEffects     = parseBool(val, enableCumEffects);
                 else if (key == "ENABLECUMDECALS")      enableCumDecals      = parseBool(val, enableCumDecals);
                 else if (key == "CUMSTRENGTH")          cumStrength          = parseFloat(val, cumStrength, 0.0f, 2.0f);
+                else if (key == "CUMJETINTENSITY")      cumJetIntensity      = parseFloat(val, cumJetIntensity, 0.2f, 2.5f);
+                else if (key == "CUMSPURTCOUNT")        cumSpurtCount        = parseInt(val, cumSpurtCount, 0, 15);
                 else if (key == "CUMDURATIONSEC")       cumDurationSec       = parseFloat(val, cumDurationSec, 30.0f, 600.0f);
                 else if (key == "ENABLESWEAT")          enableSweat          = parseBool(val, enableSweat);
                 else if (key == "SWEATSTRENGTH")        sweatStrength        = parseFloat(val, sweatStrength, 0.0f, 2.0f);
@@ -876,6 +882,9 @@ struct OStimConfig {
         f << "enableCumDecals="  << bstr(enableCumDecals)  << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumStrength, 0.0f, 2.0f));
         f << "cumStrength="      << fbuf << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumJetIntensity, 0.2f, 2.5f));
+        f << "cumJetIntensity="  << fbuf << "\n";
+        f << "cumSpurtCount="    << std::clamp(cumSpurtCount, 0, 15) << " ; 0=Auto, 1..15=explicit spurt count per climax\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.1f", std::clamp(cumDurationSec, 30.0f, 600.0f));
         f << "cumDurationSec="   << fbuf << "\n";
         f << "enableSweat="      << bstr(enableSweat)      << "\n";

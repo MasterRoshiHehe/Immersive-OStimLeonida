@@ -65,20 +65,27 @@ enum class CumContext : uint8_t {
 };
 
 enum class CumZone : uint8_t {
-    Face          = 0,
-    Chest         = 1,
-    Belly         = 2,
-    Back          = 3,
-    Thighs        = 4,   // Left inner/medial thigh (bone-locked to SKEL_L_Thigh)
-    Pelvis        = 5,   // Anterior mons pubis / lower pubis
-    Neck          = 6,
-    LeftShoulder  = 7,
-    RightShoulder = 8,
-    Hair          = 9,
-    RightThigh    = 10,  // Right inner/medial thigh (bone-locked to SKEL_R_Thigh)
-    Vulva         = 11,  // Vaginal introitus & vulvar cleft (kVaginalSite)
-    Perineum      = 12,  // Curved perineal bridge -> gluteal cleft & underside of buttocks
-    COUNT         = 13,
+    Face            = 0,
+    Chest           = 1,
+    Belly           = 2,
+    Back            = 3,
+    Thighs          = 4,   // Left inner/medial thigh (bone-locked to SKEL_L_Thigh)
+    Pelvis          = 5,   // Anterior mons pubis / lower pubis
+    Neck            = 6,
+    LeftShoulder    = 7,
+    RightShoulder   = 8,
+    Hair            = 9,
+    RightThigh      = 10,  // Right inner/medial thigh (bone-locked to SKEL_R_Thigh)
+    Vulva           = 11,  // Vaginal introitus & vulvar cleft (kVaginalSite)
+    Perineum        = 12,  // Curved perineal bridge -> gluteal cleft & underside of buttocks
+    Buttocks        = 13,  // Posterior glutes (SKEL_Pelvis rear)
+    LeftThighOuter  = 14,  // 360-deg left thigh cylinder (front/outer/top/back)
+    RightThighOuter = 15,  // 360-deg right thigh cylinder (front/outer/top/back)
+    LeftCalf        = 16,  // 360-deg left knee/shin/calf cylinder
+    RightCalf       = 17,  // 360-deg right knee/shin/calf cylinder
+    LeftArm         = 18,  // 360-deg left forearm/wrist cylinder
+    RightArm        = 19,  // 360-deg right forearm/wrist cylinder
+    COUNT           = 20,
 };
 
 struct CumContextInput {
@@ -90,16 +97,18 @@ struct CumContextInput {
     bool    isThighTagged      = false;  // thighjob / legs tag
     bool    partnerGivingOral  = false;
     bool    hasPartner         = false;
+    bool    hasPenisTip        = false;  // true when live MH_C_PenisTip telemetry was read
+    bool    isPenetrating      = false;  // live PPA calcPenetrationAim engaged flag
     float   distToPartnerFace  = 9.9f;   // meters
     float   distToPartnerTorso = 9.9f;   // meters
-    float   distToPartnerPelvis = 9.9f;  // meters
+    float   distToPartnerPelvis = 9.9f;  // meters (measured to exact Vulva/Perineum opening when available)
     float   depth01            = 0.0f;   // PPA live penetration depth 0..1
 };
 
 inline CumContext classifyCumContext(const CumContextInput& in) {
     if (!in.hasPartner) return CumContext::Ground;
 
-    // Explicit external / pullout tags take top priority (except active non-pullout vaginal/anal penetration!)
+    // Explicit external / pullout tags take top priority
     if (in.isFacialTagged) return CumContext::Facial;
     if (in.isPullout) {
         if (in.isChestTagged)  return CumContext::ChestBelly;
@@ -111,11 +120,15 @@ inline CumContext classifyCumContext(const CumContextInput& in) {
         return CumContext::Ground;
     }
 
-    // Internal penetration modes win over generic scene-name body hints unless explicitly pulled out
-    if (in.penisTargetMode == 4 && in.distToPartnerPelvis <= 0.85f) {
+    // Internal penetration modes apply ONLY during genuine physical penetration (NOT pulled-out or external poses!).
+    // When live MH_C_PenisTip telemetry is available, verify active PPA depth OR direct glans proximity to the opening.
+    const bool physicallyPenetrating = in.hasPenisTip
+        ? ((in.isPenetrating && in.depth01 >= 0.08f) || in.distToPartnerPelvis <= 0.18f)
+        : (in.distToPartnerPelvis <= 0.36f);
+    if (in.penisTargetMode == 4 && physicallyPenetrating) {
         return CumContext::InternalVaginal;
     }
-    if (in.penisTargetMode == 5 && in.distToPartnerPelvis <= 0.85f) {
+    if (in.penisTargetMode == 5 && physicallyPenetrating) {
         return CumContext::InternalAnal;
     }
 
@@ -239,14 +252,20 @@ struct ClimaxSpurtTracker {
     bool       decalCommitted  = false;
     bool       inflatCommitted = false;
 
-    void start(CumContext ctx, int targetSlot, float durSec, float strength) {
+    void start(CumContext ctx, int targetSlot, float durSec, float strength, int spurtCountOverride = 0) {
         active          = true;
         context         = ctx;
         receiverSlot    = targetSlot;
         elapsedSec      = 0.0f;
-        durationSec     = std::clamp(durSec, 1.0f, 20.0f);
         spurtsFired     = 0;
-        maxSpurts       = std::clamp(static_cast<int>(std::lround(4.0f + 2.0f * std::clamp(strength, 0.2f, 2.0f))), 3, 8);
+        if (spurtCountOverride > 0) {
+            maxSpurts = std::clamp(spurtCountOverride, 1, 15);
+        } else {
+            maxSpurts = std::clamp(static_cast<int>(std::lround(4.0f + 2.0f * std::clamp(strength, 0.2f, 2.0f))), 3, 8);
+        }
+        // Ensure high spurt counts aren't cut off early by a short climaxDurationSec
+        const float minDurForSpurts = static_cast<float>(maxSpurts) * ((maxSpurts > 8) ? 0.36f : 0.48f) + 0.40f;
+        durationSec     = std::clamp(std::max(durSec, minDurForSpurts), 1.0f, 24.0f);
         cooldownSec     = 0.0f;
         prevThrob       = 0.0f;
         decalCommitted  = false;
@@ -258,12 +277,13 @@ struct ClimaxSpurtTracker {
     struct SpurtOutput {
         bool  firePtfx        = false;
         float burstScale      = 0.0f;  // 0.15 .. 1.4
+        float decayFactor     = 1.0f;  // 0.35 .. 1.0 per-spurt arterial decay
         bool  applyBodyDecal  = false;
         bool  applyWorldDecal = false;
         bool  triggerInflation = false;
     };
 
-    // Steps the climax spurt tracker; uses live PPA climaxThrob if available, otherwise deterministic 1.95 Hz wave.
+    // Steps the climax spurt tracker; uses live PPA climaxThrob if available, otherwise deterministic pulse wave.
     SpurtOutput step(float dtSec, float ppaThrob, bool hasLivePpaThrob, float depth01, float strength) {
         SpurtOutput out{};
         if (!active || dtSec <= 0.0f) return out;
@@ -279,12 +299,17 @@ struct ClimaxSpurtTracker {
         const float clampedStr = std::clamp(strength, 0.0f, 2.0f);
         if (clampedStr <= 0.01f) return out;
 
-        // Compute pulse envelope (matching ppa_engine.h 1.95 Hz decaying pulse train)
+        // Compute pulse envelope (matching ppa_engine.h; gently accelerates cadence for high spurt counts > 8)
+        const bool  fastCadence = (maxSpurts > 8);
+        const float pulseHz     = fastCadence ? 2.45f : 1.95f;
         float wave = ppaThrob;
-        if (!hasLivePpaThrob) {
-            const float decay   = std::exp(-elapsedSec * 0.24f);
-            const float rawWave = 0.5f + 0.5f * std::sin(elapsedSec * kTau * 1.95f - kPi * 0.5f);
-            wave = std::pow(std::clamp(rawWave, 0.0f, 1.0f), 1.6f) * decay;
+        // When PPA throb decays late into an extended high-spurt sequence, fall back smoothly to the rhythmic pulse train
+        const bool useLiveWave = hasLivePpaThrob && (!fastCadence || elapsedSec < 3.2f) && (ppaThrob > 0.05f || elapsedSec < 2.2f);
+        if (!useLiveWave) {
+            const float decayRate = fastCadence ? 0.11f : 0.24f;
+            const float decay     = std::exp(-elapsedSec * decayRate);
+            const float rawWave   = 0.5f + 0.5f * std::sin(elapsedSec * kTau * pulseHz - kPi * 0.5f);
+            wave = std::pow(std::clamp(rawWave, 0.0f, 1.0f), 1.55f) * std::max(decay, 0.45f);
         }
 
         // Trigger on rising edge crossing 0.34 (or immediately on first pulse at t >= 0.08s)
@@ -294,16 +319,18 @@ struct ClimaxSpurtTracker {
 
         if (risingEdge && cooldownSec <= 0.0f && spurtsFired < maxSpurts) {
             ++spurtsFired;
-            cooldownSec = 0.34f;  // minimum gap between discrete spurts
+            cooldownSec = fastCadence ? 0.25f : 0.34f;  // minimum gap between discrete spurts
 
-            const float decayIdx = std::pow(0.84f, static_cast<float>(spurtsFired - 1));
+            const float decayBase = (maxSpurts > 6) ? 0.91f : 0.84f;
+            const float decayIdx  = std::max(0.38f, std::pow(decayBase, static_cast<float>(spurtsFired - 1)));
             (void)depth01;
 
             // Level 1: High-velocity external ballistic jet (NEVER fired during internal vaginal or anal creampie —
             // internal climaxes deposit directly into Vaginal/Anal creampie reservoirs for pose-aware gravity outflow!)
             if (!isInternalCumContext(context)) {
-                out.firePtfx   = true;
-                out.burstScale = std::clamp(0.42f * clampedStr * decayIdx, 0.14f, 1.35f);
+                out.firePtfx    = true;
+                out.decayFactor = decayIdx;
+                out.burstScale  = std::clamp(0.42f * clampedStr * decayIdx, 0.14f, 1.35f);
             }
 
             // Level 2: Commit body stain on 2nd spurt (or 1st if maxSpurts <= 2)
@@ -851,6 +878,8 @@ public:
         cfgEnableCumEffects_     = cfg.enableCumEffects;
         cfgEnableCumDecals_      = cfg.enableCumDecals;
         cfgCumStrength_          = std::clamp(cfg.cumStrength, 0.0f, 2.0f);
+        cfgCumJetIntensity_      = std::clamp(cfg.cumJetIntensity, 0.2f, 2.5f);
+        cfgCumSpurtCount_        = std::clamp(cfg.cumSpurtCount, 0, 15);
         cfgCumDurationSec_       = std::clamp(cfg.cumDurationSec, 30.0f, 600.0f);
         cfgEnableSweat_          = cfg.enableSweat;
         cfgSweatStrength_        = std::clamp(cfg.sweatStrength, 0.0f, 2.0f);
@@ -912,6 +941,8 @@ public:
         cin.isThighTagged     = ev.isThighTagged;
         cin.partnerGivingOral = ev.partnerOral;
         cin.hasPartner        = ev.partnerPed.valid() && nat::doesEntityExist(ev.partnerPed);
+        cin.hasPenisTip       = hasTip;
+        cin.isPenetrating     = hasTip && tip.isPenetrating;
         cin.depth01           = hasTip ? tip.depth01 : 0.0f;
 
         Vector3 pBase{};
@@ -929,7 +960,7 @@ public:
         {
             std::lock_guard<std::mutex> lk(fluidMtx_);
             if (ev.actorIdx >= 0 && ev.actorIdx < ppa::kMaxActors) {
-                spurts_[ev.actorIdx].start(ctx, ev.partnerIdx, ev.climaxDurSec, cumStr);
+                spurts_[ev.actorIdx].start(ctx, ev.partnerIdx, ev.climaxDurSec, cumStr, cfgCumSpurtCount_);
                 spurtEmitterPed_[ev.actorIdx]  = ev.actorPed;
                 spurtReceiverPed_[ev.actorIdx] = ev.partnerPed;
             }
@@ -1034,6 +1065,28 @@ public:
                 zp.up    = { pFwd.x * 0.69397f,  pFwd.y * 0.69397f, -0.720f};
                 return;
             }
+            if (zIdx == 13) {
+                zp.pos   = {rp.x, rp.y, rp.z - 0.05f};
+                zp.fwd   = {-pFwd.x, -pFwd.y, 0.0f};
+                zp.right = {-pRight.x, -pRight.y, 0.0f};
+                zp.up    = pUp;
+                return;
+            }
+            if (zIdx == 14 || zIdx == 15) {
+                const float sgn = (zIdx == 14) ? -1.0f : 1.0f;
+                zp.pos   = {rp.x + pRight.x * (0.095f * sgn), rp.y + pRight.y * (0.095f * sgn), rp.z - 0.24f};
+                return;
+            }
+            if (zIdx == 16 || zIdx == 17) {
+                const float sgn = (zIdx == 16) ? -1.0f : 1.0f;
+                zp.pos   = {rp.x + pRight.x * (0.095f * sgn), rp.y + pRight.y * (0.095f * sgn), rp.z - 0.66f};
+                return;
+            }
+            if (zIdx == 18 || zIdx == 19) {
+                const float sgn = (zIdx == 18) ? -1.0f : 1.0f;
+                zp.pos   = {rp.x + pRight.x * (0.24f * sgn), rp.y + pRight.y * (0.24f * sgn), rp.z + 0.14f};
+                return;
+            }
             float xOff = 0.0f, zOff = 0.0f;
             switch (zIdx) {
                 case 0: zOff =  0.58f; break;
@@ -1056,6 +1109,7 @@ public:
             bool                   applyWorldDecal  = false;
             bool                   triggerInflation = false;
             float                  burstScale       = 1.0f;
+            float                  decayFactor      = 1.0f;
             int                    actorIdx         = -1;
             Ped                    emitterPed{};
             Ped                    receiverPed{};
@@ -1097,6 +1151,7 @@ public:
                     sa.applyWorldDecal  = res.applyWorldDecal;
                     sa.triggerInflation = res.triggerInflation;
                     sa.burstScale       = res.burstScale;
+                    sa.decayFactor      = res.decayFactor;
                     sa.actorIdx         = i;
                     sa.emitterPed       = spurtEmitterPed_[i];
                     sa.receiverPed      = spurtReceiverPed_[i];
@@ -1126,9 +1181,12 @@ public:
         // ---- Phase A1: Execute all native reads, groundZ probes & script-only PTFX/world-decal expiry OUTSIDE fluidMtx_ ----
         struct PendingBurst {
             Vector3 pos{};
-            float   dir[3]   = {0.0f, 1.0f, 0.15f};
-            float   scale    = 1.0f;
-            int     actorIdx = -1;
+            float   dir[3]        = {0.0f, 1.0f, 0.15f};
+            float   scale         = 1.0f;
+            float   decayFactor   = 1.0f;
+            float   groundZ       = -9999.0f;
+            float   groundNorm[3] = {0.0f, 0.0f, 1.0f};
+            int     actorIdx      = -1;
             Ped     recvPed{};
         };
         std::vector<PendingBurst> pendingBursts;
@@ -1140,9 +1198,10 @@ public:
 
             if (sa.firePtfx && enableCumEffects && emitterExists) {
                 PendingBurst pb{};
-                pb.scale    = sa.burstScale;
-                pb.actorIdx = sa.actorIdx;
-                pb.recvPed  = recvExists ? sa.receiverPed : Ped{};
+                pb.scale       = sa.burstScale;
+                pb.decayFactor = sa.decayFactor;
+                pb.actorIdx    = sa.actorIdx;
+                pb.recvPed     = recvExists ? sa.receiverPed : Ped{};
                 if (sa.hasTip) {
                     pb.pos    = Vector3{sa.tip.tipPos[0], sa.tip.tipPos[1], sa.tip.tipPos[2]};
                     pb.dir[0] = sa.tip.tipDir[0];
@@ -1157,6 +1216,20 @@ public:
                     pb.pos.x += pb.dir[0] * 0.25f;
                     pb.pos.y += pb.dir[1] * 0.25f;
                     pb.pos.z += 0.10f;
+                }
+                // Probe live ground/floor plane along the jet landing zone so missed droplets form real 3D floor puddles!
+                Vector3 gProbe{pb.pos.x + pb.dir[0] * 0.45f, pb.pos.y + pb.dir[1] * 0.45f, pb.pos.z + 0.15f};
+                float gz = -9999.0f;
+                Vector3 gn{0.0f, 0.0f, 1.0f};
+                if (!nat::getGroundZAndNormal(gProbe, gz, &gn)) {
+                    gProbe = Vector3{pb.pos.x, pb.pos.y, pb.pos.z + 0.15f};
+                    nat::getGroundZAndNormal(gProbe, gz, &gn);
+                }
+                if (gz > -9000.0f && gz < pb.pos.z + 0.05f) {
+                    pb.groundZ       = gz;
+                    pb.groundNorm[0] = gn.x;
+                    pb.groundNorm[1] = gn.y;
+                    pb.groundNorm[2] = gn.z;
                 }
                 pendingBursts.push_back(pb);
             }
@@ -1331,7 +1404,8 @@ public:
             std::lock_guard<std::mutex> lk(fluidMtx_);
 
             for (const auto& pb : pendingBursts) {
-                emitCumPtfxBurstLocked(pb.pos, pb.dir, pb.scale, pb.actorIdx, pb.recvPed, pendingLogs);
+                emitCumPtfxBurstLocked(pb.pos, pb.dir, pb.scale, pb.decayFactor,
+                                       pb.groundZ, pb.groundNorm, pb.actorIdx, pb.recvPed, pendingLogs);
             }
             for (const Ped rp : pendingInflations) {
                 PedPhysRecord& rec = getOrCreate(rp);
@@ -1992,30 +2066,54 @@ private:
                 d.pos[1] += d.vel[1] * subDt;
                 d.pos[2] += d.vel[2] * subDt;
 
-                if (d.age >= 0.014f) {
+                if (d.age >= 0.010f) {
                     static constexpr int kTestOrder[static_cast<size_t>(phys::CumZone::COUNT)] = {
-                        0, 9, 6, 7, 8, 1, 2, 3, 11, 12, 4, 10, 5
+                        0, 9, 6, 1, 2, 5, 3, 13, 7, 8, 14, 15, 4, 10, 16, 17, 18, 19, 11, 12
                     };
                     Ped candPeds[8]{};
                     int candCount = 0;
                     if (d.hasTarget && isPedAliveCachedLocked(d.targetPed)) {
                         candPeds[candCount++] = d.targetPed;
                     }
-                    if (d.fromVulvaDrip) {
-                        for (size_t ai = 0; ai < activeActorsFast_.size() && candCount < 8; ++ai) {
-                            const Ped ap = activeActorsFast_[ai].ped;
-                            if (!ap.valid()) continue;
-                            bool dup = false;
-                            for (int ci = 0; ci < candCount; ++ci) {
-                                if (pedKey(candPeds[ci]) == pedKey(ap)) { dup = true; break; }
-                            }
-                            if (!dup) candPeds[candCount++] = ap;
+                    for (size_t ai = 0; ai < activeActorsFast_.size() && candCount < 8; ++ai) {
+                        const Ped ap = activeActorsFast_[ai].ped;
+                        if (!ap.valid()) continue;
+                        // Avoid instant self-collision at the emitter's own urethra during initial launch
+                        if (!d.fromVulvaDrip && d.age < 0.14f && activeActorsFast_[ai].slotIdx == d.emitterActorIdx) {
+                            continue;
                         }
+                        bool dup = false;
+                        for (int ci = 0; ci < candCount; ++ci) {
+                            if (pedKey(candPeds[ci]) == pedKey(ap)) { dup = true; break; }
+                        }
+                        if (!dup) candPeds[candCount++] = ap;
                     }
 
-                    for (int ci = 0; ci < candCount && !collided; ++ci) {
+                    struct ImpactCandidate {
+                        bool         valid = false;
+                        float        score = 1e9f;
+                        Ped          ped{};
+                        int          zIdx  = -1;
+                        ZonePoseInfo zp{};
+                        float        locX  = 0.0f;
+                        float        locY  = 0.0f;
+                        float        hitT  = 0.0f;
+                        float        hitB  = 0.0f;
+                        float        hitN  = 0.0f;
+                        float        lT[3] = {1.0f, 0.0f, 0.0f};
+                        float        lB[3] = {0.0f, 1.0f, 0.0f};
+                        float        lN[3] = {0.0f, 0.0f, 1.0f};
+                        float        wT[3] = {1.0f, 0.0f, 0.0f};
+                        float        wB[3] = {0.0f, 1.0f, 0.0f};
+                    } best{};
+
+                    const float spd = std::sqrt(d.vel[0]*d.vel[0] + d.vel[1]*d.vel[1] + d.vel[2]*d.vel[2]);
+
+                    for (int ci = 0; ci < candCount; ++ci) {
                         const Ped hitPed = candPeds[ci];
                         const bool isSelfReceiver = (d.hasTarget && pedKey(hitPed) == pedKey(d.targetPed));
+                        const float pedBias = isSelfReceiver ? 0.0f : 0.015f;
+
                         for (int oi = 0; oi < static_cast<int>(phys::CumZone::COUNT); ++oi) {
                             const int zIdx = kTestOrder[oi];
                             if (d.fromVulvaDrip && isSelfReceiver && (zIdx == 11 || zIdx == 12)) continue;
@@ -2037,13 +2135,60 @@ private:
                             const float rz = d.pos[2] - surfCz;
                             const float locX = rx * T[0] + ry * T[1] + rz * T[2];
                             const float locY = rx * B[0] + ry * B[1] + rz * B[2];
+                            const float locZ = rx * N[0] + ry * N[1] + rz * N[2];
+
+                            if (zspec.isCylinder) {
+                                // 360-degree bone-locked limb cylinder (front/outer/top/back of thighs, calves & forearms!)
+                                if (std::fabs(locY) > zspec.halfV) continue;
+                                const float rad = std::sqrt(locX * locX + locZ * locZ);
+                                const float limbR = zspec.Rx;
+                                if (rad > limbR + zspec.frontPad) continue;
+
+                                float nx = 0.0f, nz = 1.0f;
+                                if (rad > 0.006f) {
+                                    nx = locX / rad;
+                                    nz = locZ / rad;
+                                } else if (spd > 0.05f) {
+                                    const float vx = -(d.vel[0]*T[0] + d.vel[1]*T[1] + d.vel[2]*T[2]);
+                                    const float vz = -(d.vel[0]*N[0] + d.vel[1]*N[1] + d.vel[2]*N[2]);
+                                    const float vn = std::sqrt(vx*vx + vz*vz);
+                                    if (vn > 1e-4f) { nx = vx / vn; nz = vz / vn; }
+                                }
+                                const float wOutN[3] = {T[0]*nx + N[0]*nz, T[1]*nx + N[1]*nz, T[2]*nx + N[2]*nz};
+                                const float vDotOut  = d.vel[0]*wOutN[0] + d.vel[1]*wOutN[1] + d.vel[2]*wOutN[2];
+                                if (spd > 0.25f && vDotOut > 0.48f * spd && rad < limbR * 0.65f) continue;
+
+                                const float candScore = std::fabs(rad - limbR) + pedBias;
+                                if (candScore >= best.score) continue;
+
+                                const float rHit = std::clamp(rad, limbR * 0.55f, limbR + zspec.frontPad * 0.65f);
+                                best.valid = true;
+                                best.score = candScore;
+                                best.ped   = hitPed;
+                                best.zIdx  = zIdx;
+                                best.zp    = zp;
+                                best.locX  = locX;
+                                best.locY  = locY;
+                                best.hitT  = nx * rHit;
+                                best.hitB  = std::clamp(locY, -zspec.halfV * 0.92f, zspec.halfV * 0.92f);
+                                best.hitN  = nz * rHit;
+                                // lT = lB x lN = (0,1,0) x (nx,0,nz) = (nz,0,-nx) -> det_local=+1 -> det_world=-1!
+                                best.lN[0] = nx;   best.lN[1] = 0.0f; best.lN[2] = nz;
+                                best.lB[0] = 0.0f; best.lB[1] = 1.0f; best.lB[2] = 0.0f;
+                                best.lT[0] = nz;   best.lT[1] = 0.0f; best.lT[2] = -nx;
+                                for (int k = 0; k < 3; ++k) {
+                                    best.wT[k] = T[k]*best.lT[0] + N[k]*best.lT[2];
+                                    best.wB[k] = B[k];
+                                }
+                                continue;
+                            }
+
                             if (std::fabs(locX) > zspec.halfU || std::fabs(locY) > zspec.halfV) continue;
 
                             if (zIdx == 9) {
                                 if (std::fabs(locX) < 0.056f && locY > -0.075f && locY < 0.062f) continue;
                             }
 
-                            const float locZ = rx * N[0] + ry * N[1] + rz * N[2];
                             const float jawTaper = (zIdx == 0) ? (1.0f - 0.28f * std::clamp(-locY / 0.090f, 0.0f, 1.0f)) : 1.0f;
                             const float Rx = std::max(0.035f, zspec.Rx * jawTaper);
                             const float Ry = std::max(0.045f, zspec.Ry);
@@ -2051,114 +2196,141 @@ private:
                             const float ay = std::clamp(locY / Ry, -0.95f, 0.95f);
                             const float surfN = -(Rx * (1.0f - std::cos(ax)) + Ry * (1.0f - std::cos(ay)) * 0.45f);
 
-                            if (locZ <= surfN + 0.024f && locZ >= surfN - 0.135f) {
-                                const phys::CumZone hitZone = static_cast<phys::CumZone>(zIdx);
-                                if (cfgEnableCumDecals_) {
-                                    const float sx = std::sin(ax), cxA = std::cos(ax);
-                                    const float sy = std::sin(ay), cyA = std::cos(ay);
-                                    float lN[3] = {sx, sy * 0.50f + zspec.upNormalTilt, cxA * cyA};
-                                    const float lnLen = std::sqrt(lN[0]*lN[0] + lN[1]*lN[1] + lN[2]*lN[2]);
-                                    if (lnLen > 1e-4f) { lN[0] /= lnLen; lN[1] /= lnLen; lN[2] /= lnLen; }
-                                    else               { lN[0] = 0.0f; lN[1] = 0.0f; lN[2] = 1.0f; }
+                            const bool isGroinCleft = (zIdx == 11 || zIdx == 12);
+                            const float frontTol = (isGroinCleft && !d.fromVulvaDrip) ? 0.016f : zspec.frontPad;
+                            const float backTol  = (isGroinCleft && !d.fromVulvaDrip) ? 0.048f : 0.132f;
+                            if (locZ > surfN + frontTol || locZ < surfN - backTol) continue;
 
-                                    float lB[3] = {-lN[1]*lN[0], 1.0f - lN[1]*lN[1], -lN[1]*lN[2]};
-                                    const float lbLen = std::sqrt(lB[0]*lB[0] + lB[1]*lB[1] + lB[2]*lB[2]);
-                                    if (lbLen > 1e-4f) { lB[0] /= lbLen; lB[1] /= lbLen; lB[2] /= lbLen; }
-                                    else               { lB[0] = 0.0f; lB[1] = 1.0f; lB[2] = 0.0f; }
+                            const float vDotN = d.vel[0]*N[0] + d.vel[1]*N[1] + d.vel[2]*N[2];
+                            if (isGroinCleft && !d.fromVulvaDrip && spd > 0.20f && vDotN > 0.30f * spd) continue;
+                            if ((zIdx == 1 || zIdx == 2 || zIdx == 3 || zIdx == 5 || zIdx == 13) &&
+                                spd > 0.25f && vDotN > 0.45f * spd && locZ < surfN - 0.020f) continue;
 
-                                    float lT[3] = {
-                                        lB[1]*lN[2] - lB[2]*lN[1],
-                                        lB[2]*lN[0] - lB[0]*lN[2],
-                                        lB[0]*lN[1] - lB[1]*lN[0]
-                                    };
-                                    const float ltLen = std::sqrt(lT[0]*lT[0] + lT[1]*lT[1] + lT[2]*lT[2]);
-                                    if (ltLen > 1e-4f) { lT[0] /= ltLen; lT[1] /= ltLen; lT[2] /= ltLen; }
-                                    else               { lT[0] = 1.0f; lT[1] = 0.0f; lT[2] = 0.0f; }
+                            const float cleftPenalty = (isGroinCleft && !d.fromVulvaDrip) ? 0.045f : 0.0f;
+                            const float candScore = std::fabs(locZ - surfN) + cleftPenalty + pedBias;
+                            if (candScore >= best.score) continue;
 
-                                    const float wT[3] = {
-                                        T[0]*lT[0] + B[0]*lT[1] + N[0]*lT[2],
-                                        T[1]*lT[0] + B[1]*lT[1] + N[1]*lT[2],
-                                        T[2]*lT[0] + B[2]*lT[1] + N[2]*lT[2]
-                                    };
-                                    const float wB[3] = {
-                                        T[0]*lB[0] + B[0]*lB[1] + N[0]*lB[2],
-                                        T[1]*lB[0] + B[1]*lB[1] + N[1]*lB[2],
-                                        T[2]*lB[0] + B[2]*lB[1] + N[2]*lB[2]
-                                    };
+                            const float sx = std::sin(ax), cxA = std::cos(ax);
+                            const float sy = std::sin(ay), cyA = std::cos(ay);
+                            float lN[3] = {sx, sy * 0.50f + zspec.upNormalTilt, cxA * cyA};
+                            const float lnLen = std::sqrt(lN[0]*lN[0] + lN[1]*lN[1] + lN[2]*lN[2]);
+                            if (lnLen > 1e-4f) { lN[0] /= lnLen; lN[1] /= lnLen; lN[2] /= lnLen; }
+                            else               { lN[0] = 0.0f; lN[1] = 0.0f; lN[2] = 1.0f; }
 
-                                    float sDirU = d.vel[0] * wT[0] + d.vel[1] * wT[1] + d.vel[2] * wT[2];
-                                    float sDirV = d.vel[0] * wB[0] + d.vel[1] * wB[1] + d.vel[2] * wB[2];
-                                    const float sLen = std::sqrt(sDirU * sDirU + sDirV * sDirV);
-                                    if (sLen > 1e-3f) { sDirU /= sLen; sDirV /= sLen; }
-                                    else              { sDirU = 0.0f;  sDirV = -1.0f; }
+                            float lB[3] = {-lN[1]*lN[0], 1.0f - lN[1]*lN[1], -lN[1]*lN[2]};
+                            const float lbLen = std::sqrt(lB[0]*lB[0] + lB[1]*lB[1] + lB[2]*lB[2]);
+                            if (lbLen > 1e-4f) { lB[0] /= lbLen; lB[1] /= lbLen; lB[2] /= lbLen; }
+                            else               { lB[0] = 0.0f; lB[1] = 1.0f; lB[2] = 0.0f; }
 
-                                    const float dropMass = (d.streamId == 0)
-                                                               ? 0.18f
-                                                               : std::clamp(0.55f + d.radius * 55.0f, 0.58f, 1.05f);
+                            float lT[3] = {
+                                lB[1]*lN[2] - lB[2]*lN[1],
+                                lB[2]*lN[0] - lB[0]*lN[2],
+                                lB[0]*lN[1] - lB[1]*lN[0]
+                            };
+                            const float ltLen = std::sqrt(lT[0]*lT[0] + lT[1]*lT[1] + lT[2]*lT[2]);
+                            if (ltLen > 1e-4f) { lT[0] /= ltLen; lT[1] /= ltLen; lT[2] /= ltLen; }
+                            else               { lT[0] = 1.0f; lT[1] = 0.0f; lT[2] = 0.0f; }
 
-                                    auto ensureHitRec = [&](Ped hp) -> PedPhysRecord& {
-                                        PedPhysRecord& r = getOrCreate(hp);
-                                        r.ped             = hp;
-                                        r.pedExistsCached = true;
-                                        if (r.actorSlotIdx < 0) {
-                                            r.actorSlotIdx = findFastActorSlotLocked(hp);
-                                        }
-                                        return r;
-                                    };
+                            // For curved torso/breast/belly/buttock/shoulder zones, anchor at actual impact depth
+                            // so protruding breasts/glutes/bellies sit right inside the deferred OBB!
+                            const bool useImpactDepth = (zIdx == 1 || zIdx == 2 || zIdx == 3 ||
+                                                         zIdx == 5 || zIdx == 7 || zIdx == 8 || zIdx == 13);
+                            const float hitN = useImpactDepth
+                                                   ? std::clamp(locZ, surfN - 0.032f, surfN + zspec.frontPad * 0.85f)
+                                                   : surfN;
 
-                                    bool wentInsideMouth = false;
-                                    if (hitZone == phys::CumZone::Face && zp.mouthOpen01 > 0.10f && zp.mouthOpenRadM > 0.008f) {
-                                        const float mdx = d.pos[0] - zp.mouthWorldPos.x;
-                                        const float mdy = d.pos[1] - zp.mouthWorldPos.y;
-                                        const float mdz = d.pos[2] - zp.mouthWorldPos.z;
-                                        const float mDist = std::sqrt(mdx*mdx + mdy*mdy + mdz*mdz);
-                                        if (mDist < zp.mouthOpenRadM * 1.15f) {
-                                            wentInsideMouth = true;
-                                            if ((d.segIdx % 3) == 1) {
-                                                PedPhysRecord& rec = ensureHitRec(hitPed);
-                                                const float lipY = std::clamp(zp.mouthLocalV * 0.088f - zp.mouthOpenRadM * 1.10f, -0.078f, 0.01f);
-                                                const float lipX = std::clamp(locX * 0.65f, -0.025f, 0.025f);
-                                                const float idT[3] = {1.0f, 0.0f, 0.0f}, idB[3] = {0.0f, 1.0f, 0.0f}, idN[3] = {0.0f, 0.0f, 1.0f};
-                                                addRealImpactSplat(rec, phys::CumZone::Face, lipX, lipY, -0.004f,
-                                                                   idT, idB, idN, 0.0052f, 0.0f, -1.0f,
-                                                                   1.0f, zp.mouthOpen01, 0.68f, d.streamId);
-                                                rec.cum.addDeposit(hitZone, 0.14f * cfgCumStrength_, cfgCumDurationSec_);
-                                            }
-                                        }
-                                    }
-
-                                    if (!wentInsideMouth) {
-                                        PedPhysRecord& rec = ensureHitRec(hitPed);
-                                        const float hitX = std::clamp(locX, -zspec.halfU * 0.92f, zspec.halfU * 0.92f);
-                                        const float hitY = std::clamp(locY, -zspec.halfV * 0.92f, zspec.halfV * 0.92f);
-                                        if (d.fromVulvaDrip) {
-                                            addCreampieFlowSplat(rec, hitZone, hitX, hitY, surfN,
-                                                                 sDirU, sDirV,
-                                                                 std::clamp(d.radius * 1.45f, 0.0052f, 0.0085f),
-                                                                 std::clamp(0.95f * cfgCumStrength_, 0.65f, 1.65f),
-                                                                 0.22f);
-                                            rec.cum.addDeposit(hitZone, 0.24f * cfgCumStrength_, cfgCumDurationSec_);
-                                        } else {
-                                            const float mouthYM = zp.mouthLocalV * 0.088f;
-                                            const float jawW = (hitZone == phys::CumZone::Face && hitY < mouthYM - 0.004f)
-                                                                   ? std::clamp((mouthYM - hitY) * 35.0f, 0.0f, 1.0f)
-                                                                   : 0.0f;
-                                            addRealImpactSplat(rec, hitZone, hitX, hitY, surfN,
-                                                               lT, lB, lN, d.radius,
-                                                               sDirU, sDirV, jawW, zp.mouthOpen01, dropMass, d.streamId);
-                                            rec.cum.addDeposit(hitZone, 0.18f * cfgCumStrength_, cfgCumDurationSec_);
-                                        }
-                                    }
-                                }
-                                collided = true;
-                                break;
+                            best.valid = true;
+                            best.score = candScore;
+                            best.ped   = hitPed;
+                            best.zIdx  = zIdx;
+                            best.zp    = zp;
+                            best.locX  = locX;
+                            best.locY  = locY;
+                            best.hitT  = std::clamp(locX, -zspec.halfU * 0.92f, zspec.halfU * 0.92f);
+                            best.hitB  = std::clamp(locY, -zspec.halfV * 0.92f, zspec.halfV * 0.92f);
+                            best.hitN  = hitN;
+                            std::memcpy(best.lT, lT, 12);
+                            std::memcpy(best.lB, lB, 12);
+                            std::memcpy(best.lN, lN, 12);
+                            for (int k = 0; k < 3; ++k) {
+                                best.wT[k] = T[k]*lT[0] + B[k]*lT[1] + N[k]*lT[2];
+                                best.wB[k] = T[k]*lB[0] + B[k]*lB[1] + N[k]*lB[2];
                             }
                         }
                     }
+
+                    if (best.valid) {
+                        const phys::CumZone hitZone = static_cast<phys::CumZone>(best.zIdx);
+                        if (cfgEnableCumDecals_) {
+                            float sDirU = d.vel[0] * best.wT[0] + d.vel[1] * best.wT[1] + d.vel[2] * best.wT[2];
+                            float sDirV = d.vel[0] * best.wB[0] + d.vel[1] * best.wB[1] + d.vel[2] * best.wB[2];
+                            const float sLen = std::sqrt(sDirU * sDirU + sDirV * sDirV);
+                            if (sLen > 1e-3f) { sDirU /= sLen; sDirV /= sLen; }
+                            else              { sDirU = 0.0f;  sDirV = -1.0f; }
+
+                            const float dropMass = (d.streamId == 0)
+                                                       ? 0.18f
+                                                       : std::clamp(0.55f + d.radius * 55.0f, 0.58f, 1.15f);
+
+                            auto ensureHitRec = [&](Ped hp) -> PedPhysRecord& {
+                                PedPhysRecord& r = getOrCreate(hp);
+                                r.ped             = hp;
+                                r.pedExistsCached = true;
+                                if (r.actorSlotIdx < 0) {
+                                    r.actorSlotIdx = findFastActorSlotLocked(hp);
+                                }
+                                return r;
+                            };
+
+                            bool wentInsideMouth = false;
+                            if (hitZone == phys::CumZone::Face && best.zp.mouthOpen01 > 0.10f && best.zp.mouthOpenRadM > 0.008f) {
+                                const float mdx = d.pos[0] - best.zp.mouthWorldPos.x;
+                                const float mdy = d.pos[1] - best.zp.mouthWorldPos.y;
+                                const float mdz = d.pos[2] - best.zp.mouthWorldPos.z;
+                                const float mDist = std::sqrt(mdx*mdx + mdy*mdy + mdz*mdz);
+                                if (mDist < best.zp.mouthOpenRadM * 1.15f) {
+                                    wentInsideMouth = true;
+                                    if ((d.segIdx % 3) == 1) {
+                                        PedPhysRecord& rec = ensureHitRec(best.ped);
+                                        const float lipY = std::clamp(best.zp.mouthLocalV * 0.088f - best.zp.mouthOpenRadM * 1.10f, -0.078f, 0.01f);
+                                        const float lipX = std::clamp(best.locX * 0.65f, -0.025f, 0.025f);
+                                        const float idT[3] = {1.0f, 0.0f, 0.0f}, idB[3] = {0.0f, 1.0f, 0.0f}, idN[3] = {0.0f, 0.0f, 1.0f};
+                                        addRealImpactSplat(rec, phys::CumZone::Face, lipX, lipY, -0.004f,
+                                                           idT, idB, idN, 0.0052f, 0.0f, -1.0f,
+                                                           1.0f, best.zp.mouthOpen01, 0.68f, d.streamId);
+                                        rec.cum.addDeposit(hitZone, 0.14f * cfgCumStrength_, cfgCumDurationSec_);
+                                    }
+                                }
+                            }
+
+                            if (!wentInsideMouth) {
+                                PedPhysRecord& rec = ensureHitRec(best.ped);
+                                if (d.fromVulvaDrip) {
+                                    addCreampieFlowSplat(rec, hitZone, best.hitT, best.hitB, best.hitN,
+                                                         sDirU, sDirV,
+                                                         std::clamp(d.radius * 1.45f, 0.0052f, 0.0085f),
+                                                         std::clamp(0.95f * cfgCumStrength_, 0.65f, 1.65f),
+                                                         0.22f);
+                                    rec.cum.addDeposit(hitZone, 0.24f * cfgCumStrength_, cfgCumDurationSec_);
+                                } else {
+                                    const float mouthYM = best.zp.mouthLocalV * 0.088f;
+                                    const float jawW = (hitZone == phys::CumZone::Face && best.hitB < mouthYM - 0.004f)
+                                                           ? std::clamp((mouthYM - best.hitB) * 35.0f, 0.0f, 1.0f)
+                                                           : 0.0f;
+                                    addRealImpactSplat(rec, hitZone, best.hitT, best.hitB, best.hitN,
+                                                       best.lT, best.lB, best.lN, d.radius,
+                                                       sDirU, sDirV, jawW, best.zp.mouthOpen01, dropMass, d.streamId);
+                                    rec.cum.addDeposit(hitZone, 0.18f * cfgCumStrength_, cfgCumDurationSec_);
+                                }
+                            }
+                        }
+                        collided = true;
+                        break;
+                    }
                 }
 
-                // Real 3D Floor / Ground Impact -> transforms IMMEDIATELY on this render frame into a 3D Linear HDR puddle!
-                if (!collided && d.fromVulvaDrip && cfgEnableCumDecals_ &&
+                // Real 3D Floor / Ground Impact -> ALL droplets (creampie drips AND external ballistic jets) form 3D HDR puddles!
+                if (!collided && cfgEnableCumDecals_ &&
                     d.groundZ > -9000.0f && d.pos[2] <= d.groundZ + 0.014f) {
                     const float hitPos[3] = {d.pos[0], d.pos[1], d.groundZ};
                     addOrMergeGroundPuddle(hitPos, d.groundNorm, d.radius);
@@ -2436,8 +2608,10 @@ private:
         cb.sweatInfo[2] = maxActiveSweat01;
 
         // 1. Pack 3D volumetric liquid streams (kind=2 rounded capsules) + falling/satellite droplets (kind=0)
+        // Reserve at least 80 primitives for skin splats & floor puddles so high spurt counts never hide landed fluid!
+        const int dropletPackLimit = std::min(ocum_gfx::kMaxFluidPrimitives - 80, sweatPrimCount + 84);
         for (size_t i = 0; i < droplets_.size(); ++i) {
-            if (count >= ocum_gfx::kMaxFluidPrimitives) break;
+            if (count >= dropletPackLimit) break;
             const auto& d = droplets_[i];
             if (d.delaySec > 0.0f) continue;
 
@@ -2464,7 +2638,7 @@ private:
                     const float segY = nextSeg->pos[1] - d.pos[1];
                     const float segZ = nextSeg->pos[2] - d.pos[2];
                     const float slen = std::sqrt(segX * segX + segY * segY + segZ * segZ);
-                    if (slen > 0.0012f && slen < 0.115f) {
+                    if (slen > 0.0012f && slen < 0.185f) {
                         bool nextHasNext = false;
                         if (!nextIsQueued) {
                             for (size_t k2 = 0; k2 < droplets_.size(); ++k2) {
@@ -2885,29 +3059,39 @@ private:
         float       fwdOff;       // meters forward along bone facing normal
         float       upOff;        // meters along bone up
         float       halfU;        // meters collision half-width along T
-        float       halfV;        // meters collision half-height along B
-        float       Rx;           // ellipsoid radius X (meters)
+        float       halfV;        // meters collision half-height along B (or cylinder half-length)
+        float       Rx;           // ellipsoid radius X (or cylinder limb radius) (meters)
         float       Ry;           // ellipsoid radius Y (meters)
         float       baseHz;       // max OBB depth half-extent (meters)
         float       maxDripM;     // max rivulet length on this zone (meters)
         float       upNormalTilt; // upward normal bias (e.g. top of shoulders)
+        float       frontPad;     // outward surface protrusion margin for droplet impact (meters)
         bool        invertNormal;
         bool        isHair;
+        bool        isCylinder;   // true = 360-degree bone-axis cylinder (thighs/calves/forearms)
     };
     static constexpr ZoneBoneSpec kZoneSpecs_[static_cast<size_t>(phys::CumZone::COUNT)] = {
-        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.072f, 0.092f, 0.068f, 0.096f, 0.042f, 0.068f, 0.00f, false, false}, // 0: Face
-        {"SKEL_Spine3",     24818,  0.098f,  0.010f, 0.145f, 0.135f, 0.140f, 0.185f, 0.048f, 0.135f, 0.08f, false, false}, // 1: Chest
-        {"SKEL_Spine1",     24816,  0.098f,  0.000f, 0.135f, 0.135f, 0.135f, 0.175f, 0.046f, 0.135f, 0.00f, false, false}, // 2: Belly
-        {"SKEL_Spine2",     24817, -0.098f,  0.000f, 0.140f, 0.155f, 0.145f, 0.195f, 0.046f, 0.135f, 0.00f, true,  false}, // 3: Back
-        {"SKEL_L_Thigh",    58271,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.022f, 0.260f, 0.00f, false, false}, // 4: LeftInnerThigh (thin 22mm half-depth prevents outer-thigh bleed-through!)
-        {"SKEL_Pelvis",     11816,  0.082f, -0.055f, 0.110f, 0.105f, 0.120f, 0.155f, 0.036f, 0.115f, 0.00f, false, false}, // 5: Pelvis (pubis)
-        {"SKEL_Neck_1",     39317,  0.055f,  0.015f, 0.060f, 0.065f, 0.058f, 0.080f, 0.040f, 0.085f, 0.00f, false, false}, // 6: Neck
-        {"SKEL_L_UpperArm", 45509,  0.042f,  0.040f, 0.088f, 0.088f, 0.075f, 0.085f, 0.046f, 0.110f, 0.42f, false, false}, // 7: LeftShoulder
-        {"SKEL_R_UpperArm", 40269,  0.042f,  0.040f, 0.088f, 0.088f, 0.075f, 0.085f, 0.046f, 0.110f, 0.42f, false, false}, // 8: RightShoulder
-        {"SKEL_Head",       31086,  0.042f,  0.030f, 0.115f, 0.125f, 0.095f, 0.115f, 0.044f, 0.000f, 0.00f, false, true }, // 9: Hair
-        {"SKEL_R_Thigh",    51826,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.022f, 0.260f, 0.00f, false, false}, // 10: RightInnerThigh (thin 22mm half-depth prevents outer-thigh bleed-through!)
-        {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.058f, 0.072f, 0.056f, 0.072f, 0.048f, 0.068f, 0.00f, false, false}, // 11: Vulva (introitus)
-        {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.080f, 0.088f, 0.082f, 0.095f, 0.052f, 0.115f, 0.00f, false, false}, // 12: Perineum (gluteal bridge)
+        // boneName           id     fwdOff   upOff   halfU   halfV   Rx      Ry      baseHz  maxDrip upTilt frontPad inv    hair   cyl
+        {"SKEL_Head",       31086,  0.074f,  0.014f, 0.076f, 0.095f, 0.068f, 0.096f, 0.044f, 0.068f, 0.00f, 0.024f, false, false, false}, // 0: Face
+        {"SKEL_Spine3",     24818,  0.098f,  0.010f, 0.178f, 0.160f, 0.155f, 0.195f, 0.105f, 0.145f, 0.08f, 0.078f, false, false, false}, // 1: Chest & Breasts
+        {"SKEL_Spine1",     24816,  0.098f,  0.000f, 0.168f, 0.155f, 0.150f, 0.185f, 0.088f, 0.145f, 0.00f, 0.052f, false, false, false}, // 2: Belly / Abdomen
+        {"SKEL_Spine2",     24817, -0.098f,  0.000f, 0.175f, 0.185f, 0.160f, 0.205f, 0.092f, 0.145f, 0.00f, 0.048f, true,  false, false}, // 3: Back
+        {"SKEL_L_Thigh",    58271,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.024f, 0.260f, 0.00f, 0.026f, false, false, false}, // 4: LeftInnerThigh (creampie flow)
+        {"SKEL_Pelvis",     11816,  0.086f, -0.045f, 0.158f, 0.128f, 0.140f, 0.165f, 0.074f, 0.125f, 0.00f, 0.048f, false, false, false}, // 5: Pelvis (pubis & hips)
+        {"SKEL_Neck_1",     39317,  0.055f,  0.015f, 0.064f, 0.068f, 0.058f, 0.080f, 0.044f, 0.085f, 0.00f, 0.024f, false, false, false}, // 6: Neck
+        {"SKEL_L_UpperArm", 45509,  0.044f,  0.040f, 0.105f, 0.105f, 0.082f, 0.095f, 0.072f, 0.115f, 0.42f, 0.042f, false, false, false}, // 7: LeftShoulder
+        {"SKEL_R_UpperArm", 40269,  0.044f,  0.040f, 0.105f, 0.105f, 0.082f, 0.095f, 0.072f, 0.115f, 0.42f, 0.042f, false, false, false}, // 8: RightShoulder
+        {"SKEL_Head",       31086,  0.042f,  0.030f, 0.115f, 0.125f, 0.095f, 0.115f, 0.046f, 0.000f, 0.00f, 0.028f, false, true,  false}, // 9: Hair
+        {"SKEL_R_Thigh",    51826,  0.082f, -0.155f, 0.088f, 0.165f, 0.078f, 0.220f, 0.024f, 0.260f, 0.00f, 0.026f, false, false, false}, // 10: RightInnerThigh (creampie flow)
+        {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.058f, 0.072f, 0.056f, 0.072f, 0.048f, 0.068f, 0.00f, 0.022f, false, false, false}, // 11: Vulva (introitus)
+        {"SKEL_Pelvis",     11816,  0.000f,  0.000f, 0.080f, 0.088f, 0.082f, 0.095f, 0.052f, 0.115f, 0.00f, 0.024f, false, false, false}, // 12: Perineum (gluteal bridge)
+        {"SKEL_Pelvis",     11816,  0.115f, -0.025f, 0.178f, 0.148f, 0.150f, 0.165f, 0.094f, 0.145f, 0.06f, 0.058f, false, false, false}, // 13: Buttocks (posterior glutes)
+        {"SKEL_L_Thigh",    58271,  0.000f,  0.000f, 0.105f, 0.215f, 0.088f, 0.215f, 0.054f, 0.175f, 0.00f, 0.028f, false, false, true }, // 14: LeftThighOuter (360-deg cylinder)
+        {"SKEL_R_Thigh",    51826,  0.000f,  0.000f, 0.105f, 0.215f, 0.088f, 0.215f, 0.054f, 0.175f, 0.00f, 0.028f, false, false, true }, // 15: RightThighOuter (360-deg cylinder)
+        {"SKEL_L_Calf",     63931,  0.000f,  0.000f, 0.075f, 0.205f, 0.058f, 0.205f, 0.044f, 0.155f, 0.00f, 0.024f, false, false, true }, // 16: LeftCalf (360-deg cylinder)
+        {"SKEL_R_Calf",     36864,  0.000f,  0.000f, 0.075f, 0.205f, 0.058f, 0.205f, 0.044f, 0.155f, 0.00f, 0.024f, false, false, true }, // 17: RightCalf (360-deg cylinder)
+        {"SKEL_L_Forearm",  61163,  0.000f,  0.000f, 0.060f, 0.150f, 0.046f, 0.150f, 0.042f, 0.105f, 0.00f, 0.024f, false, false, true }, // 18: LeftArm (360-deg cylinder)
+        {"SKEL_R_Forearm",  28252,  0.000f,  0.000f, 0.060f, 0.150f, 0.046f, 0.150f, 0.042f, 0.105f, 0.00f, 0.024f, false, false, true }, // 19: RightArm (360-deg cylinder)
     };
 
     struct WorldDecalEntry {
@@ -2966,6 +3150,8 @@ private:
     bool  cfgEnableCumEffects_     = true;
     bool  cfgEnableCumDecals_      = true;
     float cfgCumStrength_          = 1.0f;
+    float cfgCumJetIntensity_      = 1.0f;
+    int   cfgCumSpurtCount_        = 0;
     float cfgCumDurationSec_       = 180.0f;
     bool  cfgEnableSweat_          = true;
     float cfgSweatStrength_        = 1.0f;
@@ -3016,7 +3202,7 @@ private:
                 gp.p0V = -span;
                 gp.p2V =  span;
                 // Occasionally leave a small discrete satellite bead 3.5..6.5 cm from the main puddle
-                if (groundPuddles_.size() < 20 && nextRng01() < 0.42f) {
+                if (groundPuddles_.size() < 32 && nextRng01() < 0.42f) {
                     const float ang = nextRng01() * phys::kTau;
                     const float dist = 0.036f + 0.028f * nextRng01();
                     float spPos[3] = {
@@ -3038,7 +3224,7 @@ private:
                 return;
             }
         }
-        if (groundPuddles_.size() >= 20) groundPuddles_.erase(groundPuddles_.begin());
+        if (groundPuddles_.size() >= 32) groundPuddles_.erase(groundPuddles_.begin());
 
         float N[3] = {hitNorm[0], hitNorm[1], hitNorm[2]};
         const float nLen = std::sqrt(N[0]*N[0] + N[1]*N[1] + N[2]*N[2]);
@@ -3902,7 +4088,7 @@ private:
             nearest->initMass  = std::max(nearest->initMass, nearest->mass);
             return;
         }
-        if (rec.splats.size() >= 40) {
+        if (rec.splats.size() >= 64) {
             rec.splats.erase(rec.splats.begin());
         }
 
@@ -3940,7 +4126,12 @@ private:
             s.initMass = s.mass;
             s.p0U = 0.0f; s.p0V = 0.0f;
             s.p1U = splashDirU * 0.005f; s.p1V = splashDirV * 0.005f;
-            s.hx  = 0.024f; s.hy = 0.026f; s.hz = std::min(zspec.baseHz, 0.020f);
+            s.hx  = 0.024f; s.hy = 0.026f;
+            const bool deepZone = zspec.isCylinder ||
+                                  zone == phys::CumZone::Chest || zone == phys::CumZone::Belly ||
+                                  zone == phys::CumZone::Back  || zone == phys::CumZone::Buttocks ||
+                                  zone == phys::CumZone::Pelvis;
+            s.hz  = std::min(zspec.baseHz, deepZone ? 0.052f : 0.026f);
         } else {
             // Main arterial stream impact: lush whipped viscoelastic ribbon + coalesced pool + gravity rivulet!
             s.flags    = ocum_gfx::kFluidFlagHasRibbon | ocum_gfx::kFluidFlagPool | ocum_gfx::kFluidFlagHasDrip;
@@ -3990,7 +4181,8 @@ private:
         nat::requestNamedPtfxAssetHash(kPtfxAssetCodeCore);
     }
 
-    void emitCumPtfxBurstLocked(Vector3 pos, const float dir[3], float scale,
+    void emitCumPtfxBurstLocked(Vector3 pos, const float dir[3], float scale, float decayFactor,
+                                float groundZ, const float groundNorm[3],
                                 int emitterActorIdx, Ped targetPed,
                                 std::vector<std::string>& outLogs) {
         // Launch strictly straight out of the urethra along `dir` (live MH_C_PenisTip axis) with real gravity!
@@ -4021,18 +4213,27 @@ private:
         const uint32_t sid = nextStreamId_++;
         if (nextStreamId_ == 0u) nextStreamId_ = 1u;
 
+        const float jetInt   = std::clamp(cfgCumJetIntensity_, 0.2f, 2.5f);
+        const float decayClp = std::clamp(decayFactor, 0.35f, 1.0f);
+        const float radScale = std::clamp(0.72f + 0.28f * jetInt, 0.72f, 1.48f) *
+                               std::clamp(0.76f + 0.24f * std::max(cfgCumStrength_, scale), 0.65f, 1.35f);
+
         // 1. Continuous coherent 3D Volumetric Liquid Stream exiting straight out of the urethra along `dir`
-        const int streamSegs = std::clamp(static_cast<int>(std::lround(14.0f * std::clamp(scale, 0.80f, 1.30f))), 12, 16);
-        // Natural arterial ejection velocity (1.35..1.85 m/s) pulsing per spurt; pure ballistic gravity (-9.81 m/s^2)
-        const float baseSpd = (1.35f + 0.40f * nextRand01()) * std::clamp(scale, 0.80f, 1.25f);
+        const int streamSegs = std::clamp(
+            static_cast<int>(std::lround(14.0f * (0.65f + 0.35f * jetInt) * (0.72f + 0.28f * decayClp))), 8, 22);
+        // Natural arterial ejection velocity scaling smoothly with OCum Jet Intensity (1.0x -> ~1.55..2.00 m/s on 1st shot)
+        const float baseSpd = (1.55f + 0.45f * nextRand01()) *
+                              (0.56f + 0.44f * decayClp) *
+                              (0.48f + 0.52f * jetInt);
         const float streamVel[3] = {dx * baseSpd, dy * baseSpd, dz * baseSpd};
         const float streamSeed   = nextRand01() * 100.0f;
         // One smooth C1 pulse-level sweep vector (ZERO per-segment random lateral jitter -> ZERO zigzag kinks!)
-        const float pulseSweepX  = (nextRand01() - 0.5f) * 0.045f;
-        const float pulseSweepY  = (nextRand01() - 0.5f) * 0.028f;
+        const float pulseSweepX  = (nextRand01() - 0.5f) * 0.048f;
+        const float pulseSweepY  = (nextRand01() - 0.5f) * 0.030f;
+        const float dropLife     = std::clamp(1.10f + 0.35f * jetInt, 1.05f, 2.00f);
 
         for (int k = 0; k < streamSegs; ++k) {
-            if (droplets_.size() >= 120) {
+            if (droplets_.size() >= 320) {
                 droplets_.erase(droplets_.begin());
             }
             const float tFrac = static_cast<float>(k) / static_cast<float>(std::max(1, streamSegs - 1));
@@ -4049,27 +4250,33 @@ private:
             d.vel[2] = streamVel[2] * velScale + (rz * sweepX + bz * sweepY) * baseSpd;
             d.streamId        = sid;
             d.segIdx          = k;
-            d.delaySec        = 0.001f + static_cast<float>(k) * 0.0085f;
+            d.delaySec        = 0.001f + static_cast<float>(k) * 0.0082f;
             d.emitterActorIdx = emitterActorIdx;
             d.hasTarget       = targetPed.valid();
             d.targetPed       = targetPed;
-            d.maxLife         = 1.05f;
+            d.groundZ         = groundZ;
+            if (groundNorm) {
+                d.groundNorm[0] = groundNorm[0];
+                d.groundNorm[1] = groundNorm[1];
+                d.groundNorm[2] = groundNorm[2];
+            }
+            d.maxLife         = dropLife;
             const float headBoost = 1.0f - 0.34f * tFrac;
-            d.radius = (0.0052f * headBoost) * std::clamp(scale, 0.85f, 1.25f);
+            d.radius = (0.0052f * headBoost) * radScale;
             d.age    = 0.0f;
             d.seed   = streamSeed + static_cast<float>(k) * 0.37f;
             droplets_.push_back(d);
         }
 
         // 2. Fine satellite spray droplets along the same urethra cone
-        const int satCount = std::clamp(static_cast<int>(std::lround(4.0f * std::clamp(scale, 0.5f, 1.4f))), 3, 6);
+        const int satCount = std::clamp(static_cast<int>(std::lround(4.0f * jetInt)), 2, 9);
         for (int i = 0; i < satCount; ++i) {
-            if (droplets_.size() >= 115) {
+            if (droplets_.size() >= 315) {
                 droplets_.erase(droplets_.begin());
             }
             const float u1 = nextRand01();
             const float u2 = nextRand01();
-            const float spread = 0.055f * std::sqrt(u1);
+            const float spread = (0.055f + 0.018f * std::min(jetInt, 2.0f)) * std::sqrt(u1);
             const float phi    = u2 * phys::kTau;
             const float sx     = std::cos(phi) * spread;
             const float sy     = std::sin(phi) * spread;
@@ -4087,8 +4294,14 @@ private:
             d.emitterActorIdx = emitterActorIdx;
             d.hasTarget       = targetPed.valid();
             d.targetPed       = targetPed;
-            d.maxLife         = 0.95f;
-            d.radius          = (0.0026f + 0.0020f * nextRand01()) * std::clamp(scale, 0.80f, 1.25f);
+            d.groundZ         = groundZ;
+            if (groundNorm) {
+                d.groundNorm[0] = groundNorm[0];
+                d.groundNorm[1] = groundNorm[1];
+                d.groundNorm[2] = groundNorm[2];
+            }
+            d.maxLife         = dropLife * 0.92f;
+            d.radius          = (0.0026f + 0.0020f * nextRand01()) * radScale;
             d.age             = 0.0f;
             d.seed            = nextRand01() * 100.0f;
             droplets_.push_back(d);
@@ -4096,8 +4309,8 @@ private:
 
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "[OStimGTA] OCum 3D urethra stream: segs=%d sat=%d spd=%.2f dir=(%.2f,%.2f,%.2f)",
-                      streamSegs, satCount, baseSpd, dx, dy, dz);
+                      "[OStimGTA] OCum 3D urethra stream: segs=%d sat=%d spd=%.2f jet=%.2f dir=(%.2f,%.2f,%.2f)",
+                      streamSegs, satCount, baseSpd, jetInt, dx, dy, dz);
         outLogs.emplace_back(buf);
     }
 
