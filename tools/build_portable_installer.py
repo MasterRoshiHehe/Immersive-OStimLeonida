@@ -9,6 +9,7 @@ Then optionally packages a complete test release zip alongside OStimGTA.asi.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib.metadata as importlib_meta
 import os
@@ -21,6 +22,7 @@ from pathlib import Path
 VERSION = "5.5.0"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
+PREBUILT_STUB_EXE = TOOLS_DIR / "prebuilt" / "OStimGTA_Installer.exe"
 OUT_STAGE_DIR = REPO_ROOT / "release" / f"OStimGTA_v{VERSION}"
 OUT_ZIP_PATH = REPO_ROOT / "release" / f"OStimGTA_v{VERSION}.zip"
 
@@ -103,6 +105,9 @@ REQUIRED_DISTS = [
 TOOL_SCRIPTS = [
     "launcher.py",
     "convert_ostim.py",
+    "ostim_retarget.py",
+    "convert_sims4_ww.py",
+    "convert_vam.py",
     "inspect_hkx.py",
     "bake_contacts.py",
     "audit_animations.py",
@@ -300,14 +305,46 @@ def package_release_zip(stage_dir: Path, out_zip: Path) -> None:
     (REPO_ROOT / "release" / "SHA256SUMS.txt").write_text("\n".join(gh_sums) + "\n", encoding="utf-8")
 
 
-def main() -> int:
-    if OUT_STAGE_DIR.exists():
-        shutil.rmtree(OUT_STAGE_DIR)
-    OUT_STAGE_DIR.mkdir(parents=True, exist_ok=True)
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build portable OStimGTA_Installer package")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=OUT_STAGE_DIR,
+        help=f"Output staging directory (default: {OUT_STAGE_DIR})",
+    )
+    parser.add_argument(
+        "--no-zip",
+        action="store_true",
+        help="Build OStimGTA_Installer.exe + _installer/ (+ local OStimGTA.asi) without writing release zip or SHA256SUMS.txt",
+    )
+    parser.add_argument(
+        "--rebuild-stub",
+        action="store_true",
+        help="Force recompiling OStimGTA_Installer.exe (avoid unless installer_stub.cpp changed, to preserve Defender cloud reputation)",
+    )
+    args = parser.parse_args(argv)
+    stage_dir: Path = args.out_dir
 
-    compile_stub(OUT_STAGE_DIR / "OStimGTA_Installer.exe")
-    build_installer_runtime(OUT_STAGE_DIR / "_installer")
-    package_release_zip(OUT_STAGE_DIR, OUT_ZIP_PATH)
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    if not args.rebuild_stub and PREBUILT_STUB_EXE.is_file():
+        shutil.copy2(PREBUILT_STUB_EXE, stage_dir / "OStimGTA_Installer.exe")
+        print(f"[Stub] Reusing prebuilt {PREBUILT_STUB_EXE} (SHA-256: {sha256_file(stage_dir / 'OStimGTA_Installer.exe')})")
+    else:
+        compile_stub(stage_dir / "OStimGTA_Installer.exe")
+        PREBUILT_STUB_EXE.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stage_dir / "OStimGTA_Installer.exe", PREBUILT_STUB_EXE)
+    build_installer_runtime(stage_dir / "_installer")
+    if args.no_zip:
+        src_asi = REPO_ROOT / "OStimGTA.asi"
+        if src_asi.is_file():
+            shutil.copy2(src_asi, stage_dir / "OStimGTA.asi")
+        print(f"[Preview] Built portable installer in {stage_dir}")
+    else:
+        package_release_zip(stage_dir, OUT_ZIP_PATH)
     return 0
 
 
