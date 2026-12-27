@@ -338,8 +338,37 @@ def scan_generic_pack_layout(root: str) -> Dict[str, List[str]]:
     return out
 
 
+def scan_external_pack_files(root: str) -> Tuple[List[str], List[str]]:
+    """Find Sims 4 WickedWhims (.package) and Virt-A-Mate (.var/.bvh/Timeline .json/.vap) files."""
+    ww_files: List[str] = []
+    vam_files: List[str] = []
+    if not os.path.isdir(root):
+        return ww_files, vam_files
+    excl = make_generic_excluder(root)
+    for dp, dn, fn in os.walk(root):
+        dn[:] = [d for d in sorted(dn) if not excl(os.path.join(dp, d))]
+        parts_low = [p.lower() for p in re.split(r"[\\/]+", os.path.relpath(dp, root))]
+        in_ostim_tree = "ostim" in parts_low
+        for f in sorted(fn):
+            fl = f.lower()
+            full = os.path.join(dp, f)
+            if fl.endswith(".package"):
+                ww_files.append(full)
+            elif fl.endswith((".var", ".bvh")):
+                vam_files.append(full)
+            elif fl.endswith((".json", ".vap")) and not in_ostim_tree and fl != "meta.json" and not fl.startswith(".ready_"):
+                try:
+                    with open(full, "rb") as fh:
+                        head = fh.read(65536)
+                    if b'"Clips"' in head or (b'"atoms"' in head and b'"storables"' in head):
+                        vam_files.append(full)
+                except OSError:
+                    pass
+    return ww_files, vam_files
+
+
 def count_generic_pack(root: str) -> Tuple[int, int]:
-    """(.hkx clips, scene JSONs) an add-on would contribute; 0, 0 means it is not an OStim add-on."""
+    """(clips, scenes) an add-on would contribute (OStim .hkx, Sims 4 WW .package, or VaM .var/.bvh)."""
     layout = scan_generic_pack_layout(root)
     excl = make_generic_excluder(root)
     hkx = scenes = 0
@@ -352,7 +381,61 @@ def count_generic_pack(root: str) -> Tuple[int, int]:
             dn[:] = [d for d in dn if not excl(os.path.join(dp, d))]
             if "scenes" in [p.lower() for p in re.split(r"[\\/]+", os.path.relpath(dp, od))]:
                 scenes += sum(1 for f in fn if f.lower().endswith(".json"))
-    return hkx, scenes
+    if hkx > 0 or scenes > 0:
+        return hkx, scenes
+
+    # Fallback: count Sims 4 WickedWhims (.package) and Virt-A-Mate (.var/.bvh/Timeline) animations
+    ww_files, vam_files = scan_external_pack_files(root)
+    ext_clips = 0
+    ext_scenes = 0
+    if ww_files:
+        try:
+            import convert_sims4_ww as s4ww
+            for pf in ww_files:
+                entries = s4ww.read_dbpf_package(pf)
+                n_clip = sum(1 for e in entries if e.res_type == s4ww.TYPE_CLIP)
+                ext_clips += n_clip
+                xml_cnt = 0
+                for e in entries:
+                    if e.res_type == s4ww.TYPE_SNIPPET_XML:
+                        xml_cnt += len(s4ww.parse_ww_xml(e.data, {}))
+                ext_scenes += xml_cnt if xml_cnt > 0 else n_clip
+        except Exception:
+            ext_clips += len(ww_files)
+            ext_scenes += len(ww_files)
+    if vam_files:
+        try:
+            import zipfile as _zf
+            for vf in vam_files:
+                vl = vf.lower()
+                if vl.endswith(".bvh"):
+                    ext_clips += 1
+                    ext_scenes += 1
+                elif vl.endswith(".var"):
+                    with _zf.ZipFile(vf, "r") as zf:
+                        for zn in zf.namelist():
+                            znl = zn.lower()
+                            if znl == "meta.json":
+                                continue
+                            if znl.endswith(".bvh"):
+                                ext_clips += 1
+                                ext_scenes += 1
+                            elif znl.endswith((".json", ".vap")):
+                                raw = zf.read(zn)
+                                if b'"Controllers"' in raw and b'"AnimationName"' in raw:
+                                    n_cl = raw.count(b'"AnimationName"')
+                                    ext_clips += max(1, n_cl)
+                                    ext_scenes += max(1, n_cl)
+                elif vl.endswith((".json", ".vap")):
+                    with open(vf, "rb") as fh:
+                        raw = fh.read()
+                    n_cl = raw.count(b'"AnimationName"')
+                    ext_clips += max(1, n_cl)
+                    ext_scenes += max(1, n_cl)
+        except Exception:
+            ext_clips += len(vam_files)
+            ext_scenes += len(vam_files)
+    return ext_clips, ext_scenes
 
 
 # ---------------------------------------------------------------------------
@@ -2229,6 +2312,48 @@ def run_conversion(
     log(f"      Non-scene OStim JSONs ({sum(json_counts.values()):,} files, {json_bytes / (1024*1024):.2f} MB): {json_counts}")
     log(f"      Translations transcoded to UTF-8: {n_tr:,} files ({tr_bytes / 1024:.1f} KB)\n")
     prog("assets", 1, 1, "Assets merged")
+
+    # Step 6b: Convert any imported external-format packs (Sims 4 WickedWhims .package, Virt-A-Mate .var/.bvh)
+    if packs_dir and GENERIC_PACKS:
+        ext_converted = False
+        for pack_label, folder in GENERIC_PACKS:
+            if not pack_enabled(pack_label):
+                continue
+            groot = os.path.join(packs_dir, folder)
+            ww_files, vam_files = scan_external_pack_files(groot)
+            if ww_files:
+                _check_cancel(cancel_event)
+                import convert_sims4_ww as s4ww
+                log(f"[6b] Converting Sims 4 WickedWhims pack '{pack_label}' ({len(ww_files)} .package file(s))...")
+                ww_res = s4ww.convert_ww_packages(
+                    ww_files,
+                    out_dir_abs,
+                    pack_name=pack_label,
+                    link_to_hubs=True,
+                    bake_contacts_after=False,
+                    log_cb=log,
+                )
+                total_playable += int(ww_res.get("scenes_written", 0))
+                ext_converted = True
+            if vam_files:
+                _check_cancel(cancel_event)
+                import convert_vam as cvam
+                log(f"[6b] Converting Virt-A-Mate pack '{pack_label}' ({len(vam_files)} file(s))...")
+                vam_res = cvam.convert_vam_inputs(
+                    vam_files,
+                    out_dir_abs,
+                    pack_name=pack_label,
+                    link_to_hubs=True,
+                    bake_contacts_after=False,
+                    log_cb=log,
+                )
+                total_playable += int(vam_res.get("scenes_written", 0))
+                ext_converted = True
+        if ext_converted:
+            manifest_path = os.path.join(out_dir_abs, "animations", "manifest.json")
+            if os.path.isfile(manifest_path):
+                with open(manifest_path, "r", encoding="utf-8") as mf:
+                    manifest_anims = json.load(mf).get("animations", {})
 
     # Step 7: Final cross-check of ALL emitted scene animation references
     _check_cancel(cancel_event)

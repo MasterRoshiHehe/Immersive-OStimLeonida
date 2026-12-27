@@ -60,6 +60,14 @@ try:
     import bake_contacts  # noqa: E402
 except ImportError:
     from tools import bake_contacts  # type: ignore  # noqa: E402
+try:
+    import convert_sims4_ww  # noqa: E402, F401
+    import convert_vam  # noqa: E402, F401
+except ImportError:
+    try:
+        from tools import convert_sims4_ww, convert_vam  # type: ignore  # noqa: E402, F401
+    except ImportError:
+        pass
 
 # ---------------------------------------------------------------------------
 # Constants, Palette & Base Pack Catalog
@@ -429,7 +437,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "status_not_installed": "Не установлен",
         "btn_pick_zip": ".zip/.7z",
         "btn_page": "↗",
-        "tip_pick_zip": "Указать локальный архив .zip / .7z",
+        "tip_pick_zip": "Указать локальный архив или пак (.zip / .7z / .package / .var / .bvh)",
         "tip_page": "Открыть страницу мода",
         "tier1": "Открытые лицензии — спасибо авторам за открытость! ♥",
         "tier1_sub": "Авторы разрешили свободно переносить свою работу. Кнопка git копирует ссылку для установки.",
@@ -456,10 +464,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "link_copied": "Ссылка скопирована: {url}",
         "imp_label": "Импорт по ссылке на GitHub:",
         "imp_do": "Импортировать",
-        "imp_archive": "Из архива .zip/.7z…",
+        "imp_archive": "Из файла (.zip/.7z/.package/.var/.bvh)…",
         "imp_bad_url": "Это не похоже на ссылку на репозиторий GitHub.",
         "imp_not_found": "Репозиторий {repo} не найден или GitHub недоступен.",
-        "imp_not_ostim": "{repo}: в нём нет ни анимаций (.hkx), ни сцен OStim.",
+        "imp_not_ostim": "{repo}: не найдено анимаций (OStim .hkx, Sims 4 WW .package или VaM .var/.bvh).",
         "imp_base_already": "OStimNG База уже встроена и устанавливается автоматически.",
         "confirm_legacy_title": "Обнаружены паки от прошлой версии",
         "confirm_legacy_body": "В папке OStimGTA найдены уже установленные паки от прошлой версии:\n{packs}\n\nПолная конвертация пересоберёт папку только из базы OStimNG и паков из раздела «Добавлены вами» (старые паки будут заменены — их можно заново импортировать по ссылке или из архива).\n\nЕсли вы хотите просто обновить OStimGTA.asi и сохранить старые паки — нажмите «Нет» и снимите галочку «Переконвертировать с нуля».\n\nПродолжить пересборку?",
@@ -528,7 +536,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "status_not_installed": "Not installed",
         "btn_pick_zip": ".zip/.7z",
         "btn_page": "↗",
-        "tip_pick_zip": "Pick a local .zip / .7z archive",
+        "tip_pick_zip": "Pick a local pack (.zip / .7z / .package / .var / .bvh)",
         "tip_page": "Open mod page in browser",
         "tier1": "Open licences — thank you to the authors for being open! ♥",
         "tier1_sub": "The authors allow their work to be ported freely. The git button copies the link for installing.",
@@ -555,10 +563,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "link_copied": "Link copied: {url}",
         "imp_label": "Import from a GitHub link:",
         "imp_do": "Import",
-        "imp_archive": "From a .zip/.7z archive…",
+        "imp_archive": "From file (.zip/.7z/.package/.var/.bvh)…",
         "imp_bad_url": "That does not look like a GitHub repository link.",
         "imp_not_found": "Repository {repo} not found, or GitHub is unreachable.",
-        "imp_not_ostim": "{repo}: no animations (.hkx) and no OStim scenes in it.",
+        "imp_not_ostim": "{repo}: no supported animations found (OStim .hkx, Sims 4 WW .package, or VaM .var/.bvh).",
         "imp_base_already": "OStimNG Base is already built in and installed automatically.",
         "confirm_legacy_title": "Existing packs from previous version",
         "confirm_legacy_body": "Packs from a previous installation were found in OStimGTA:\n{packs}\n\nA full conversion rebuilds the folder using only OStimNG Base and packs listed under \"Added by you\" (older packs will be replaced — you can re-import them via link or archive).\n\nTo just update OStimGTA.asi and keep your existing packs, click No and uncheck \"Re-convert from scratch\".\n\nContinue rebuilding?",
@@ -1112,7 +1120,13 @@ def extract_archive(
             "Cannot extract .7z archive: install 7-Zip (7z.exe) or py7zr, or re-pack as .zip."
         )
 
-    raise RuntimeError(f"Unsupported archive format: {ext} (expected .zip or .7z)")
+    if ext in (".package", ".var", ".bvh", ".vap", ".json"):
+        progress_cb(0, 1)
+        shutil.copy2(archive_path, os.path.join(dest_dir, os.path.basename(archive_path)))
+        progress_cb(1, 1)
+        return
+
+    raise RuntimeError(f"Unsupported archive format: {ext} (expected .zip, .7z, .package, .var, .bvh, .json, or .vap)")
 
 
 def find_ostimng_data_dir(base_cache_dir: str) -> Optional[str]:
@@ -1942,7 +1956,10 @@ class OStimLauncherApp:
             return
         chosen = filedialog.askopenfilename(
             title=self.tr("imp_archive"),
-            filetypes=[("Archives (*.zip, *.7z)", "*.zip *.7z"), ("All files", "*.*")],
+            filetypes=[
+                ("Animation packs (*.zip, *.7z, *.package, *.var, *.bvh, *.json, *.vap)", "*.zip *.7z *.package *.var *.bvh *.json *.vap"),
+                ("All files", "*.*"),
+            ],
         )
         if not chosen:
             return
@@ -2248,7 +2265,10 @@ class OStimLauncherApp:
             return
         chosen = filedialog.askopenfilename(
             title=self.tr("select_archive_title", pack=pack_id),
-            filetypes=[("Archives (*.zip, *.7z)", "*.zip *.7z"), ("All files", "*.*")],
+            filetypes=[
+                ("Animation packs (*.zip, *.7z, *.package, *.var, *.bvh, *.json, *.vap)", "*.zip *.7z *.package *.var *.bvh *.json *.vap"),
+                ("All files", "*.*"),
+            ],
         )
         if chosen:
             self.local_archives[pack_id] = os.path.abspath(chosen)
