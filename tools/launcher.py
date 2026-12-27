@@ -74,11 +74,12 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "OStimGTA Installer"
-APP_VERSION = "5.6.0.1"
+APP_VERSION = "5.6.0.2"
 VICEHOOK_RELEASES_URL = "https://github.com/0x000NULL/vicehook/releases"
 OSTIMGTA_RELEASES_API = "https://api.github.com/repos/charleskleinman/OStimGTA/releases/latest"
-TRIBUTE_URL_RU = "https://web.tribute.tg/d/XCn"
-TRIBUTE_URL_EN = "https://web.tribute.tg/d/XCl"
+SUPPORT_FUNDING_YML_URL = "https://raw.githubusercontent.com/charleskleinman/OStimGTA/main/.github/FUNDING.yml"
+SUPPORT_FALLBACK_URL = "https://github.com/charleskleinman/OStimGTA"
+_SUPPORT_URLS_CACHE: Dict[str, str] = {}
 ASI_NAME = "OStimGTA.asi"
 USER_AGENT = f"OStimGTA-Installer/{APP_VERSION}"
 
@@ -2574,7 +2575,32 @@ class OStimLauncherApp:
         btn_row.pack(anchor="center", pady=(0, 10))
 
         def cur_url() -> str:
-            return TRIBUTE_URL_RU if mode[0] == "ru" else TRIBUTE_URL_EN
+            return _SUPPORT_URLS_CACHE.get(mode[0], SUPPORT_FALLBACK_URL)
+
+        def _fetch_support_urls() -> None:
+            if "ru" in _SUPPORT_URLS_CACHE and "en" in _SUPPORT_URLS_CACHE:
+                return
+            try:
+                req = urllib.request.Request(
+                    SUPPORT_FUNDING_YML_URL,
+                    headers={"User-Agent": USER_AGENT},
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    raw = resp.read().decode("utf-8", errors="ignore")
+                found = re.findall(r"https://[^\s\"']+", raw)
+                if len(found) >= 2:
+                    _SUPPORT_URLS_CACHE["en"] = found[0]
+                    _SUPPORT_URLS_CACHE["ru"] = found[1]
+                elif len(found) == 1:
+                    _SUPPORT_URLS_CACHE["en"] = found[0]
+                    _SUPPORT_URLS_CACHE["ru"] = found[0]
+            except Exception:
+                return
+            try:
+                if win.winfo_exists():
+                    win.after(0, refresh_mode)
+            except Exception:
+                pass
 
         def open_url(_e=None) -> None:
             webbrowser.open(cur_url())
@@ -2661,6 +2687,8 @@ class OStimLauncherApp:
 
         switch_lbl.bind("<Button-1>", toggle_mode)
         refresh_mode()
+        if "ru" not in _SUPPORT_URLS_CACHE or "en" not in _SUPPORT_URLS_CACHE:
+            threading.Thread(target=_fetch_support_urls, daemon=True).start()
 
         win.bind("<Escape>", lambda _e: win.destroy())
         win.protocol("WM_DELETE_WINDOW", win.destroy)
