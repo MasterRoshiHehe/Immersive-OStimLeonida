@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.spatial.transform import Rotation, Slerp
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -103,28 +102,141 @@ def qconj(q: np.ndarray) -> np.ndarray:
 
 
 def qrot(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Rotate 3D vector(s) v by unit xyzw quaternion(s) q."""
-    qv = q[..., :3]
-    qw = q[..., 3:4]
-    t = 2.0 * np.cross(qv, v)
-    return v + qw * t + np.cross(qv, t)
+    """Rotate 3D vector(s) v by unit xyzw quaternion(s) q (inline cross, avoids np.cross overhead)."""
+    qx, qy, qz, qw = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+    vx, vy, vz = v[..., 0], v[..., 1], v[..., 2]
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+    out = np.empty_like(v, dtype=np.float64)
+    out[..., 0] = vx + qw * tx + (qy * tz - qz * ty)
+    out[..., 1] = vy + qw * ty + (qz * tx - qx * tz)
+    out[..., 2] = vz + qw * tz + (qx * ty - qy * tx)
+    return out
 
 
 def quats_to_rotmats(q_xyzw: np.ndarray) -> np.ndarray:
     """Convert xyzw unit quaternions (..., 4) to (..., 3, 3) rotation matrices."""
     q = ow.normalize_quats(np.asarray(q_xyzw, dtype=np.float64))
-    orig = q.shape[:-1]
-    mats = Rotation.from_quat(q.reshape(-1, 4)).as_matrix()
-    return mats.reshape(*orig, 3, 3)
+    x = q[..., 0]
+    y = q[..., 1]
+    z = q[..., 2]
+    w = q[..., 3]
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+
+    R = np.empty(q.shape[:-1] + (3, 3), dtype=np.float64)
+    R[..., 0, 0] = 1.0 - 2.0 * (yy + zz)
+    R[..., 0, 1] = 2.0 * (xy - wz)
+    R[..., 0, 2] = 2.0 * (xz + wy)
+    R[..., 1, 0] = 2.0 * (xy + wz)
+    R[..., 1, 1] = 1.0 - 2.0 * (xx + zz)
+    R[..., 1, 2] = 2.0 * (yz - wx)
+    R[..., 2, 0] = 2.0 * (xz - wy)
+    R[..., 2, 1] = 2.0 * (yz + wx)
+    R[..., 2, 2] = 1.0 - 2.0 * (xx + yy)
+    return R
 
 
 def rotmats_to_quats(mats: np.ndarray) -> np.ndarray:
-    """Convert (..., 3, 3) SO(3) rotation matrices to xyzw unit quaternions (..., 4)."""
+    """Convert (..., 3, 3) SO(3) rotation matrices to xyzw unit quaternions (..., 4).
+
+    Uses vectorized Shepperd's 4-branch method (numerically stable everywhere,
+    including near 180-degree rotations, with zero SciPy dependency).
+    """
     arr = np.asarray(mats, dtype=np.float64)
     orig = arr.shape[:-2]
-    flat = arr.reshape(-1, 3, 3)
-    q = Rotation.from_matrix(flat).as_quat()
+    m = arr.reshape(-1, 3, 3)
+    m00, m01, m02 = m[:, 0, 0], m[:, 0, 1], m[:, 0, 2]
+    m10, m11, m12 = m[:, 1, 0], m[:, 1, 1], m[:, 1, 2]
+    m20, m21, m22 = m[:, 2, 0], m[:, 2, 1], m[:, 2, 2]
+
+    # Four Shepperd discriminants: their sum is 0, so max >= 0 and 1 + max >= 1.0
+    d0 = m00 + m11 + m22
+    d1 = m00 - m11 - m22
+    d2 = m11 - m00 - m22
+    d3 = m22 - m00 - m11
+
+    s0 = 2.0 * np.sqrt(np.maximum(1.0 + d0, 1e-12))
+    q0 = np.stack([(m21 - m12) / s0, (m02 - m20) / s0, (m10 - m01) / s0, 0.25 * s0], axis=-1)
+
+    s1 = 2.0 * np.sqrt(np.maximum(1.0 + d1, 1e-12))
+    q1 = np.stack([0.25 * s1, (m01 + m10) / s1, (m02 + m20) / s1, (m21 - m12) / s1], axis=-1)
+
+    s2 = 2.0 * np.sqrt(np.maximum(1.0 + d2, 1e-12))
+    q2 = np.stack([(m01 + m10) / s2, 0.25 * s2, (m12 + m21) / s2, (m02 - m20) / s2], axis=-1)
+
+    s3 = 2.0 * np.sqrt(np.maximum(1.0 + d3, 1e-12))
+    q3 = np.stack([(m02 + m20) / s3, (m12 + m21) / s3, 0.25 * s3, (m10 - m01) / s3], axis=-1)
+
+    branch = np.argmax(np.stack([d0, d1, d2, d3], axis=-1), axis=-1)
+    q_all = np.stack([q0, q1, q2, q3], axis=1)  # (N, 4, 4)
+    q = q_all[np.arange(m.shape[0]), branch]
     return ow.normalize_quats(q.reshape(*orig, 4))
+
+
+def euler_to_rotmats(order: str, angles: np.ndarray, degrees: bool = True) -> np.ndarray:
+    """Convert Euler / Tait-Bryan angles to (..., 3, 3) rotation matrices.
+
+    Matches ``scipy.spatial.transform.Rotation.from_euler(order, angles, degrees).as_matrix()``:
+      - Uppercase sequence (e.g. ``'ZXY'``, ``'ZYX'``): intrinsic rotations
+        ``R(axis_0, a_0) @ R(axis_1, a_1) @ ...``
+      - Lowercase sequence (e.g. ``'zxy'``): extrinsic rotations
+        ``... @ R(axis_1, a_1) @ R(axis_0, a_0)``
+    """
+    if not order:
+        raise ValueError("Euler order must be non-empty")
+    intrinsic = order[0].isupper()
+    if intrinsic and not all(c.isupper() for c in order):
+        raise ValueError(f"Mixed intrinsic/extrinsic Euler order: {order!r}")
+    if (not intrinsic) and not all(c.islower() for c in order):
+        raise ValueError(f"Mixed intrinsic/extrinsic Euler order: {order!r}")
+
+    ang = np.asarray(angles, dtype=np.float64)
+    if len(order) == 1 and (ang.ndim == 0 or ang.shape[-1] != 1):
+        ang = ang[..., None]
+    if ang.shape[-1] != len(order):
+        raise ValueError(f"Expected last axis {len(order)} for order {order!r}, got shape {ang.shape}")
+    if degrees:
+        ang = np.deg2rad(ang)
+
+    batch_shape = ang.shape[:-1]
+    res: Optional[np.ndarray] = None
+    for idx, ch in enumerate(order):
+        ax = ch.upper()
+        c = np.cos(ang[..., idx])
+        s = np.sin(ang[..., idx])
+        R = np.zeros(batch_shape + (3, 3), dtype=np.float64)
+        if ax == "X":
+            R[..., 0, 0] = 1.0
+            R[..., 1, 1] = c
+            R[..., 1, 2] = -s
+            R[..., 2, 1] = s
+            R[..., 2, 2] = c
+        elif ax == "Y":
+            R[..., 0, 0] = c
+            R[..., 0, 2] = s
+            R[..., 1, 1] = 1.0
+            R[..., 2, 0] = -s
+            R[..., 2, 2] = c
+        elif ax == "Z":
+            R[..., 0, 0] = c
+            R[..., 0, 1] = -s
+            R[..., 1, 0] = s
+            R[..., 1, 1] = c
+            R[..., 2, 2] = 1.0
+        else:
+            raise ValueError(f"Invalid Euler axis {ch!r} in {order!r}")
+
+        if res is None:
+            res = R
+        elif intrinsic:
+            res = res @ R
+        else:
+            res = R @ res
+    assert res is not None
+    return res
 
 
 def two_vec_frame(primary: np.ndarray, secondary: np.ndarray) -> np.ndarray:
@@ -180,7 +292,7 @@ def minimal_swing_rotmat(v_from: np.ndarray, v_to: np.ndarray) -> np.ndarray:
             ortho = np.array([1.0, 0.0, 0.0]) if abs(a_f[i, 0]) <= 0.9 else np.array([0.0, 1.0, 0.0])
             axis = np.cross(a_f[i], ortho)
             axis /= max(float(np.linalg.norm(axis)), 1e-9)
-            out[i] = Rotation.from_rotvec(axis * np.pi).as_matrix()
+            out[i] = 2.0 * np.outer(axis, axis) - np.eye(3, dtype=np.float64)
         else:
             vx, vy, vz = v_f[i]
             K = np.array([[0.0, -vz, vy], [vz, 0.0, -vx], [-vy, vx, 0.0]], dtype=np.float64)
@@ -188,36 +300,42 @@ def minimal_swing_rotmat(v_from: np.ndarray, v_to: np.ndarray) -> np.ndarray:
     return out.reshape(*orig, 3, 3)
 
 
-def slerp_quat_pair(q1: np.ndarray, q2: np.ndarray, t: float) -> np.ndarray:
-    """Fast vectorized SLERP between two xyzw quaternion arrays (..., 4) at scalar weight t."""
+def slerp_quat_pair(q1: np.ndarray, q2: np.ndarray, t: Any) -> np.ndarray:
+    """Fast vectorized SLERP between two xyzw quaternion arrays (..., 4) at weight t (scalar or array)."""
     q1 = ow.normalize_quats(q1)
     q2 = ow.normalize_quats(q2)
+    t_arr = np.asarray(t, dtype=np.float64)
+    if t_arr.ndim > 0 and t_arr.shape == q1.shape[:-1]:
+        t_arr = t_arr[..., None]
     dot = np.sum(q1 * q2, axis=-1, keepdims=True)
     q2 = np.where(dot < 0.0, -q2, q2)
     dot = np.clip(np.abs(dot), 0.0, 1.0)
     theta = np.arccos(dot)
     sin_t = np.sin(theta)
     near = sin_t < 1e-5
-    w1 = np.where(near, 1.0 - t, np.sin((1.0 - t) * theta) / np.where(near, 1.0, sin_t))
-    w2 = np.where(near, t, np.sin(t * theta) / np.where(near, 1.0, sin_t))
+    w1 = np.where(near, 1.0 - t_arr, np.sin((1.0 - t_arr) * theta) / np.where(near, 1.0, sin_t))
+    w2 = np.where(near, t_arr, np.sin(t_arr * theta) / np.where(near, 1.0, sin_t))
     return ow.normalize_quats(w1 * q1 + w2 * q2)
 
 
 def resample_vec3_track(key_times: np.ndarray, key_vals: np.ndarray, sample_times: np.ndarray) -> np.ndarray:
     """Piecewise-linear resample of (K, 3) track onto (F,) sample_times."""
-    if len(key_times) == 0:
+    k_len = len(key_times)
+    if k_len == 0:
         return np.zeros((len(sample_times), 3), dtype=np.float64)
-    if len(key_times) == 1:
+    if k_len == 1:
         return np.broadcast_to(key_vals[0], (len(sample_times), 3)).copy()
-    # Deduplicate strictly increasing timestamps
-    order = np.argsort(key_times, kind="stable")
-    kt = key_times[order]
-    kv = key_vals[order]
-    keep = np.concatenate([[True], np.diff(kt) > 1e-7])
-    kt = kt[keep]
-    kv = kv[keep]
-    if len(kt) == 1:
-        return np.broadcast_to(kv[0], (len(sample_times), 3)).copy()
+    if (np.diff(key_times) > 1e-7).all():
+        kt, kv = key_times, key_vals
+    else:
+        order = np.argsort(key_times, kind="stable")
+        kt = key_times[order]
+        kv = key_vals[order]
+        keep = np.concatenate([[True], np.diff(kt) > 1e-7])
+        kt = kt[keep]
+        kv = kv[keep]
+        if len(kt) == 1:
+            return np.broadcast_to(kv[0], (len(sample_times), 3)).copy()
     out = np.empty((len(sample_times), 3), dtype=np.float64)
     for c in range(3):
         out[:, c] = np.interp(sample_times, kt, kv[:, c])
@@ -226,24 +344,34 @@ def resample_vec3_track(key_times: np.ndarray, key_vals: np.ndarray, sample_time
 
 def resample_quat_track(key_times: np.ndarray, key_quats: np.ndarray, sample_times: np.ndarray) -> np.ndarray:
     """Piecewise-SLERP resample of (K, 4) xyzw quaternion track onto (F,) sample_times."""
-    if len(key_times) == 0:
+    k_len = len(key_times)
+    if k_len == 0:
         out = np.zeros((len(sample_times), 4), dtype=np.float64)
         out[:, 3] = 1.0
         return out
     q_norm = ow.normalize_quats(key_quats)
-    if len(key_times) == 1:
+    if k_len == 1:
         return np.broadcast_to(q_norm[0], (len(sample_times), 4)).copy()
-    order = np.argsort(key_times, kind="stable")
-    kt = key_times[order]
-    kq = q_norm[order]
-    keep = np.concatenate([[True], np.diff(kt) > 1e-7])
-    kt = kt[keep]
-    kq = ow.enforce_hemisphere_continuity(kq[keep])
-    if len(kt) == 1:
-        return np.broadcast_to(kq[0], (len(sample_times), 4)).copy()
+    if (np.diff(key_times) > 1e-7).all():
+        kt = key_times
+        kq = ow.enforce_hemisphere_continuity(q_norm)
+    else:
+        order = np.argsort(key_times, kind="stable")
+        kt = key_times[order]
+        kq = q_norm[order]
+        keep = np.concatenate([[True], np.diff(kt) > 1e-7])
+        kt = kt[keep]
+        kq = ow.enforce_hemisphere_continuity(kq[keep])
+        if len(kt) == 1:
+            return np.broadcast_to(kq[0], (len(sample_times), 4)).copy()
     clamped = np.clip(sample_times, float(kt[0]), float(kt[-1]))
-    slerp = Slerp(kt, Rotation.from_quat(kq))
-    return ow.enforce_hemisphere_continuity(ow.normalize_quats(slerp(clamped).as_quat()))
+    idx_hi = np.clip(np.searchsorted(kt, clamped, side="right"), 1, len(kt) - 1)
+    idx_lo = idx_hi - 1
+    dt = kt[idx_hi] - kt[idx_lo]
+    alpha = np.where(dt > 1e-12, (clamped - kt[idx_lo]) / np.where(dt > 1e-12, dt, 1.0), 0.0)
+    alpha = np.clip(alpha, 0.0, 1.0)
+    out = slerp_quat_pair(kq[idx_lo], kq[idx_hi], alpha)
+    return ow.enforce_hemisphere_continuity(out)
 
 
 def compute_spine0_off(q_pelvis: np.ndarray, q_spine0: np.ndarray) -> np.ndarray:
@@ -508,43 +636,83 @@ def write_pack_scenes_and_hubs(
     os.makedirs(pack_dir, exist_ok=True)
 
     written = 0
-    by_cast_furn: Dict[Tuple[int, str], List[Tuple[str, Dict[str, Any]]]] = {}
+    by_cast_furn_role: Dict[Tuple[int, str, str], List[Tuple[str, Dict[str, Any]]]] = {}
+
+    def _role_bucket(n_act: int, actors: List[Dict[str, Any]]) -> str:
+        sexes = [str(a.get("intendedSex") or "").lower() for a in actors]
+        n_m = sum(1 for s in sexes if s == "male")
+        n_f = sum(1 for s in sexes if s == "female")
+        if n_act == 1:
+            return "solo_m" if n_m == 1 else "solo_f"
+        if n_act == 2:
+            if n_f == 2:
+                return "ff"
+            if n_m == 2:
+                return "mm"
+            return "mf"
+        if n_act == 3:
+            if n_f == 3:
+                return "fff"
+            if n_m == 3:
+                return "mmm"
+            if n_m >= 2:
+                return "mmf"
+            return "mff"
+        if n_act == 4:
+            return "4p"
+        return f"{n_act}p"
 
     for scene_id, scene_obj in scenes:
         scene_obj["modpack"] = pack_name
-        n_act = len(scene_obj.get("actors") or [])
+        actors = scene_obj.get("actors") or []
+        n_act = len(actors)
         furn = str(scene_obj.get("furniture") or "").strip().lower()
         if furn in ("none", "ground"):
             furn = ""
-        by_cast_furn.setdefault((n_act, furn), []).append((scene_id, scene_obj))
+        role = _role_bucket(n_act, actors)
+        by_cast_furn_role.setdefault((n_act, furn, role), []).append((scene_id, scene_obj))
+
+    # Load available animation stems from manifest so hubs only reference verified idle clips
+    manifest_anims: set[str] = set()
+    manifest_path = os.path.join(out_dir, "animations", "manifest.json")
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as mf:
+                manifest_anims = set(json.load(mf).get("animations", {}).keys())
+        except Exception:
+            manifest_anims = set()
 
     hubs_written: List[str] = []
     if link_to_ostim_hubs:
         pack_slug = sanitize_id(pack_name, "pack").lower()
 
-        def _root_for_group(n_act: int, group: List[Tuple[str, Dict[str, Any]]]) -> Optional[Tuple[str, str]]:
-            sexes = [str(a.get("intendedSex") or "").lower() for a in (group[0][1].get("actors") or [])]
-            if n_act == 2:
-                if sexes == ["female", "female"]:
-                    return ("OStim2PStandingCloseFF", "OStim2PStandingCloseFF")
-                if sexes == ["male", "male"]:
-                    return ("OStim2PStandingApartMM", "OStim2PStandingApartMM")
-                return ("OStim2PStandingApartMF", "OStim2PStandingApartMF")
-            if n_act == 1:
-                if sexes == ["male"]:
-                    return ("OStim1PStandingM", "OStim1PStandingM")
-                return ("OStim1PStandingF", "OStim1PStandingF")
-            return None
+        _ROLE_ROOTS: Dict[str, Tuple[str, str, int]] = {
+            "solo_f": ("OStim1PStandingF", "OStim1PStandingF", 1),
+            "solo_m": ("OStim1PStandingM", "OStim1PStandingM", 1),
+            "mf":     ("OStim2PStandingApartMF", "OStim2PStandingApartMF", 2),
+            "ff":     ("OStim2PStandingCloseFF", "OStim2PStandingCloseFF", 2),
+            "mm":     ("OStim2PStandingApartMM", "OStim2PStandingApartMM", 2),
+            "mff":    ("OStim3PStandingMFF", "OStim3PStandingMFF", 3),
+            "mmf":    ("OStim3PStandingMMF", "OStim3PStandingMMF", 3),
+            "fff":    ("OStim3PStandingFFF", "OStim3PStandingFFF", 3),
+            "mmm":    ("OStim3PStandingMMM", "OStim3PStandingMMM", 3),
+            "4p":     ("OStim4PStandingMMMF", "OStim4PStandingMMMF", 4),
+        }
 
-        for (n_act, furn), group in sorted(by_cast_furn.items()):
-            root_info = _root_for_group(n_act, group)
-            if not root_info or not group:
+        for (n_act, furn, role), group in sorted(by_cast_furn_role.items()):
+            root_spec = _ROLE_ROOTS.get(role)
+            if not root_spec or not group:
                 continue
-            parent_scene_id, idle_anim = root_info
+            parent_scene_id, idle_anim, need_actors = root_spec
+            if manifest_anims:
+                idle_low = idle_anim.lower()
+                if not all(f"{idle_low}_{i}" in manifest_anims for i in range(need_actors)):
+                    continue
             furn_suffix = f"_{sanitize_id(furn, 'furn').lower()}" if furn else ""
-            role_tag = "fm" if n_act == 2 else "solo"
+            role_tag = "fm" if role == "mf" else role
             hub_id = f"tt_{role_tag}_{pack_slug}{furn_suffix}"
-            hub_title = f"{pack_name} ({furn})" if furn else pack_name
+            role_label = "" if role in ("mf", "solo_f") else f" {role.upper()}"
+            hub_title = f"{pack_name}{role_label} ({furn})" if furn else f"{pack_name}{role_label}"
 
             # Paginate if a pack has > 24 scenes so the in-game nav menu stays crisp
             page_size = 24
@@ -580,14 +748,14 @@ def write_pack_scenes_and_hubs(
                         "description": str(sobj.get("name") or sid),
                         "priority": 0,
                     })
-                    # Add a Return link on every scene back to its pack hub
+                    # Add a Return link at the end of every scene's navigations (after Next / Prev)
                     snavs = sobj.setdefault("navigations", [])
                     if not any(str(nv.get("destination", "")).lower() == this_hub_id.lower() for nv in snavs):
-                        snavs.insert(0, {
+                        snavs.append({
                             "destination": this_hub_id,
                             "description": f"Return to {hub_title}",
                             "icon": "OStim/symbols/return",
-                            "priority": -1000,
+                            "priority": 1000,
                         })
 
                 sample_actors = [

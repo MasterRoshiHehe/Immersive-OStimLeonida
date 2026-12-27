@@ -346,10 +346,12 @@ def scan_external_pack_files(root: str) -> Tuple[List[str], List[str]]:
         return ww_files, vam_files
     excl = make_generic_excluder(root)
     for dp, dn, fn in os.walk(root):
-        dn[:] = [d for d in sorted(dn) if not excl(os.path.join(dp, d))]
+        dn[:] = [d for d in sorted(dn) if d != "__MACOSX" and not excl(os.path.join(dp, d))]
         parts_low = [p.lower() for p in re.split(r"[\\/]+", os.path.relpath(dp, root))]
         in_ostim_tree = "ostim" in parts_low
         for f in sorted(fn):
+            if f.startswith("._"):
+                continue
             fl = f.lower()
             full = os.path.join(dp, f)
             if fl.endswith(".package"):
@@ -1782,7 +1784,19 @@ def convert_dds_icons_multi(
                 if w > max_size or h > max_size:
                     rgba.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
                     resized += 1
-                rgba.save(dst_path, format="PNG", optimize=True)
+                for _attempt in range(5):
+                    try:
+                        if os.path.exists(dst_path):
+                            try:
+                                os.chmod(dst_path, 0o666)
+                            except OSError:
+                                pass
+                        rgba.save(dst_path, format="PNG", optimize=True)
+                        break
+                    except PermissionError:
+                        if _attempt == 4:
+                            raise
+                        time.sleep(0.15 * (_attempt + 1))
                 total_bytes += os.path.getsize(dst_path)
                 converted += 1
 
@@ -2190,18 +2204,20 @@ def run_conversion(
             chunk_size = max(1, len(all_oanim_paths) // max(1, n_workers * 2))
             chunks = [all_oanim_paths[i:i + chunk_size] for i in range(0, len(all_oanim_paths), chunk_size)]
             if n_workers > 1 and len(chunks) > 1:
+                class _VerifyFailedError(Exception):
+                    pass
                 try:
                     with ProcessPoolExecutor(max_workers=n_workers) as pool:
                         for cnt, verr in pool.map(_worker_verify_batch, chunks):
                             _check_cancel(cancel_event)
                             if verr:
-                                raise RuntimeError(f"Round-trip verification failed: {verr}")
+                                raise _VerifyFailedError(f"Round-trip verification failed: {verr}")
                             verified_files += cnt
                             prog("verify", verified_files, len(all_oanim_paths), f"Verified {verified_files:,} / {len(all_oanim_paths):,}")
                 except ConversionCancelled:
                     raise
-                except RuntimeError:
-                    raise
+                except _VerifyFailedError as exc:
+                    raise RuntimeError(str(exc)) from exc
                 except Exception:
                     verified_files = 0
                     for p in all_oanim_paths:
@@ -2314,16 +2330,20 @@ def run_conversion(
     prog("assets", 1, 1, "Assets merged")
 
     # Step 6b: Convert any imported external-format packs (Sims 4 WickedWhims .package, Virt-A-Mate .var/.bvh)
-    if packs_dir and GENERIC_PACKS:
+    if packs_dir_abs and GENERIC_PACKS:
+        enabled_low = (
+            {str(p).strip().lower() for p in enabled_list} if enabled_list is not None else None
+        )
         ext_converted = False
         for pack_label, folder in GENERIC_PACKS:
-            if not pack_enabled(pack_label):
+            if enabled_low is not None and pack_label.lower() not in enabled_low:
                 continue
-            groot = os.path.join(packs_dir, folder)
+            groot = os.path.join(packs_dir_abs, folder)
             ww_files, vam_files = scan_external_pack_files(groot)
             if ww_files:
                 _check_cancel(cancel_event)
                 import convert_sims4_ww as s4ww
+                prog("assets", 0, 1, f"Converting Sims 4 WW pack '{pack_label}'...")
                 log(f"[6b] Converting Sims 4 WickedWhims pack '{pack_label}' ({len(ww_files)} .package file(s))...")
                 ww_res = s4ww.convert_ww_packages(
                     ww_files,
@@ -2332,12 +2352,15 @@ def run_conversion(
                     link_to_hubs=True,
                     bake_contacts_after=False,
                     log_cb=log,
+                    progress_cb=lambda cur, tot, msg: prog("ext_packs", cur, tot, msg),
+                    cancel_event=cancel_event,
                 )
                 total_playable += int(ww_res.get("scenes_written", 0))
                 ext_converted = True
             if vam_files:
                 _check_cancel(cancel_event)
                 import convert_vam as cvam
+                prog("assets", 0, 1, f"Converting Virt-A-Mate pack '{pack_label}'...")
                 log(f"[6b] Converting Virt-A-Mate pack '{pack_label}' ({len(vam_files)} file(s))...")
                 vam_res = cvam.convert_vam_inputs(
                     vam_files,

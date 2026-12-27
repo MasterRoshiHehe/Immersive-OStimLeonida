@@ -125,6 +125,7 @@ class PackInfo:
     generic: bool = False                  # added through the universal importer (layout auto-detected)
     note: str = ""                         # imported packs: the repository description from GitHub
     anims: int = 0                         # animation clips (.hkx) the pack brings
+    dep_group: str = ""                    # optional group id keeping dependent packs together when sorting
 
 
 PACK_CATALOG: List[PackInfo] = [
@@ -163,6 +164,7 @@ class ReferencePack:
     page_url: str = ""                     # External mod page URL (e.g. Nexus Mods) when not on GitHub
     note_ru: str = ""
     note_en: str = ""
+    dep_group: str = ""                    # optional group id keeping dependent packs together when sorting
 
     @property
     def repo(self) -> str:
@@ -275,6 +277,150 @@ REFERENCE_PACKS: List[ReferencePack] = [
         note_ru="Анимации Mike24, порт Foamimi",
         note_en="Mike24's animations, Foamimi port",
     ),
+    # --- Sims 4 WickedWhims (largest & most popular packs on WickedCC) ---
+    ReferencePack(
+        pack_id="WW_Anarcis",
+        display_en="Anarcis' Animations [Sims 4 WW]",
+        display_ru="Anarcis' Animations [Sims 4 WW]",
+        scenes=2271,
+        anims=5796,
+        tier=2,
+        page_url="https://wicked.cc/animations/anarcis/anarcis-animations-for-wickedwhims",
+        note_ru="Sims 4 WickedWhims · 295 МБ · сюжетные и групповые",
+        note_en="Sims 4 WickedWhims · 295 MB · story-driven & group",
+    ),
+    ReferencePack(
+        pack_id="WW_Lupobianco",
+        display_en="Lupobianco Animations [Sims 4 WW]",
+        display_ru="Lupobianco Animations [Sims 4 WW]",
+        scenes=634,
+        anims=2892,
+        tier=2,
+        page_url="https://wicked.cc/animations/lupobianco/lupobianco-animations",
+        note_ru="Sims 4 WickedWhims · 154 МБ (v2.6.4 + OLD) · стадийные серии, все категории",
+        note_en="Sims 4 WickedWhims · 154 MB (v2.6.4 + OLD) · staged series, all categories",
+    ),
+    ReferencePack(
+        pack_id="WW_Mike24",
+        display_en="Mike24 Animations [Sims 4 WW]",
+        display_ru="Mike24 Animations [Sims 4 WW]",
+        scenes=882,
+        anims=2286,
+        tier=2,
+        page_url="https://wicked.cc/animations/mike24/mike24-animations-for-wicked-whims",
+        note_ru="Sims 4 WickedWhims · 117 МБ · Classic + DF (почётный аниматор WW)",
+        note_en="Sims 4 WickedWhims · 117 MB · Classic + DF (Honorary WW animator)",
+    ),
+    ReferencePack(
+        pack_id="WW_ooOLaLaWorld",
+        display_en="ooOLaLa World's Animations [Sims 4 WW]",
+        display_ru="ooOLaLa World's Animations [Sims 4 WW]",
+        scenes=867,
+        anims=1952,
+        tier=2,
+        page_url="https://wicked.cc/animations/ooolalaworld/450-anims-ooolala-worlds-sex-animations-for-wickedwhims-ts4",
+        note_ru="Sims 4 WickedWhims · 105 МБ · крупный бесплатный пак",
+        note_en="Sims 4 WickedWhims · 105 MB · large free pack",
+    ),
+    ReferencePack(
+        pack_id="WW_Azmodan22",
+        display_en="Azmodan22 Animations [Sims 4 WW]",
+        display_ru="Azmodan22 Animations [Sims 4 WW]",
+        scenes=784,
+        anims=1674,
+        tier=2,
+        page_url="https://wicked.cc/animations/azmodan22/azmodan22-wickedwhims-sex-animations",
+        note_ru="Sims 4 WickedWhims · 91 МБ · Gold + Platinum (топ-1 WickedCC)",
+        note_en="Sims 4 WickedWhims · 91 MB · Gold + Platinum (#1 on WickedCC)",
+    ),
+    ReferencePack(
+        pack_id="WW_GreyNaya",
+        display_en="GreyNaya Animations [Sims 4 WW]",
+        display_ru="GreyNaya Animations [Sims 4 WW]",
+        scenes=449,
+        anims=1506,
+        tier=2,
+        page_url="https://wicked.cc/animations/greynaya/greynaya-animations",
+        note_ru="Sims 4 WickedWhims · 265 МБ · один из самых популярных паков (топ-2 WickedCC)",
+        note_en="Sims 4 WickedWhims · 265 MB · one of the most popular packs (#2 on WickedCC)",
+    ),
+    ReferencePack(
+        pack_id="WW_SexyLunella",
+        display_en="SexyLunella Animations [Sims 4 WW]",
+        display_ru="SexyLunella Animations [Sims 4 WW]",
+        scenes=558,
+        anims=1303,
+        tier=2,
+        page_url="https://wicked.cc/animations/sexylunella/may-update-sexylunella-animations-for-wickedwhims-350-anims",
+        note_ru="Sims 4 WickedWhims · 101 МБ · финальный пак",
+        note_en="Sims 4 WickedWhims · 101 MB · final pack",
+    ),
+    ReferencePack(
+        pack_id="WW_Nevely42",
+        display_en="Nevely42's Animations [Sims 4 WW]",
+        display_ru="Nevely42's Animations [Sims 4 WW]",
+        scenes=555,
+        anims=1275,
+        tier=2,
+        page_url="https://wicked.cc/animations/nevely42/nevely42s-animations",
+        note_ru="Sims 4 WickedWhims · 195 МБ · романтика, сюжетные и жёсткие сцены",
+        note_en="Sims 4 WickedWhims · 195 MB · romantic, story & rough scenes",
+    ),
+    ReferencePack(
+        pack_id="WW_E404P",
+        display_en="E404P Animations [Sims 4 WW]",
+        display_ru="E404P Animations [Sims 4 WW]",
+        scenes=370,
+        anims=1259,
+        tier=2,
+        page_url="https://wicked.cc/animations/e404p",
+        note_ru="Sims 4 WickedWhims · 216 МБ",
+        note_en="Sims 4 WickedWhims · 216 MB",
+    ),
+    ReferencePack(
+        pack_id="WW_QuinSims",
+        display_en="QuinSims Animations [Sims 4 WW]",
+        display_ru="QuinSims Animations [Sims 4 WW]",
+        scenes=215,
+        anims=726,
+        tier=2,
+        page_url="https://wicked.cc/animations/quinsims/quinsims-fetish-animations",
+        note_ru="Sims 4 WickedWhims · 37 МБ · BDSM / фетиш",
+        note_en="Sims 4 WickedWhims · 37 MB · BDSM / fetish",
+    ),
+    ReferencePack(
+        pack_id="WW_Creamydelicious",
+        display_en="Creamydelicious Animations [Sims 4 WW]",
+        display_ru="Creamydelicious Animations [Sims 4 WW]",
+        scenes=229,
+        anims=556,
+        tier=2,
+        page_url="https://wicked.cc/animations/creamydelicious/creamydelicious-animations",
+        note_ru="Sims 4 WickedWhims · 389 МБ",
+        note_en="Sims 4 WickedWhims · 389 MB",
+    ),
+    ReferencePack(
+        pack_id="WW_0nizu",
+        display_en="0nizu Animations [Sims 4 WW]",
+        display_ru="0nizu Animations [Sims 4 WW]",
+        scenes=139,
+        anims=355,
+        tier=2,
+        page_url="https://wicked.cc/animations/0nizu/0nizu-animations-for-wickedwhims",
+        note_ru="Sims 4 WickedWhims · 51 МБ · Regular + Group (топ-3 WickedCC)",
+        note_en="Sims 4 WickedWhims · 51 MB · Regular + Group (#3 on WickedCC)",
+    ),
+    ReferencePack(
+        pack_id="WW_wild_guy",
+        display_en="wild_guy's Animations [Sims 4 WW]",
+        display_ru="wild_guy's Animations [Sims 4 WW]",
+        scenes=148,
+        anims=347,
+        tier=2,
+        page_url="https://wicked.cc/animations/wild_guy/wild_guys-animations-for-wickedwhims",
+        note_ru="Sims 4 WickedWhims · 16 МБ · MF, FF и соло (почётный аниматор WW)",
+        note_en="Sims 4 WickedWhims · 16 MB · MF, FF & solo (Honorary WW animator)",
+    ),
     ReferencePack(
         pack_id="Billyy",
         display_en="Billyy's Animations (Adapted)",
@@ -310,6 +456,28 @@ REFERENCE_PACKS: List[ReferencePack] = [
         anims=1970,
         tier=4,
         repos=("tetherball88/anubs-port-to-ostim-sa",),
+    ),
+    ReferencePack(
+        pack_id="WW_Fruitydelicious",
+        display_en="Fruitydelicious Animations [Sims 4 WW]",
+        display_ru="Fruitydelicious Animations [Sims 4 WW]",
+        scenes=411,
+        anims=924,
+        tier=4,
+        page_url="https://wicked.cc/animations/fruitydelicious",
+        note_ru="Sims 4 WW · 387 МБ · в правилах автора: «Conversions to any other game or platform are not allowed»",
+        note_en="Sims 4 WW · 387 MB · author's TOU: \"Conversions to any other game or platform are not allowed\"",
+    ),
+    ReferencePack(
+        pack_id="WW_Khlas",
+        display_en="Khlas Sex Animations [Sims 4 WW]",
+        display_ru="Khlas Sex Animations [Sims 4 WW]",
+        scenes=187,
+        anims=444,
+        tier=4,
+        page_url="https://wicked.cc/animations/khlas/khlas-sex-animations",
+        note_ru="Sims 4 WW · 250 МБ · в правилах автора: «Do not convert it»",
+        note_en="Sims 4 WW · 250 MB · author's TOU: \"Do not convert it\"",
     ),
 ]
 
@@ -446,15 +614,18 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "tier3": "Авторы против использования вне Skyrim",
         "tier3_sub": "Лицензия добавлена 5 декабря 2026 года: авторы разрешают только Skyrim.",
         "tier4": "Авторы явно запретили портирование",
-        "tier4_sub": "Автор попросил не переносить его анимации в другие игры.",
+        "tier4_sub": "Авторы попросили не переносить свои анимации в другие игры.",
         "tier_imported": "Добавлены вами по ссылке",
         "tier_imported_sub": "Импортированы универсальным импортёром.",
         "btn_git_install": "⎇ git · для установки",
         "btn_git_read": "⎇ git · для ознакомления",
         "btn_nexus_install": "↗ Nexus · для установки",
         "btn_nexus_read": "↗ Nexus · для ознакомления",
+        "btn_wicked_install": "↗ WickedCC · для установки",
+        "btn_wicked_read": "↗ WickedCC · для ознакомления",
         "tip_git_read": "Скопировать ссылку на GitHub",
         "tip_nexus_read": "Скопировать ссылку на Nexus Mods",
+        "tip_wicked_read": "Скопировать ссылку на WickedCC (Sims 4 WW)",
         "tip_move_up": "Выше: при совпадении сцен или анимаций приоритет у пака выше",
         "tip_move_down": "Ниже",
         "tip_remove_pack": "Удалить пак из списка и из папки игры",
@@ -545,15 +716,18 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "tier3": "Authors object to use outside Skyrim",
         "tier3_sub": "Licence added on 5 December 2026: the authors allow Skyrim only.",
         "tier4": "Authors explicitly forbid porting",
-        "tier4_sub": "The author asked not to port his animations to other games.",
+        "tier4_sub": "The authors asked not to port their animations to other games.",
         "tier_imported": "Added by you via link",
         "tier_imported_sub": "Imported with the universal importer.",
         "btn_git_install": "⎇ git · to install",
         "btn_git_read": "⎇ git · to read",
         "btn_nexus_install": "↗ Nexus · to install",
         "btn_nexus_read": "↗ Nexus · to read",
+        "btn_wicked_install": "↗ WickedCC · to install",
+        "btn_wicked_read": "↗ WickedCC · to read",
         "tip_git_read": "Copy the GitHub link",
         "tip_nexus_read": "Copy the Nexus Mods link",
+        "tip_wicked_read": "Copy the WickedCC link (Sims 4 WW)",
         "tip_move_up": "Up: when scenes or animations overlap, the pack higher in the list wins",
         "tip_move_down": "Down",
         "tip_remove_pack": "Remove pack from list and game folder",
@@ -1505,7 +1679,7 @@ class OStimLauncherApp:
         self.lbl_col_pack.pack(side="left", fill="x", expand=True)
         tk.Frame(hdr, bg=BG_CARD, width=13).pack(side="right")  # scrollbar
         hdr_git = self._make_btn(hdr, "", lambda: None, small=True)
-        hdr_git.configure(width=20, state="disabled", bg=BG_CARD, relief="flat", cursor="arrow")
+        hdr_git.configure(width=24, state="disabled", bg=BG_CARD, relief="flat", cursor="arrow")
         hdr_git.pack(side="right")
         self.lbl_col_scenes = tk.Label(hdr, text="", bg=BG_CARD, fg=TEXT_SECONDARY, font=("Segoe UI", 9),
                                        width=8, anchor="e")
@@ -1638,17 +1812,53 @@ class OStimLauncherApp:
         if self.pack_canvas.yview()[0] < 0:
             self.pack_canvas.yview_moveto(0.0)
 
+    @staticmethod
+    def _is_sims_pack(it: object) -> bool:
+        pid = str(getattr(it, "pack_id", "") or "")
+        url = str(getattr(it, "page_url", "") or "").lower()
+        return pid.startswith("WW_") or "wicked.cc" in url
+
+    @staticmethod
+    def _sort_tier_items(items: List[object]) -> List[object]:
+        """Sort packs inside a licence tier: Skyrim packs first, Sims 4 WW packs after;
+        within each game group, sort by total animation count (desc), then scenes (desc).
+
+        Dependent component groups (shared `dep_group`, plus multi-repo entries like OSex)
+        stay intact in their original internal order and are ranked by the group's sum.
+        Stable sort preserves curated order among packs with equal/unknown counts.
+        """
+        grouped: List[List[object]] = []
+        by_key: Dict[object, List[object]] = {}
+        for it in items:
+            gkey: object = getattr(it, "dep_group", "") or ("_single", id(it))
+            bucket = by_key.get(gkey)
+            if bucket is None:
+                bucket = []
+                by_key[gkey] = bucket
+                grouped.append(bucket)
+            bucket.append(it)
+        grouped.sort(
+            key=lambda grp: (
+                1 if any(OStimLauncherApp._is_sims_pack(x) for x in grp) else 0,
+                -sum(int(getattr(x, "anims", 0) or 0) for x in grp),
+                -sum(int(getattr(x, "scenes", 0) or 0) for x in grp),
+            )
+        )
+        return [it for grp in grouped for it in grp]
+
     def _build_pack_rows(self) -> None:
         for child in list(self.pack_inner.winfo_children()):
             child.destroy()
         self.pack_row_widgets = {}
         groups = [
             (0, "tier_imported", [p for p in PACK_CATALOG if p.generic]),
-            (1, "tier1", [p for p in PACK_CATALOG if not p.generic and p.tier == 1]
-             + [r for r in REFERENCE_PACKS if r.tier == 1]),
-            (2, "tier2", [r for r in REFERENCE_PACKS if r.tier == 2]),
-            (3, "tier3", [r for r in REFERENCE_PACKS if r.tier == 3]),
-            (4, "tier4", [r for r in REFERENCE_PACKS if r.tier == 4]),
+            (1, "tier1", self._sort_tier_items(
+                [p for p in PACK_CATALOG if not p.generic and p.tier == 1]
+                + [r for r in REFERENCE_PACKS if r.tier == 1]
+            )),
+            (2, "tier2", self._sort_tier_items([r for r in REFERENCE_PACKS if r.tier == 2])),
+            (3, "tier3", self._sort_tier_items([r for r in REFERENCE_PACKS if r.tier == 3])),
+            (4, "tier4", self._sort_tier_items([r for r in REFERENCE_PACKS if r.tier == 4])),
         ]
         idx = 0
         for tier, key, items in groups:
@@ -1884,30 +2094,35 @@ class OStimLauncherApp:
         install_link = tier == 1 or (tier == 0 and getattr(pk, "tier", 2) == 1)
         if not url:  # imported from a local archive: nothing to copy, keep the column width
             spacer = self._make_btn(row, "", lambda: None, small=True)
-            spacer.configure(width=20, state="disabled", bg=row_bg, relief="flat", cursor="arrow")
+            spacer.configure(width=24, state="disabled", bg=row_bg, relief="flat", cursor="arrow")
             spacer.pack(side="left")
             self.pack_row_widgets[pid] = {"cb": cb, "name": lbl_name, "meta": lbl_meta, "status": lbl_status,
                                           "btn_zip": None, "btn_git": None}
             return
         def git_button(owner: tk.Widget, link: str, open_lic: bool = install_link) -> tk.Button:
-            is_nexus = "nexusmods.com" in link.lower()
+            low = link.lower()
+            is_nexus = "nexusmods.com" in low
+            is_wicked = "wicked.cc" in low
             if tier == 0:
                 lbl = "⎇ git"
             elif is_nexus:
                 lbl = self.tr("btn_nexus_install" if open_lic else "btn_nexus_read")
+            elif is_wicked:
+                lbl = self.tr("btn_wicked_install" if open_lic else "btn_wicked_read")
             else:
                 lbl = self.tr("btn_git_install" if open_lic else "btn_git_read")
             b = self._make_btn(
                 owner, lbl,
                 lambda u=link: self._copy_link(u), small=True, fg=COLOR_GREEN if open_lic else COLOR_CYAN,
             )
-            b.configure(width=20)
+            b.configure(width=24)
             b.pack(side="left")
-            ToolTip(b, lambda n=is_nexus: self.tr("tip_nexus_read" if n else "tip_git_read"))
+            tip_key = "tip_nexus_read" if is_nexus else ("tip_wicked_read" if is_wicked else "tip_git_read")
+            ToolTip(b, lambda k=tip_key: self.tr(k))
             return b
 
         if len(repos) > 1:
-            tk.Label(row, text="", bg=row_bg, width=22).pack(side="left")  # git column of the header row
+            tk.Label(row, text="", bg=row_bg, width=26).pack(side="left")  # git column of the header row
             btn_git = None
             for r in repos:
                 sub = tk.Frame(parent, bg=row_bg, padx=8, pady=2)
@@ -2414,6 +2629,12 @@ class OStimLauncherApp:
             return
 
         if override_archive is not None:
+            if not os.path.isfile(override_archive):
+                if os.path.isdir(dest_dir) and any(os.scandir(dest_dir)):
+                    self._emit("log", f"[Cache] Original archive moved/deleted ({os.path.basename(override_archive)}); reusing cached folder.")
+                    self._emit("progress", (p_end, f"Cached: {display_name}"))
+                    return
+                raise FileNotFoundError(f"Local archive not found: {override_archive}")
             archive_path = override_archive
             self._emit("log", f"[Local] Using archive: {archive_path}")
         else:
@@ -2638,11 +2859,12 @@ class OStimLauncherApp:
             stage_ranges = {
                 "bind_pose": (45.0, 47.0),
                 "discover": (47.0, 50.0),
-                "convert": (50.0, 84.0),
-                "verify": (84.0, 90.0),
-                "scenes": (90.0, 94.0),
-                "icons": (94.0, 97.0),
-                "assets": (97.0, 99.0),
+                "convert": (50.0, 80.0),
+                "verify": (80.0, 85.0),
+                "scenes": (85.0, 89.0),
+                "icons": (89.0, 91.0),
+                "assets": (91.0, 93.0),
+                "ext_packs": (93.0, 99.0),
                 "crosscheck": (99.0, 100.0),
                 "done": (100.0, 100.0),
             }

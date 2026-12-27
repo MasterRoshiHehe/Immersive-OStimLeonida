@@ -40,7 +40,6 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -680,7 +679,7 @@ def convert_bvh_to_ostim_eval(text: str, target_fps: float = ow.OANIM_TARGET_FPS
 
         if rot_order:
             ang_arr = np.stack(rot_angles, axis=-1)
-            lrot = Rotation.from_euler(rot_order, ang_arr, degrees=True).as_matrix()
+            lrot = rt.euler_to_rotmats(rot_order, ang_arr, degrees=True)
         else:
             lrot = np.broadcast_to(np.eye(3, dtype=np.float64), (F_src, 3, 3)).copy()
 

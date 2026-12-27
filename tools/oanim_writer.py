@@ -33,28 +33,44 @@ OANIM_FLAG_LOOPING = 1 << 1
 OANIM_TARGET_FPS = 30.0
 DEFAULT_SKY_PELVIS_HEIGHT_M = 0.981864
 
+_FRAME_DTYPES: Dict[int, np.dtype] = {
+    nb: np.dtype(
+        [
+            ("rootPos", "<f4", (3,)),
+            ("rootRotDelta", "<f4", (4,)),
+            ("spine0Off", "<f4", (3,)),
+            ("qDelta", "<i2", (nb, 4)),
+        ]
+    )
+    for nb in (52, 56)
+}
+
 
 def normalize_quats(q: np.ndarray) -> np.ndarray:
     """Normalize xyzw quaternion array along the last axis; zero quats become identity."""
     q = np.asarray(q, dtype=np.float64)
-    n = np.linalg.norm(q, axis=-1, keepdims=True)
-    safe = np.where(n > 1e-12, n, 1.0)
-    out = q / safe
-    zero_mask = (n[..., 0] <= 1e-12)
-    if np.any(zero_mask):
+    n2 = np.sum(q * q, axis=-1, keepdims=True)
+    zero_mask = n2 <= 1e-24
+    safe_n = np.sqrt(np.where(zero_mask, 1.0, n2))
+    out = q / safe_n
+    if zero_mask.any():
         out = out.copy()
-        out[zero_mask] = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+        out[zero_mask[..., 0]] = (0.0, 0.0, 0.0, 1.0)
     return out
 
 
 def enforce_hemisphere_continuity(q: np.ndarray) -> np.ndarray:
-    """Flip consecutive frames along axis 0 so dot(q[t-1], q[t]) >= 0."""
+    """Flip consecutive frames along axis 0 so dot(q[t-1], q[t]) >= 0.
+
+    Supports both (F, 4) and (F, ..., 4) arrays in a single vectorized pass.
+    """
     out = np.array(q, dtype=np.float64, copy=True)
     if out.shape[0] <= 1:
         return out
-    for t in range(1, out.shape[0]):
-        if float(np.dot(out[t - 1], out[t])) < 0.0:
-            out[t] = -out[t]
+    dots = np.sum(out[:-1] * out[1:], axis=-1)
+    flips = (np.cumsum(dots < 0.0, axis=0) & 1).astype(bool)
+    if flips.any():
+        out[1:][flips] *= -1.0
     return out
 
 
@@ -63,13 +79,8 @@ def quantize_quats_i16(q: np.ndarray) -> np.ndarray:
     q_arr = np.asarray(q, dtype=np.float64)
     if q_arr.ndim != 3 or q_arr.shape[2] != 4:
         raise ValueError(f"Expected q_deltas shape (F, B, 4), got {q_arr.shape}")
-    num_frames, num_bones, _ = q_arr.shape
-    out = np.empty((num_frames, num_bones, 4), dtype=np.int16)
-    for bi in range(num_bones):
-        qb = normalize_quats(q_arr[:, bi, :])
-        qb = enforce_hemisphere_continuity(qb)
-        out[:, bi, :] = np.clip(np.rint(qb * 32767.0), -32767, 32767).astype(np.int16)
-    return out
+    qb = enforce_hemisphere_continuity(normalize_quats(q_arr))
+    return np.clip(np.rint(qb * 32767.0), -32767, 32767).astype(np.int16)
 
 
 def prepare_annotations(
@@ -191,14 +202,17 @@ def write_oanim_v2(
 
     slot_table = struct.pack(f"<{num_bones}I", *slot_ids_list)
 
-    frame_dtype = np.dtype(
-        [
-            ("rootPos", "<f4", (3,)),
-            ("rootRotDelta", "<f4", (4,)),
-            ("spine0Off", "<f4", (3,)),
-            ("qDelta", "<i2", (num_bones, 4)),
-        ]
-    )
+    frame_dtype = _FRAME_DTYPES.get(num_bones)
+    if frame_dtype is None:
+        frame_dtype = np.dtype(
+            [
+                ("rootPos", "<f4", (3,)),
+                ("rootRotDelta", "<f4", (4,)),
+                ("spine0Off", "<f4", (3,)),
+                ("qDelta", "<i2", (num_bones, 4)),
+            ]
+        )
+        _FRAME_DTYPES[num_bones] = frame_dtype
     frames_arr = np.empty(num_frames, dtype=frame_dtype)
     frames_arr["rootPos"] = root_pos_f32
     frames_arr["rootRotDelta"] = root_rot_f32
