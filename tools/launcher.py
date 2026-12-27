@@ -77,6 +77,8 @@ APP_TITLE = "OStimGTA Installer"
 APP_VERSION = "5.6.0.1"
 VICEHOOK_RELEASES_URL = "https://github.com/0x000NULL/vicehook/releases"
 OSTIMGTA_RELEASES_API = "https://api.github.com/repos/charleskleinman/OStimGTA/releases/latest"
+TRIBUTE_URL_RU = "https://web.tribute.tg/d/XCn"
+TRIBUTE_URL_EN = "https://web.tribute.tg/d/XCl"
 ASI_NAME = "OStimGTA.asi"
 USER_AGENT = f"OStimGTA-Installer/{APP_VERSION}"
 
@@ -671,6 +673,16 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "select_mods_title": "Выберите папку mods (VODKA / Larp / VIctory)",
         "done_dialog_title": "Установка завершена",
         "done_dialog_body": "OStimGTA успешно установлен!\n\nПапка: {out}\nСцен: {scenes:,}\nВремя: {sec:.1f} сек.",
+        "btn_support": "♥ Поблагодарить",
+        "tip_support": "Поддержать разработку OStimGTA (Tribute)",
+        "support_title": "Поблагодарить автора ♥",
+        "support_desc": "Если вам нравится OStimGTA, вы можете поддержать разработку через Tribute:",
+        "support_open": "Открыть Tribute ↗",
+        "support_copy": "Копировать",
+        "support_copied": "Скопировано ✓",
+        "support_close": "Закрыть",
+        "support_switch_to_en": "Зарубежная карта? Переключить на EN-ссылку",
+        "support_switch_to_ru": "Карта РФ (₽)? Переключить на RU-ссылку",
     },
     "en": {
         "subtitle": "Animation Pack Installer & Manager for GTA (VODKA / Larp / VIctory)",
@@ -773,6 +785,16 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "select_mods_title": "Select mods folder (VODKA / Larp / VIctory)",
         "done_dialog_title": "Installation Complete",
         "done_dialog_body": "OStimGTA installed successfully!\n\nFolder: {out}\nScenes: {scenes:,}\nTime: {sec:.1f}s",
+        "btn_support": "♥ Support",
+        "tip_support": "Support OStimGTA development (Tribute)",
+        "support_title": "Support the Author ♥",
+        "support_desc": "If you enjoy OStimGTA, you can support development via Tribute:",
+        "support_open": "Open Tribute ↗",
+        "support_copy": "Copy Link",
+        "support_copied": "Copied ✓",
+        "support_close": "Close",
+        "support_switch_to_en": "International card? Switch to EN link",
+        "support_switch_to_ru": "Russian card (₽)? Switch to RU link",
     },
 }
 
@@ -1560,8 +1582,32 @@ class OStimLauncherApp:
         )
         self.lbl_subtitle.pack(anchor="w")
 
-        self.btn_lang = self._make_btn(hdr, "EN", self._toggle_lang, small=True)
-        self.btn_lang.pack(side="right", anchor="n", pady=4)
+        hdr_right = tk.Frame(hdr, bg=BG_MAIN)
+        hdr_right.pack(side="right", anchor="n", pady=4)
+
+        self.btn_support = tk.Button(
+            hdr_right,
+            text="",
+            command=self._open_support_dialog,
+            bg="#2A1826",
+            fg="#FF73B9",
+            activebackground="#3F2138",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#7A2952",
+            cursor="hand2",
+            font=("Segoe UI", 9, "bold"),
+            padx=11,
+            pady=4,
+        )
+        self.btn_support.bind("<Enter>", lambda _e: self.btn_support.configure(bg="#3F2138", fg="#FFFFFF"))
+        self.btn_support.bind("<Leave>", lambda _e: self.btn_support.configure(bg="#2A1826", fg="#FF73B9"))
+        self.btn_support.pack(side="left", padx=(0, 8))
+
+        self.btn_lang = self._make_btn(hdr_right, "EN", self._toggle_lang, small=True)
+        self.btn_lang.pack(side="left")
 
         # ---- Section 1: Mods Folder ----
         card1 = tk.Frame(outer, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10)
@@ -2316,6 +2362,7 @@ class OStimLauncherApp:
 
     def _refresh_texts(self) -> None:
         self.lbl_subtitle.configure(text=self.tr("subtitle"))
+        self.btn_support.configure(text=self.tr("btn_support"))
         self.btn_lang.configure(text=self.tr("lang_btn"))
         self.lbl_sec1.configure(text=self.tr("sec_mods"))
         self.btn_browse.configure(text=self.tr("browse"))
@@ -2459,6 +2506,175 @@ class OStimLauncherApp:
         chosen = filedialog.askdirectory(title=self.tr("select_mods_title"), initialdir=initial)
         if chosen:
             self.mods_dir_var.set(os.path.normpath(chosen))
+
+    def _open_support_dialog(self) -> None:
+        win = tk.Toplevel(self.root, bg=BG_CARD)
+        win.withdraw()
+        win.title(self.tr("support_title"))
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.configure(highlightbackground=BORDER, highlightthickness=1)
+
+        tk.Frame(win, bg=ACCENT, height=3).pack(fill="x")
+        body = tk.Frame(win, bg=BG_CARD, padx=24, pady=18)
+        body.pack(fill="both", expand=True)
+
+        tk.Label(
+            body,
+            text=self.tr("support_title"),
+            bg=BG_CARD,
+            fg=ACCENT,
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="center")
+
+        tk.Label(
+            body,
+            text=self.tr("support_desc"),
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            font=("Segoe UI", 9),
+            justify="center",
+            wraplength=320,
+        ).pack(anchor="center", pady=(6, 14))
+
+        mode = ["ru" if self.lang == "ru" else "en"]
+        qr_cache: Dict[str, Optional[tk.PhotoImage]] = {}
+
+        def load_qr(m: str) -> Optional[tk.PhotoImage]:
+            if m in qr_cache:
+                return qr_cache[m]
+            fname = "tribute_qr_ru.png" if m == "ru" else "tribute_qr_en.png"
+            for base in (SCRIPT_DIR, os.path.dirname(SCRIPT_DIR), getattr(sys, "_MEIPASS", "")):
+                if not base:
+                    continue
+                p = os.path.join(base, fname)
+                if os.path.isfile(p):
+                    try:
+                        qr_cache[m] = tk.PhotoImage(file=p)
+                        return qr_cache[m]
+                    except Exception:
+                        pass
+            qr_cache[m] = None
+            return None
+
+        qr_lbl = tk.Label(body, bg=BG_CARD, cursor="hand2")
+        qr_lbl.pack(anchor="center", pady=(0, 12))
+
+        link_lbl = tk.Label(
+            body,
+            text="",
+            bg=BG_CARD,
+            fg=COLOR_CYAN,
+            cursor="hand2",
+            font=("Segoe UI", 10, "underline"),
+        )
+        link_lbl.pack(anchor="center", pady=(0, 12))
+
+        btn_row = tk.Frame(body, bg=BG_CARD)
+        btn_row.pack(anchor="center", pady=(0, 10))
+
+        def cur_url() -> str:
+            return TRIBUTE_URL_RU if mode[0] == "ru" else TRIBUTE_URL_EN
+
+        def open_url(_e=None) -> None:
+            webbrowser.open(cur_url())
+
+        qr_lbl.bind("<Button-1>", open_url)
+        link_lbl.bind("<Button-1>", open_url)
+
+        btn_open = tk.Button(
+            btn_row,
+            text=self.tr("support_open"),
+            command=open_url,
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+            bg=ACCENT,
+            fg="#FFFFFF",
+            activebackground=ACCENT_HOVER,
+            activeforeground="#FFFFFF",
+            font=("Segoe UI", 9, "bold"),
+            padx=16,
+            pady=6,
+        )
+        btn_open.pack(side="left", padx=(0, 8))
+
+        btn_copy = tk.Button(
+            btn_row,
+            text=self.tr("support_copy"),
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+            bg=BG_CARD_ALT,
+            fg=TEXT_PRIMARY,
+            activebackground="#30364D",
+            activeforeground="#FFFFFF",
+            font=("Segoe UI", 9),
+            padx=12,
+            pady=6,
+        )
+
+        def do_copy() -> None:
+            url = cur_url()
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(url)
+            except Exception:
+                pass
+            btn_copy.configure(text=self.tr("support_copied"), fg=COLOR_GREEN)
+            win.after(1600, lambda: btn_copy.winfo_exists() and btn_copy.configure(
+                text=self.tr("support_copy"), fg=TEXT_PRIMARY
+            ))
+
+        btn_copy.configure(command=do_copy)
+        btn_copy.pack(side="left")
+
+        switch_lbl = tk.Label(
+            body,
+            text="",
+            bg=BG_CARD,
+            fg=TEXT_SECONDARY,
+            cursor="hand2",
+            font=("Segoe UI", 8, "underline"),
+        )
+        switch_lbl.pack(anchor="center", pady=(2, 0))
+        switch_lbl.bind("<Enter>", lambda _e: switch_lbl.configure(fg=TEXT_PRIMARY))
+        switch_lbl.bind("<Leave>", lambda _e: switch_lbl.configure(fg=TEXT_SECONDARY))
+
+        def refresh_mode() -> None:
+            m = mode[0]
+            url = cur_url()
+            img = load_qr(m)
+            if img is not None:
+                qr_lbl.configure(image=img, text="")
+                win._qr_img = img  # type: ignore[attr-defined]
+            else:
+                qr_lbl.configure(image="", text=url, fg=TEXT_PRIMARY, font=("Segoe UI", 10))
+            link_lbl.configure(text=url)
+            switch_lbl.configure(
+                text=self.tr("support_switch_to_en") if m == "ru" else self.tr("support_switch_to_ru")
+            )
+
+        def toggle_mode(_e=None) -> None:
+            mode[0] = "en" if mode[0] == "ru" else "ru"
+            refresh_mode()
+
+        switch_lbl.bind("<Button-1>", toggle_mode)
+        refresh_mode()
+
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+        win.update_idletasks()
+        try:
+            x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
+            y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 3
+            win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        except Exception:
+            pass
+        win.deiconify()
+        apply_dark_titlebar(win)  # type: ignore[arg-type]
+        win.grab_set()
+        win.wait_window()
 
     def _open_mods_dir(self) -> None:
         p = self.mods_dir_var.get().strip()

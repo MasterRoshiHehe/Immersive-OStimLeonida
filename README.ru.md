@@ -9,6 +9,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/charleskleinman/OStimGTA?label=Release)](https://github.com/charleskleinman/OStimGTA/releases/latest)
 [![Platform](https://img.shields.io/badge/GTA%20VI-1.0.2.1%20%7C%20ViceHook%20%7C%20VISE%20%7C%20PengVIn-informational)](#требования)
+[![Поддержать через Tribute (RU)](https://img.shields.io/badge/%E2%99%A5_%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute_(RU)-E93F8F.svg)](https://web.tribute.tg/d/XCn)
+[![Support via Tribute (EN)](https://img.shields.io/badge/%E2%99%A5_Support-Tribute_(EN)-E93F8F.svg)](https://web.tribute.tg/d/XCl)
 
 </div>
 
@@ -50,6 +52,9 @@
 ---
 
 ## Установка и обновление
+
+> [!TIP]
+> **Подробное пошаговое видео по установке и запуску:** https://pixeldrain.com/u/oXiYxxkV
 
 > [!NOTE]
 > **Обновление с v1.5.x:** старые лаунчеры больше не поддерживаются — скачайте свежий релиз и запустите новый `OStimGTA_Installer.exe` (пересобран без PyInstaller/UPX — нативный stub + подписанный PSF Python для чистой работы с антивирусами). Нажмите **«Установить / Обновить»**: установщик обновит `OStimGTA.asi` и автоматически рассчитает карту касаний для уже установленных паков **без их удаления и повторного скачивания**.

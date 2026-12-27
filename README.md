@@ -9,6 +9,8 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/charleskleinman/OStimGTA?label=Release)](https://github.com/charleskleinman/OStimGTA/releases/latest)
 [![Platform](https://img.shields.io/badge/GTA%20VI-1.0.2.1%20%7C%20ViceHook%20%7C%20VISE%20%7C%20PengVIn-informational)](#requirements)
+[![Support via Tribute (EN)](https://img.shields.io/badge/%E2%99%A5_Support-Tribute_(EN)-E93F8F.svg)](https://web.tribute.tg/d/XCl)
+[![Support via Tribute (RU)](https://img.shields.io/badge/%E2%99%A5_%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute_(RU)-E93F8F.svg)](https://web.tribute.tg/d/XCn)
 
 </div>
 
@@ -66,6 +68,9 @@ If installing a prebuilt PengVIn archive manually instead of running `install_pe
 ```
 
 ## Windows installation
+
+> [!TIP]
+> **Step-by-step installation & launch video guide:** https://pixeldrain.com/u/oXiYxxkV
 
 > [!NOTE]
 > **Upgrading from v1.5.x:** Older installers are no longer supported — download the latest release archive and run the new `OStimGTA_Installer.exe` (built with a clean native stub + signed PSF Python, no PyInstaller/UPX). Click **Install / Update** to update `OStimGTA.asi` and automatically generate contact data for your already-installed packs **without losing or re-downloading them**.

@@ -113,6 +113,8 @@ TOOL_SCRIPTS = [
     "audit_animations.py",
     "oanim_writer.py",
     "ostim_icon.ico",
+    "tribute_qr_ru.png",
+    "tribute_qr_en.png",
 ]
 
 VS_VCVARS = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat")
