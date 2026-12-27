@@ -19,7 +19,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "5.5.0"
+VERSION = "5.6.0"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 PREBUILT_STUB_EXE = TOOLS_DIR / "prebuilt" / "OStimGTA_Installer.exe"
