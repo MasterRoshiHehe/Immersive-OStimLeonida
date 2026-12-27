@@ -137,6 +137,218 @@ inline int parseMenuChord(const std::string& raw, int fallback = kChordLbRb) {
 }
 
 // ============================================================================
+//  End-Scene Binding Presets (configurable via [Gamepad] gamepadEndSceneBind)
+// ============================================================================
+enum EndSceneBind : int {
+    kEndLbBOrBackHold = 0,  // LB+B chord OR hold View/Back 0.8s (default)
+    kEndLbB           = 1,  // LB+B chord only
+    kEndRbB           = 2,  // RB+B chord only
+    kEndBackHold      = 3,  // Hold View/Back 0.8s only
+    kEndL3B           = 4,  // L3+B chord only
+    kEndDisabled      = 5,  // Disabled (end via menu only)
+    kEndBindCount     = 6,
+};
+
+inline uint16_t endSceneChordMask(int bind) {
+    switch (bind) {
+        case kEndLbBOrBackHold:
+        case kEndLbB:      return static_cast<uint16_t>(kBtnLeftShoulder | kBtnB);
+        case kEndRbB:      return static_cast<uint16_t>(kBtnRightShoulder | kBtnB);
+        case kEndL3B:      return static_cast<uint16_t>(kBtnLeftThumb | kBtnB);
+        default:           return 0u;
+    }
+}
+
+inline bool endSceneUsesBackHold(int bind) {
+    return bind == kEndLbBOrBackHold || bind == kEndBackHold;
+}
+
+inline const char* endSceneBindLabel(int bind) {
+    switch (bind) {
+        case kEndLbB:      return "LB+B";
+        case kEndRbB:      return "RB+B";
+        case kEndBackHold: return "Hold View";
+        case kEndL3B:      return "L3+B";
+        case kEndDisabled: return "Off";
+        case kEndLbBOrBackHold:
+        default:           return "LB+B / View";
+    }
+}
+
+inline const char* endSceneBindIniToken(int bind) {
+    switch (bind) {
+        case kEndLbB:      return "LB+B";
+        case kEndRbB:      return "RB+B";
+        case kEndBackHold: return "HOLD_BACK";
+        case kEndL3B:      return "L3+B";
+        case kEndDisabled: return "NONE";
+        case kEndLbBOrBackHold:
+        default:           return "LB+B_OR_BACK";
+    }
+}
+
+inline int parseEndSceneBind(const std::string& raw, int fallback = kEndLbBOrBackHold) {
+    std::string u;
+    u.reserve(raw.size());
+    for (char c : raw) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+    }
+    if (u == "0" || u == "LB+B_OR_BACK" || u == "DEFAULT") return kEndLbBOrBackHold;
+    if (u == "1" || u == "LB+B" || u == "L1+CIRCLE")      return kEndLbB;
+    if (u == "2" || u == "RB+B" || u == "R1+CIRCLE")      return kEndRbB;
+    if (u == "3" || u == "HOLD_BACK" || u == "HOLD_VIEW" || u == "BACK") return kEndBackHold;
+    if (u == "4" || u == "L3+B" || u == "LS+B")           return kEndL3B;
+    if (u == "5" || u == "NONE" || u == "OFF" || u == "DISABLED") return kEndDisabled;
+    return fallback;
+}
+
+// ============================================================================
+//  Speed Down / Up Preset (configurable via [Gamepad] gamepadBindSpeed)
+// ============================================================================
+enum SpeedBindPreset : int {
+    kSpeedDpadAndTriggers = 0,  // D-Left/Right + LT/RT (default)
+    kSpeedTriggersOnly    = 1,  // LT / RT
+    kSpeedDpadOnly        = 2,  // D-Left / D-Right
+    kSpeedBumpersOnly     = 3,  // LB / RB
+    kSpeedOff             = 4,  // Disabled
+    kSpeedPresetCount     = 5,
+};
+
+inline const char* speedBindLabel(int preset) {
+    switch (preset) {
+        case kSpeedTriggersOnly: return "LT / RT";
+        case kSpeedDpadOnly:     return "D-Left / Right";
+        case kSpeedBumpersOnly:  return "LB / RB";
+        case kSpeedOff:          return "Off";
+        case kSpeedDpadAndTriggers:
+        default:                 return "D-L/R + LT/RT";
+    }
+}
+
+inline const char* speedBindIniToken(int preset) {
+    switch (preset) {
+        case kSpeedTriggersOnly: return "TRIGGERS";
+        case kSpeedDpadOnly:     return "DPAD";
+        case kSpeedBumpersOnly:  return "BUMPERS";
+        case kSpeedOff:          return "NONE";
+        case kSpeedDpadAndTriggers:
+        default:                 return "DPAD+TRIGGERS";
+    }
+}
+
+inline int parseSpeedBind(const std::string& raw, int fallback = kSpeedDpadAndTriggers) {
+    std::string u;
+    u.reserve(raw.size());
+    for (char c : raw) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+    }
+    if (u == "0" || u == "DPAD+TRIGGERS" || u == "BOTH" || u == "DEFAULT") return kSpeedDpadAndTriggers;
+    if (u == "1" || u == "TRIGGERS" || u == "LT/RT" || u == "LT+RT")       return kSpeedTriggersOnly;
+    if (u == "2" || u == "DPAD" || u == "D-LEFT/RIGHT")                    return kSpeedDpadOnly;
+    if (u == "3" || u == "BUMPERS" || u == "LB/RB" || u == "LB+RB")        return kSpeedBumpersOnly;
+    if (u == "4" || u == "NONE" || u == "OFF" || u == "DISABLED")          return kSpeedOff;
+    return fallback;
+}
+
+// ============================================================================
+//  Remappable Single-Button Scene Action Bindings ([Gamepad] gamepadBind*)
+// ============================================================================
+enum ActionBind : int {
+    kBindNone      = 0,   // Off / Unbound
+    kBindDpadUp    = 1,   // D-Up
+    kBindDpadDown  = 2,   // D-Down
+    kBindDpadLeft  = 3,   // D-Left
+    kBindDpadRight = 4,   // D-Right
+    kBindA         = 5,   // A / Cross
+    kBindB         = 6,   // B / Circle
+    kBindX         = 7,   // X / Square
+    kBindY         = 8,   // Y / Triangle
+    kBindLB        = 9,   // LB / L1
+    kBindRB        = 10,  // RB / R1
+    kBindLT        = 11,  // LT / L2
+    kBindRT        = 12,  // RT / R2
+    kBindL3        = 13,  // L3 / LS
+    kBindR3        = 14,  // R3 / RS
+    kBindBack      = 15,  // View / Back
+    kBindCount     = 16,
+};
+
+inline const char* actionBindLabel(int bind) {
+    switch (bind) {
+        case kBindDpadUp:    return "D-Up";
+        case kBindDpadDown:  return "D-Down";
+        case kBindDpadLeft:  return "D-Left";
+        case kBindDpadRight: return "D-Right";
+        case kBindA:         return "A / Cross";
+        case kBindB:         return "B / Circle";
+        case kBindX:         return "X / Square";
+        case kBindY:         return "Y / Triangle";
+        case kBindLB:        return "LB / L1";
+        case kBindRB:        return "RB / R1";
+        case kBindLT:        return "LT / L2";
+        case kBindRT:        return "RT / R2";
+        case kBindL3:        return "L3";
+        case kBindR3:        return "R3";
+        case kBindBack:      return "View";
+        case kBindNone:
+        default:             return "Off";
+    }
+}
+
+inline const char* actionBindIniToken(int bind) {
+    switch (bind) {
+        case kBindDpadUp:    return "DPAD_UP";
+        case kBindDpadDown:  return "DPAD_DOWN";
+        case kBindDpadLeft:  return "DPAD_LEFT";
+        case kBindDpadRight: return "DPAD_RIGHT";
+        case kBindA:         return "A";
+        case kBindB:         return "B";
+        case kBindX:         return "X";
+        case kBindY:         return "Y";
+        case kBindLB:        return "LB";
+        case kBindRB:        return "RB";
+        case kBindLT:        return "LT";
+        case kBindRT:        return "RT";
+        case kBindL3:        return "L3";
+        case kBindR3:        return "R3";
+        case kBindBack:      return "BACK";
+        case kBindNone:
+        default:             return "NONE";
+    }
+}
+
+inline int parseActionBind(const std::string& raw, int fallback = kBindNone) {
+    std::string u;
+    u.reserve(raw.size());
+    for (char c : raw) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+    }
+    if (u == "0" || u == "NONE" || u == "OFF" || u == "DISABLED")  return kBindNone;
+    if (u == "1" || u == "DPAD_UP" || u == "UP" || u == "D-UP")    return kBindDpadUp;
+    if (u == "2" || u == "DPAD_DOWN" || u == "DOWN" || u == "D-DOWN") return kBindDpadDown;
+    if (u == "3" || u == "DPAD_LEFT" || u == "LEFT" || u == "D-LEFT") return kBindDpadLeft;
+    if (u == "4" || u == "DPAD_RIGHT" || u == "RIGHT" || u == "D-RIGHT") return kBindDpadRight;
+    if (u == "5" || u == "A" || u == "CROSS")                      return kBindA;
+    if (u == "6" || u == "B" || u == "CIRCLE")                     return kBindB;
+    if (u == "7" || u == "X" || u == "SQUARE")                     return kBindX;
+    if (u == "8" || u == "Y" || u == "TRIANGLE")                   return kBindY;
+    if (u == "9" || u == "LB" || u == "L1")                        return kBindLB;
+    if (u == "10" || u == "RB" || u == "R1")                       return kBindRB;
+    if (u == "11" || u == "LT" || u == "L2")                       return kBindLT;
+    if (u == "12" || u == "RT" || u == "R2")                       return kBindRT;
+    if (u == "13" || u == "L3" || u == "LS" || u == "LEFT_THUMB")  return kBindL3;
+    if (u == "14" || u == "R3" || u == "RS" || u == "RIGHT_THUMB") return kBindR3;
+    if (u == "15" || u == "BACK" || u == "VIEW" || u == "SELECT")  return kBindBack;
+    return fallback;
+}
+
+// ============================================================================
 //  Pure Math Helpers (Deadzones & Normalization)
 // ============================================================================
 inline float applyStickDeadzone1D(int16_t rawVal, int deadzone) {
@@ -225,6 +437,60 @@ struct GamepadFrame {
     float    lt = 0.0f;
     float    rt = 0.0f;
 };
+
+inline bool isActionBindPressed(const GamepadFrame& gf, int bind) {
+    switch (bind) {
+        case kBindDpadUp:    return (gf.justPressed & kBtnDpadUp) != 0;
+        case kBindDpadDown:  return (gf.justPressed & kBtnDpadDown) != 0;
+        case kBindDpadLeft:  return (gf.justPressed & kBtnDpadLeft) != 0;
+        case kBindDpadRight: return (gf.justPressed & kBtnDpadRight) != 0;
+        case kBindA:         return (gf.justPressed & kBtnA) != 0;
+        case kBindB:         return (gf.justPressed & kBtnB) != 0;
+        case kBindX:         return (gf.justPressed & kBtnX) != 0;
+        case kBindY:         return (gf.justPressed & kBtnY) != 0;
+        case kBindLB:        return (gf.justPressed & kBtnLeftShoulder) != 0;
+        case kBindRB:        return (gf.justPressed & kBtnRightShoulder) != 0;
+        case kBindLT:        return gf.ltJustPress;
+        case kBindRT:        return gf.rtJustPress;
+        case kBindL3:        return (gf.justPressed & kBtnLeftThumb) != 0;
+        case kBindR3:        return (gf.justPressed & kBtnRightThumb) != 0;
+        case kBindBack:      return (gf.justPressed & kBtnBack) != 0;
+        case kBindNone:
+        default:             return false;
+    }
+}
+
+inline bool isSpeedDownPressed(const GamepadFrame& gf, int preset, bool inFreeCam) {
+    switch (preset) {
+        case kSpeedDpadAndTriggers:
+            return ((gf.justPressed & kBtnDpadLeft) != 0) || (!inFreeCam && gf.ltJustPress);
+        case kSpeedTriggersOnly:
+            return !inFreeCam && gf.ltJustPress;
+        case kSpeedDpadOnly:
+            return (gf.justPressed & kBtnDpadLeft) != 0;
+        case kSpeedBumpersOnly:
+            return !inFreeCam && ((gf.justPressed & kBtnLeftShoulder) != 0);
+        case kSpeedOff:
+        default:
+            return false;
+    }
+}
+
+inline bool isSpeedUpPressed(const GamepadFrame& gf, int preset, bool inFreeCam) {
+    switch (preset) {
+        case kSpeedDpadAndTriggers:
+            return ((gf.justPressed & kBtnDpadRight) != 0) || (!inFreeCam && gf.rtJustPress);
+        case kSpeedTriggersOnly:
+            return !inFreeCam && gf.rtJustPress;
+        case kSpeedDpadOnly:
+            return (gf.justPressed & kBtnDpadRight) != 0;
+        case kSpeedBumpersOnly:
+            return !inFreeCam && ((gf.justPressed & kBtnRightShoulder) != 0);
+        case kSpeedOff:
+        default:
+            return false;
+    }
+}
 
 // ============================================================================
 //  Synthetic Injection JSON Parser (flat, zero-dependency, fail-safe)
@@ -497,7 +763,8 @@ public:
 
     // ---- Per-Tick Poll (reads synthetic -> XInput 0..3 -> ViceHook getPadState) ----
     GamepadFrame poll(uint64_t nowMs, bool enabled, int menuChord,
-                      float deadzoneScale = 1.0f, bool invertY = false) {
+                      float deadzoneScale = 1.0f, bool invertY = false,
+                      int endSceneBind = kEndLbBOrBackHold) {
         if (!enabled) {
             if (connected_ || prevButtons_ != 0) resetState();
             return GamepadFrame{};
@@ -532,13 +799,14 @@ public:
             hasInput = pollHardware(gp);
         }
 
-        return processSample(gp, hasInput, isSynthetic, nowMs, menuChord, deadzoneScale, invertY);
+        return processSample(gp, hasInput, isSynthetic, nowMs, menuChord, deadzoneScale, invertY, endSceneBind);
     }
 
     // Pure deterministic processing step (also callable directly from offline unit tests).
     GamepadFrame processSample(const PadGamepad& gp, bool hasInput, bool isSynthetic,
                                uint64_t nowMs, int menuChord,
-                               float deadzoneScale = 1.0f, bool invertY = false) {
+                               float deadzoneScale = 1.0f, bool invertY = false,
+                               int endSceneBind = kEndLbBOrBackHold) {
         GamepadFrame out{};
         out.connected = hasInput;
         out.synthetic = isSynthetic;
@@ -596,15 +864,15 @@ public:
         }
         chordWasHeld_ = cHeld;
 
-        // ---- End-Scene Chord (LB + B) ----
-        const uint16_t endMask = static_cast<uint16_t>(kBtnLeftShoulder | kBtnB);
-        if ((cur & endMask) == endMask && ((prevButtons_ & endMask) != endMask)) {
+        // ---- End-Scene Chord (configurable: LB+B, RB+B, L3+B, or disabled) ----
+        const uint16_t endMask = endSceneChordMask(endSceneBind);
+        if (endMask != 0u && (cur & endMask) == endMask && ((prevButtons_ & endMask) != endMask)) {
             out.endSceneChordPressed = true;
             pressed = static_cast<uint16_t>(pressed & ~endMask);
         }
 
-        // ---- View/Back Hold >= 0.8s (End Scene alternative) ----
-        const bool backHeld = ((cur & kBtnBack) != 0) && !cHeld;
+        // ---- View/Back Hold >= 0.8s (End Scene alternative when enabled) ----
+        const bool backHeld = endSceneUsesBackHold(endSceneBind) && ((cur & kBtnBack) != 0) && !cHeld;
         if (backHeld && !backWasHeld_) {
             backDownMs_    = nowMs;
             backHoldFired_ = false;

@@ -182,6 +182,15 @@ struct OStimConfig {
     float gamepadStickSensitivity = 1.0f;   // 0.25 .. 3.0 (FreeCam & POV right-stick sensitivity)
     float gamepadDeadzone         = 1.0f;   // 0.25 .. 2.0 (multiplier on XInput default stick deadzone)
     bool  gamepadInvertY          = false;  // Invert Right Stick Y axis for FreeCam / POV look
+    int   gamepadEndSceneBind     = gamepad::kEndLbBOrBackHold;     // 0=LB+B/View, 1=LB+B, 2=RB+B, 3=Hold View, 4=L3+B, 5=Off
+    int   gamepadBindSpeed        = gamepad::kSpeedDpadAndTriggers; // 0=D-L/R+LT/RT, 1=LT/RT, 2=D-L/R, 3=LB/RB, 4=Off
+    int   gamepadBindAutoMode     = gamepad::kBindDpadUp;           // Default: D-Up
+    int   gamepadBindPullout      = gamepad::kBindDpadDown;         // Default: D-Down
+    int   gamepadBindFreeCam      = gamepad::kBindRB;               // Default: RB
+    int   gamepadBindCineCam      = gamepad::kBindLB;               // Default: LB
+    int   gamepadBindSwapRoles    = gamepad::kBindY;                // Default: Y
+    int   gamepadBindSearchMenu   = gamepad::kBindX;                // Default: X
+    int   gamepadBindToggleHud    = gamepad::kBindNone;             // Default: Off
 
     // ---- Compatibility (debug / unknown game builds; not touched by resetGameplayDefaults) ----
     bool  allowSignatureResolve = false;  // run on an unknown game build if all core addresses are found
@@ -309,6 +318,15 @@ struct OStimConfig {
         gamepadStickSensitivity     = def.gamepadStickSensitivity;
         gamepadDeadzone             = def.gamepadDeadzone;
         gamepadInvertY              = def.gamepadInvertY;
+        gamepadEndSceneBind         = def.gamepadEndSceneBind;
+        gamepadBindSpeed            = def.gamepadBindSpeed;
+        gamepadBindAutoMode         = def.gamepadBindAutoMode;
+        gamepadBindPullout          = def.gamepadBindPullout;
+        gamepadBindFreeCam          = def.gamepadBindFreeCam;
+        gamepadBindCineCam          = def.gamepadBindCineCam;
+        gamepadBindSwapRoles        = def.gamepadBindSwapRoles;
+        gamepadBindSearchMenu       = def.gamepadBindSearchMenu;
+        gamepadBindToggleHud        = def.gamepadBindToggleHud;
     }
 
     // ---- Paths ----
@@ -813,6 +831,15 @@ struct OStimConfig {
                 else if (key == "GAMEPADSTICKSENSITIVITY") gamepadStickSensitivity = parseFloat(val, gamepadStickSensitivity, 0.25f, 3.0f);
                 else if (key == "GAMEPADDEADZONE")         gamepadDeadzone         = parseFloat(val, gamepadDeadzone, 0.25f, 2.0f);
                 else if (key == "GAMEPADINVERTY")          gamepadInvertY          = parseBool(val, gamepadInvertY);
+                else if (key == "GAMEPADENDSCENEBIND")     gamepadEndSceneBind     = gamepad::parseEndSceneBind(val, gamepadEndSceneBind);
+                else if (key == "GAMEPADBINDSPEED")        gamepadBindSpeed        = gamepad::parseSpeedBind(val, gamepadBindSpeed);
+                else if (key == "GAMEPADBINDAUTOMODE")     gamepadBindAutoMode     = gamepad::parseActionBind(val, gamepadBindAutoMode);
+                else if (key == "GAMEPADBINDPULLOUT")      gamepadBindPullout      = gamepad::parseActionBind(val, gamepadBindPullout);
+                else if (key == "GAMEPADBINDFREECAM")      gamepadBindFreeCam      = gamepad::parseActionBind(val, gamepadBindFreeCam);
+                else if (key == "GAMEPADBINDCINECAM")      gamepadBindCineCam      = gamepad::parseActionBind(val, gamepadBindCineCam);
+                else if (key == "GAMEPADBINDSWAPROLES")    gamepadBindSwapRoles    = gamepad::parseActionBind(val, gamepadBindSwapRoles);
+                else if (key == "GAMEPADBINDSEARCHMENU")   gamepadBindSearchMenu   = gamepad::parseActionBind(val, gamepadBindSearchMenu);
+                else if (key == "GAMEPADBINDTOGGLEHUD")    gamepadBindToggleHud    = gamepad::parseActionBind(val, gamepadBindToggleHud);
             } else if (section == "COMPATIBILITY") {
                 if      (key == "ALLOWSIGNATURERESOLVE") allowSignatureResolve = parseBool(val, allowSignatureResolve);
                 else if (key == "DUMPSIGNATUREBYTES")    dumpSignatureBytes    = parseBool(val, dumpSignatureBytes);
@@ -1042,7 +1069,18 @@ struct OStimConfig {
         f << "gamepadStickSensitivity=" << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(gamepadDeadzone, 0.25f, 2.0f));
         f << "gamepadDeadzone="         << fbuf << "\n";
-        f << "gamepadInvertY="          << bstr(gamepadInvertY) << "\n\n";
+        f << "gamepadInvertY="          << bstr(gamepadInvertY) << "\n";
+        f << "gamepadEndSceneBind="     << gamepad::endSceneBindIniToken(gamepadEndSceneBind)
+          << " ; LB+B_OR_BACK | LB+B | RB+B | HOLD_BACK | L3+B | NONE\n";
+        f << "gamepadBindSpeed="        << gamepad::speedBindIniToken(gamepadBindSpeed)
+          << " ; DPAD+TRIGGERS | TRIGGERS | DPAD | BUMPERS | NONE\n";
+        f << "gamepadBindAutoMode="     << gamepad::actionBindIniToken(gamepadBindAutoMode) << "\n";
+        f << "gamepadBindPullout="      << gamepad::actionBindIniToken(gamepadBindPullout) << "\n";
+        f << "gamepadBindFreeCam="      << gamepad::actionBindIniToken(gamepadBindFreeCam) << "\n";
+        f << "gamepadBindCineCam="      << gamepad::actionBindIniToken(gamepadBindCineCam) << "\n";
+        f << "gamepadBindSwapRoles="    << gamepad::actionBindIniToken(gamepadBindSwapRoles) << "\n";
+        f << "gamepadBindSearchMenu="   << gamepad::actionBindIniToken(gamepadBindSearchMenu) << "\n";
+        f << "gamepadBindToggleHud="    << gamepad::actionBindIniToken(gamepadBindToggleHud) << "\n\n";
 
         f << "[Compatibility]\n";
         f << "allowSignatureResolve=" << bstr(allowSignatureResolve) << " ; RISKY: run on an unknown game build if all core addresses are found\n";

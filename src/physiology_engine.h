@@ -667,6 +667,7 @@ struct FluidSimClock {
 #include "natives.h"
 #include "ocum_d3d12.h"
 #include "ppa_engine.h"
+#include "skeleton_engine.h"
 #include "undress_metaped.h"
 
 namespace ostim::phys_rt {
@@ -836,6 +837,57 @@ public:
     };
     static constexpr int kSweatZoneCount = 9;
 
+    // Lightweight (~380 B) live bone rig for post-scene 60-120 FPS OCum / OSweat body tracking.
+    // Populated on scriptMain via skel::openSkeleton() + readFullBindPose() + calibrateCharacterBasis()
+    // when a ped exits an OStim scene (or rebuilds its crSkeleton on redress/outfit change), and
+    // evaluated live via SEH-guarded skel::guardedWorldPos/Rot on both scriptMain and D3D12 PresentSync!
+    struct PostSceneZoneRig {
+        bool      valid               = false;
+        uintptr_t skelObj             = 0;
+        uint32_t  totalBones          = 0;
+        int       posedSlots          = 0;
+        double    lastValidatedQpc    = 0.0;
+
+        int16_t   pelvisBoneIdx       = -1;
+        int16_t   headBoneIdx         = -1;
+        int16_t   chestBoneIdx        = -1;
+        int16_t   bellyBoneIdx        = -1;
+        int16_t   backBoneIdx         = -1;
+        int16_t   neckZoneBoneIdx     = -1;
+        int16_t   lClavicleBoneIdx    = -1;
+        int16_t   rClavicleBoneIdx    = -1;
+        int16_t   lUpperArmBoneIdx    = -1;
+        int16_t   rUpperArmBoneIdx    = -1;
+        int16_t   aimHipBoneIdx[2]    = {-1, -1};
+        int16_t   thighKneeBoneIdx[2] = {-1, -1};
+        int16_t   limbProxBoneIdx[4]  = {-1, -1, -1, -1};
+        int16_t   limbDistBoneIdx[4]  = {-1, -1, -1, -1};
+        int16_t   lipUpperBoneIdx     = -1;
+        int16_t   lipLowerBoneIdx     = -1;
+        int16_t   bellyMidSoftBoneIdx = -1;
+        int16_t   bellyLowSoftBoneIdx = -1;
+        bool      hasThighBindRot     = false;
+
+        float     aimPelvBindToChar[4]    = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     headBindToChar[4]       = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     chestBindToChar[4]      = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     bellyBindToChar[4]      = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     backBindToChar[4]       = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     neckBindToChar[4]       = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     lClavBindToChar[4]      = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     rClavBindToChar[4]      = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     lThighBindToChar[4]     = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     rThighBindToChar[4]     = {0.0f, 0.0f, 0.0f, 1.0f};
+        float     limbLocalRefFwd[4][3]   = {
+            {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f},
+            {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}
+        };
+        float     bellyMidBindCharOff[3]  = {};
+        float     pelvisLowBindCharOff[3] = {};
+
+        void reset() { *this = PostSceneZoneRig{}; }
+    };
+
     struct PedPhysRecord {
         Ped                        ped{};
         phys::PedCumState          cum{};
@@ -857,6 +909,7 @@ public:
         float                      cachedHdgRad     = 0.0f;
         ZonePoseInfo               cachedFallbackZones[static_cast<size_t>(phys::CumZone::COUNT)]{};
         bool                       hasCachedFallbackZone[static_cast<size_t>(phys::CumZone::COUNT)]{};
+        PostSceneZoneRig           postRig{};
         float                      sweatSeed        = 0.0f;
         float                      waterCheckAccum  = 0.0f;
         float                      lastRoundDelta   = 0.0f;
@@ -1117,11 +1170,13 @@ public:
             ppa::PenisTipTelemetry tip{};
         };
         struct TrackedSnap {
-            uint64_t key            = 0;
-            Ped      ped{};
-            bool     needWaterCheck = false;
-            bool     needVagGround  = false;
-            bool     needAnalGround = false;
+            uint64_t         key            = 0;
+            Ped              ped{};
+            bool             needWaterCheck = false;
+            bool             needVagGround  = false;
+            bool             needAnalGround = false;
+            bool             needPostRig    = false;
+            PostSceneZoneRig prevPostRig{};
         };
 
         bool enableCumEffects = false, enableCumDecals = false, enableInflation = false;
@@ -1174,6 +1229,13 @@ public:
                 ts.needAnalGround = rec.analCreampie.active &&
                                     (rec.analCreampie.hangGroundZ < -9000.0f ||
                                      (nowQpcSec - rec.analCreampie.lastGroundProbeQpc) >= 0.45);
+                ts.needPostRig    = !rec.splats.empty() || rec.cum.hasAny() ||
+                                    rec.creampie.active || rec.analCreampie.active ||
+                                    rec.creampie.hangVisible || rec.analCreampie.hangVisible ||
+                                    (cfgEnableSweat_ && rec.sb.sweat01 > 0.05f);
+                if (ts.needPostRig && rec.postRig.valid) {
+                    ts.prevPostRig = rec.postRig;
+                }
                 trackedSnaps.push_back(ts);
             }
         }
@@ -1269,32 +1331,37 @@ public:
         }
 
         struct NativePedProbe {
-            Ped          ped{};
-            bool         exists           = false;
-            bool         populated        = false;
-            bool         inScene          = false;
-            size_t       activeIdx        = 0;
-            int          actorSlotIdx     = -1;
-            bool         checkedWater     = false;
-            bool         inWater          = false;
-            Vector3      entPos{};
-            float        hdgRad           = 0.0f;
-            ZonePoseInfo zones[static_cast<size_t>(phys::CumZone::COUNT)]{};
-            bool         hasZone[static_cast<size_t>(phys::CumZone::COUNT)]{};
-            bool         probedVagGround  = false;
-            bool         vagGroundValid   = false;
-            float        vagGroundZ       = -9999.0f;
-            float        vagGroundNorm[3] = {0.0f, 0.0f, 1.0f};
-            bool         probedAnalGround  = false;
-            bool         analGroundValid   = false;
-            float        analGroundZ       = -9999.0f;
-            float        analGroundNorm[3] = {0.0f, 0.0f, 1.0f};
+            Ped              ped{};
+            bool             exists            = false;
+            bool             populated         = false;
+            bool             inScene           = false;
+            size_t           activeIdx         = 0;
+            int              actorSlotIdx      = -1;
+            bool             checkedWater      = false;
+            bool             inWater           = false;
+            Vector3          entPos{};
+            float            hdgRad            = 0.0f;
+            ZonePoseInfo     zones[static_cast<size_t>(phys::CumZone::COUNT)]{};
+            bool             hasZone[static_cast<size_t>(phys::CumZone::COUNT)]{};
+            bool             postRigUpdated    = false;
+            bool             postRigKeepValid  = false;
+            bool             postRigInvalidate = false;
+            PostSceneZoneRig newPostRig{};
+            bool             probedVagGround   = false;
+            bool             vagGroundValid    = false;
+            float            vagGroundZ        = -9999.0f;
+            float            vagGroundNorm[3]  = {0.0f, 0.0f, 1.0f};
+            bool             probedAnalGround  = false;
+            bool             analGroundValid   = false;
+            float            analGroundZ       = -9999.0f;
+            float            analGroundNorm[3] = {0.0f, 0.0f, 1.0f};
         };
 
         std::unordered_map<uint64_t, NativePedProbe> probes;
         probes.reserve(activeActors.size() + trackedSnaps.size());
 
-        auto populateProbe = [&](NativePedProbe& pr, bool needWater, bool needVagGnd, bool needAnalGnd) {
+        auto populateProbe = [&](NativePedProbe& pr, bool needWater, bool needVagGnd, bool needAnalGnd,
+                                 bool needPostRig, const PostSceneZoneRig* prevRig) {
             if (!pr.exists) return;
             pr.populated = true;
             pr.entPos = nat::getEntityCoords(pr.ped);
@@ -1308,13 +1375,48 @@ public:
                 pr.checkedWater = true;
                 pr.inWater      = nat::isEntityInWater(pr.ped);
             }
+
+            // Post-scene live bone tracking: bind/validate ped's live RAGE9 crSkeleton so body-attached OCum
+            // stays 1:1 bone-locked (at full 60-120 FPS in PresentSync + 11-16 Hz here) as peds walk around!
+            const PostSceneZoneRig* activePostRig = nullptr;
+            skel::LiveHipFrame postHip{};
+            bool hasPostHip = false;
+            if (!pr.inScene && needPostRig) {
+                skel::SkelView sv{};
+                if (skel::isReady() && skel::openSkeleton(pr.ped, sv)) {
+                    if (prevRig && prevRig->valid &&
+                        prevRig->skelObj == sv.obj &&
+                        prevRig->totalBones == sv.totalBones &&
+                        prevRig->posedSlots == sv.n) {
+                        pr.postRigKeepValid = true;
+                        activePostRig       = prevRig;
+                    } else if (bindPostSceneZoneRig(sv, pr.newPostRig, nowQpcSec)) {
+                        pr.postRigUpdated = true;
+                        activePostRig     = &pr.newPostRig;
+                    } else {
+                        pr.postRigInvalidate = true;
+                    }
+                } else {
+                    pr.postRigInvalidate = true;
+                }
+                if (activePostRig) {
+                    postHip    = computePostSceneHipFrame(*activePostRig);
+                    hasPostHip = true;
+                }
+            }
+
             for (int zIdx = 0; zIdx < static_cast<int>(phys::CumZone::COUNT); ++zIdx) {
                 if (zoneQuery && zoneQuery(pr.ped, zIdx, pr.zones[zIdx])) {
                     pr.hasZone[zIdx] = true;
                 } else if (!pr.inScene) {
-                    // Only use upright entity-space fallback post-scene (never plant a stationary glass OBB during an animated scene!)
-                    computeFallbackZonePose(pr.entPos, pr.hdgRad, zIdx, pr.zones[zIdx]);
-                    pr.hasZone[zIdx] = true;
+                    if (activePostRig &&
+                        evaluatePostSceneZonePose(*activePostRig, zIdx, hasPostHip ? &postHip : nullptr, pr.zones[zIdx])) {
+                        pr.hasZone[zIdx] = true;
+                    } else {
+                        // Last-resort upright entity-space fallback only if live crSkeleton is unavailable
+                        computeFallbackZonePose(pr.entPos, pr.hdgRad, zIdx, pr.zones[zIdx]);
+                        pr.hasZone[zIdx] = true;
+                    }
                 }
             }
             if (needVagGnd && !pr.probedVagGround && pr.hasZone[static_cast<size_t>(phys::CumZone::Vulva)]) {
@@ -1365,19 +1467,20 @@ public:
         }
         for (const auto& ts : trackedSnaps) {
             auto it = probes.find(ts.key);
+            const PostSceneZoneRig* prevRigPtr = ts.prevPostRig.valid ? &ts.prevPostRig : nullptr;
             if (it == probes.end()) {
                 NativePedProbe pr{};
                 pr.ped    = ts.ped;
                 pr.exists = ts.ped.valid() && nat::doesEntityExist(ts.ped);
-                populateProbe(pr, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround);
+                populateProbe(pr, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround, ts.needPostRig, prevRigPtr);
                 probes.emplace(ts.key, pr);
             } else {
-                populateProbe(it->second, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround);
+                populateProbe(it->second, ts.needWaterCheck, ts.needVagGround, ts.needAnalGround, ts.needPostRig, prevRigPtr);
             }
         }
         for (auto& kv : probes) {
             if (kv.second.exists && !kv.second.populated) {
-                populateProbe(kv.second, false, false, false);
+                populateProbe(kv.second, false, false, false, false, nullptr);
             }
         }
 
@@ -1458,6 +1561,17 @@ public:
                         rec.cachedFallbackZones[zIdx] = pr.zones[zIdx];
                     }
                 }
+                if (pr.inScene) {
+                    if (rec.postRig.valid) rec.postRig.reset();
+                } else {
+                    if (pr.postRigUpdated) {
+                        rec.postRig = pr.newPostRig;
+                    } else if (pr.postRigKeepValid) {
+                        rec.postRig.lastValidatedQpc = nowQpcSec;
+                    } else if (pr.postRigInvalidate) {
+                        rec.postRig.reset();
+                    }
+                }
                 if (pr.probedVagGround) {
                     rec.creampie.lastGroundProbeQpc = nowQpcSec;
                     if (pr.vagGroundValid) {
@@ -1479,7 +1593,8 @@ public:
                 if (pr.checkedWater) {
                     rec.waterCheckAccum = 0.0f;
                     inWater = pr.inWater;
-                    if (inWater && rec.cum.hasAny()) {
+                    if (inWater && (rec.cum.hasAny() || !rec.splats.empty() ||
+                                    rec.creampie.active || rec.analCreampie.active)) {
                         clearPedCumMemoryLocked(rec);
                         rec.pendingNativeCumClear = true;
                         anyWaterWashed = true;
@@ -1603,7 +1718,8 @@ public:
                     rec.pendingNativeCumClear = false;
                     pendingNativeCumClears.push_back(rec.ped);
                 }
-                if (!rec.inSceneCached && !rec.cum.hasAny() && !rec.creampie.active && !rec.analCreampie.active &&
+                if (!rec.inSceneCached && !rec.cum.hasAny() && rec.splats.empty() &&
+                    !rec.creampie.active && !rec.analCreampie.active &&
                     !rec.sb.isActive() && !rec.infl.isActive()) {
                     toErase.push_back(kv.first);
                 }
@@ -1734,8 +1850,13 @@ public:
     void onSceneEnded() {
         std::lock_guard<std::mutex> lk(fluidMtx_);
         for (auto& sp : spurts_) sp.stop();
-        // Deliberately keep records_ alive so sweat, blush, cum stains & belly inflation
-        // naturally linger and decay post-scene!
+        activeActorsFast_.clear();
+        // Deliberately keep records_ (splats, creampie, sweat, blush, inflation) alive so they
+        // persist on character bodies post-scene, updating from live RAGE9 ped bones as peds walk around!
+        for (auto& kv : records_) {
+            kv.second.inSceneCached = false;
+            kv.second.actorSlotIdx  = -1;
+        }
     }
 
     void shutdown() {
@@ -1902,6 +2023,18 @@ public:
             simEpochQpc_ = frameQpcSec;
         }
 
+        // Per-frame stack cache for post-scene live ped skeleton reads (60-120 FPS zero-lag tracking!)
+        struct PostPedFrameCache {
+            uint64_t           key        = 0;
+            bool               hipChecked = false;
+            skel::LiveHipFrame hip{};
+            bool               zChecked[static_cast<size_t>(phys::CumZone::COUNT)]{};
+            bool               zValid[static_cast<size_t>(phys::CumZone::COUNT)]{};
+            ZonePoseInfo       zones[static_cast<size_t>(phys::CumZone::COUNT)]{};
+        };
+        PostPedFrameCache postCache[8]{};
+        int postCacheCount = 0;
+
         auto queryZoneRenderLocked = [&](Ped ped, int zIdx, ZonePoseInfo& out) -> bool {
             if (zIdx < 0 || zIdx >= static_cast<int>(phys::CumZone::COUNT)) return false;
             const uint64_t pk = pedKey(ped);
@@ -1917,6 +2050,46 @@ public:
             }
             if (slotIdx >= 0 && queryZoneBySlot(slotIdx, zIdx, out)) {
                 return true;
+            }
+            // Post-scene (slotIdx < 0): read live 60-120 FPS bone-locked transforms directly from the ped's
+            // validated RAGE9 crSkeleton (SEH-guarded), eliminating 11-16 Hz walking lag & depth-buffer misses!
+            if (it != records_.end() && !it->second.inSceneCached && it->second.postRig.valid) {
+                const auto& rig = it->second.postRig;
+                const bool fresh = (frameQpcSec <= 0.0 || rig.lastValidatedQpc <= 0.0 ||
+                                    (frameQpcSec - rig.lastValidatedQpc) <= 0.75);
+                if (fresh) {
+                    PostPedFrameCache* pc = nullptr;
+                    for (int ci = 0; ci < postCacheCount; ++ci) {
+                        if (postCache[ci].key == pk) { pc = &postCache[ci]; break; }
+                    }
+                    if (!pc && postCacheCount < 8) {
+                        pc = &postCache[postCacheCount++];
+                        pc->key = pk;
+                    }
+                    if (pc) {
+                        if (pc->zChecked[zIdx]) {
+                            if (pc->zValid[zIdx]) {
+                                out = pc->zones[zIdx];
+                                return true;
+                            }
+                        } else {
+                            pc->zChecked[zIdx] = true;
+                            const bool needHip = (zIdx == 4 || zIdx == 10 || zIdx == 11 ||
+                                                  zIdx == 12 || zIdx == 13 || zIdx == 14 || zIdx == 15);
+                            if (needHip && !pc->hipChecked) {
+                                pc->hipChecked = true;
+                                pc->hip = computePostSceneHipFrame(rig);
+                            }
+                            if (evaluatePostSceneZonePose(rig, zIdx, pc->hipChecked ? &pc->hip : nullptr, pc->zones[zIdx])) {
+                                pc->zValid[zIdx] = true;
+                                out = pc->zones[zIdx];
+                                return true;
+                            }
+                        }
+                    } else if (evaluatePostSceneZonePose(rig, zIdx, nullptr, out)) {
+                        return true;
+                    }
+                }
             }
             if (it != records_.end() && it->second.hasCachedFallbackZone[zIdx]) {
                 out = it->second.cachedFallbackZones[zIdx];
@@ -1974,6 +2147,528 @@ private:
         float sceneLightPos[4] = {};
         bool  valid            = false;
     };
+
+    static void normQuat4(float q[4]) {
+        const float n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        if (n2 > 1e-12f && std::isfinite(n2)) {
+            const float inv = 1.0f / std::sqrt(n2);
+            q[0] *= inv; q[1] *= inv; q[2] *= inv; q[3] *= inv;
+        } else {
+            q[0] = 0.0f; q[1] = 0.0f; q[2] = 0.0f; q[3] = 1.0f;
+        }
+    }
+
+    static bool isPostSkelObjSafe(const PostSceneZoneRig& rig) {
+        if (!rig.valid || rig.skelObj < 0x10000 || !skel::isReady()) return false;
+        if (!hooks::isReadable(rig.skelObj, 0x1E0)) return false;
+        uintptr_t buf = 0;
+        uint32_t totalBones = 0;
+        int posedSlots = 0;
+        if (!skel::rd(rig.skelObj + 0x00, buf) || buf < 0x10000) return false;
+        if (!skel::rd(rig.skelObj + 0x1D4, totalBones) || totalBones != rig.totalBones) return false;
+        if (!skel::rd(rig.skelObj + 0x1D8, posedSlots) || posedSlots != rig.posedSlots) return false;
+        if (!hooks::isReadable(buf, 48)) return false;
+        return true;
+    }
+
+    static bool bindPostSceneZoneRig(const skel::SkelView& sv, PostSceneZoneRig& out, double nowQpcSec) {
+        out.reset();
+        if (!skel::isReady() || sv.obj < 0x10000) return false;
+
+        std::vector<skel::BoneInfo> allBones;
+        if (!skel::readFullBindPose(sv, allBones) || allBones.empty()) return false;
+        const skel::CalibratedBasis basis = skel::calibrateCharacterBasis(sv, allBones);
+
+        auto findBone = [&](const char* primary, const char* fallback = nullptr) -> int {
+            if (primary) {
+                const int ix = skel::boneIndexByName(sv.obj, primary);
+                if (ix >= 0 && ix < static_cast<int>(allBones.size())) return ix;
+            }
+            if (fallback) {
+                const int ix = skel::boneIndexByName(sv.obj, fallback);
+                if (ix >= 0 && ix < static_cast<int>(allBones.size())) return ix;
+            }
+            return -1;
+        };
+
+        auto bindZoneRot = [&](int bIdx, int16_t& outIdx, float outQ[4]) {
+            if (bIdx < 0 || bIdx >= static_cast<int>(allBones.size())) return;
+            outIdx = static_cast<int16_t>(bIdx);
+            float qBindInv[4];
+            skel::math::qconj(allBones[bIdx].bindObjRot, qBindInv);
+            skel::math::qmul(qBindInv, basis.qBasis, outQ);
+            normQuat4(outQ);
+        };
+
+        out.skelObj          = sv.obj;
+        out.totalBones       = sv.totalBones;
+        out.posedSlots       = sv.n;
+        out.lastValidatedQpc = nowQpcSec;
+
+        const int iPelv = findBone("skel_pelvis");
+        if (iPelv >= 0) {
+            bindZoneRot(iPelv, out.pelvisBoneIdx, out.aimPelvBindToChar);
+            out.aimHipBoneIdx[0]    = static_cast<int16_t>(findBone("skel_l_thigh"));
+            out.aimHipBoneIdx[1]    = static_cast<int16_t>(findBone("skel_r_thigh"));
+            out.thighKneeBoneIdx[0] = static_cast<int16_t>(findBone("skel_l_calf"));
+            out.thighKneeBoneIdx[1] = static_cast<int16_t>(findBone("skel_r_calf"));
+            if (out.aimHipBoneIdx[0] >= 0 && out.aimHipBoneIdx[1] >= 0) {
+                float qInvL[4], qInvR[4];
+                skel::math::qconj(allBones[out.aimHipBoneIdx[0]].bindObjRot, qInvL);
+                skel::math::qmul(qInvL, basis.qBasis, out.lThighBindToChar);
+                normQuat4(out.lThighBindToChar);
+                skel::math::qconj(allBones[out.aimHipBoneIdx[1]].bindObjRot, qInvR);
+                skel::math::qmul(qInvR, basis.qBasis, out.rThighBindToChar);
+                normQuat4(out.rThighBindToChar);
+                out.hasThighBindRot = true;
+            }
+        }
+
+        const int iHead = findBone("skel_head");
+        if (iHead >= 0) {
+            bindZoneRot(iHead, out.headBoneIdx, out.headBindToChar);
+        }
+
+        int iChest = findBone("skel_spine4", "skel_spine5");
+        if (iChest < 0) iChest = findBone("skel_spine3", "skel_spine2");
+        if (iChest < 0) iChest = out.pelvisBoneIdx;
+        bindZoneRot(iChest, out.chestBoneIdx, out.chestBindToChar);
+
+        int iBelly = findBone("skel_spine1", "skel_spine2");
+        if (iBelly < 0) iBelly = findBone("skel_spine0", "skel_spine3");
+        if (iBelly < 0) iBelly = out.pelvisBoneIdx;
+        bindZoneRot(iBelly, out.bellyBoneIdx, out.bellyBindToChar);
+
+        const int iBellyMidSoft = findBone("bm_stomach");
+        const int iBellyLowSoft = findBone("bm_stomach_low");
+        out.bellyMidSoftBoneIdx = static_cast<int16_t>(iBellyMidSoft);
+        out.bellyLowSoftBoneIdx = static_cast<int16_t>(iBellyLowSoft);
+        auto captureCharBindOff = [&](int softIdx, int refIdx, float outOff[3]) {
+            if (softIdx < 0 || refIdx < 0 ||
+                softIdx >= static_cast<int>(allBones.size()) ||
+                refIdx  >= static_cast<int>(allBones.size())) return;
+            const float dObj[3] = {
+                allBones[softIdx].bindObjPos[0] - allBones[refIdx].bindObjPos[0],
+                allBones[softIdx].bindObjPos[1] - allBones[refIdx].bindObjPos[1],
+                allBones[softIdx].bindObjPos[2] - allBones[refIdx].bindObjPos[2]
+            };
+            skel::math::qrot(basis.qBasisInv, dObj, outOff);
+        };
+        captureCharBindOff(iBellyMidSoft, iBelly, out.bellyMidBindCharOff);
+        captureCharBindOff(iBellyLowSoft, out.pelvisBoneIdx, out.pelvisLowBindCharOff);
+
+        int iBack = findBone("skel_spine4", "skel_spine3");
+        if (iBack < 0) iBack = findBone("skel_spine5", "skel_spine2");
+        if (iBack < 0) iBack = out.pelvisBoneIdx;
+        bindZoneRot(iBack, out.backBoneIdx, out.backBindToChar);
+
+        int iNeckZ = findBone("skel_neck1", "skel_neck0");
+        if (iNeckZ < 0) iNeckZ = findBone("skel_neck2", "skel_head");
+        bindZoneRot(iNeckZ, out.neckZoneBoneIdx, out.neckBindToChar);
+
+        bindZoneRot(findBone("skel_l_clavicle"), out.lClavicleBoneIdx, out.lClavBindToChar);
+        bindZoneRot(findBone("skel_r_clavicle"), out.rClavicleBoneIdx, out.rClavBindToChar);
+        out.lUpperArmBoneIdx = static_cast<int16_t>(findBone("skel_l_upperarm"));
+        out.rUpperArmBoneIdx = static_cast<int16_t>(findBone("skel_r_upperarm"));
+
+        out.lipUpperBoneIdx  = static_cast<int16_t>(findBone("fb_c_lipupper", "fb_retargeting_c_lipupper"));
+        out.lipLowerBoneIdx  = static_cast<int16_t>(findBone("fb_c_liplower", "fb_retargeting_c_liplower"));
+
+        const char* const kLimbProxNames[4] = {"skel_l_calf", "skel_r_calf", "skel_l_forearm", "skel_r_forearm"};
+        const char* const kLimbDistNames[4] = {"skel_l_foot", "skel_r_foot", "skel_l_hand",    "skel_r_hand"};
+        for (int li = 0; li < 4; ++li) {
+            const int iP = findBone(kLimbProxNames[li]);
+            const int iD = findBone(kLimbDistNames[li]);
+            out.limbProxBoneIdx[li] = static_cast<int16_t>(iP);
+            out.limbDistBoneIdx[li] = static_cast<int16_t>(iD);
+            if (iP >= 0 && iD >= 0) {
+                float uObj[3] = {
+                    allBones[iP].bindObjPos[0] - allBones[iD].bindObjPos[0],
+                    allBones[iP].bindObjPos[1] - allBones[iD].bindObjPos[1],
+                    allBones[iP].bindObjPos[2] - allBones[iD].bindObjPos[2],
+                };
+                if (skel::math::vnorm(uObj)) {
+                    const float axF[3] = {0.0f, 1.0f, 0.0f};
+                    const float axU[3] = {0.0f, 0.0f, 1.0f};
+                    float fObj[3] = {};
+                    skel::math::qrot(basis.qBasis, axF, fObj);
+                    if (std::fabs(skel::math::vdot(fObj, uObj)) > 0.85f) {
+                        skel::math::qrot(basis.qBasis, axU, fObj);
+                    }
+                    const float dp = skel::math::vdot(fObj, uObj);
+                    for (int k = 0; k < 3; ++k) fObj[k] -= uObj[k] * dp;
+                    if (skel::math::vnorm(fObj)) {
+                        float qPInv[4], fLoc[3] = {};
+                        skel::math::qconj(allBones[iP].bindObjRot, qPInv);
+                        skel::math::qrot(qPInv, fObj, fLoc);
+                        if (skel::math::vnorm(fLoc)) {
+                            std::memcpy(out.limbLocalRefFwd[li], fLoc, 12);
+                        }
+                    }
+                }
+            }
+        }
+
+        out.valid = (out.pelvisBoneIdx >= 0 || out.headBoneIdx >= 0);
+        return out.valid;
+    }
+
+    static skel::LiveHipFrame computePostSceneHipFrame(const PostSceneZoneRig& rig) {
+        skel::LiveHipFrame h{};
+        if (!isPostSkelObjSafe(rig) || rig.pelvisBoneIdx < 0) return h;
+        float qp[4] = {}, qChar[4] = {};
+        if (!skel::guardedWorldRot(rig.skelObj, rig.pelvisBoneIdx, qp)) return h;
+        skel::math::qmul(qp, rig.aimPelvBindToChar, qChar);
+        normQuat4(qChar);
+        const float axR[3] = {1.0f, 0.0f, 0.0f};
+        const float axF[3] = {0.0f, 1.0f, 0.0f};
+        const float axU[3] = {0.0f, 0.0f, 1.0f};
+        skel::math::qrot(qChar, axR, h.R);
+        skel::math::qrot(qChar, axF, h.F);
+        skel::math::qrot(qChar, axU, h.U);
+        if (!skel::math::vnorm(h.R) || !skel::math::vnorm(h.F) || !skel::math::vnorm(h.U)) return h;
+        if (rig.aimHipBoneIdx[0] >= 0 && rig.aimHipBoneIdx[1] >= 0 &&
+            skel::guardedWorldPos(rig.skelObj, rig.aimHipBoneIdx[0], h.lThigh) &&
+            skel::guardedWorldPos(rig.skelObj, rig.aimHipBoneIdx[1], h.rThigh)) {
+            float d[3];
+            for (int k = 0; k < 3; ++k) {
+                h.mid[k] = 0.5f * (h.lThigh[k] + h.rThigh[k]);
+                d[k]     = h.rThigh[k] - h.lThigh[k];
+            }
+            h.sc      = std::clamp(skel::math::vlen(d) / skel::kRefHipSpan, 0.70f, 1.40f);
+            h.hasHip  = std::isfinite(h.mid[0] + h.mid[1] + h.mid[2]);
+            h.hasPair = h.hasHip && skel::math::vlen(d) > 0.04f;
+        } else if (skel::guardedWorldPos(rig.skelObj, rig.pelvisBoneIdx, h.mid)) {
+            h.sc     = 1.0f;
+            h.hasHip = std::isfinite(h.mid[0] + h.mid[1] + h.mid[2]);
+        }
+        return h;
+    }
+
+    static bool evaluatePostSceneZonePose(const PostSceneZoneRig& rig, int z,
+                                          const skel::LiveHipFrame* optHip,
+                                          ZonePoseInfo& out) {
+        out = ZonePoseInfo{};
+        if (z < 0 || z >= static_cast<int>(phys::CumZone::COUNT)) return false;
+        if (!isPostSkelObjSafe(rig)) return false;
+        const uintptr_t skelObj = rig.skelObj;
+
+        skel::LiveHipFrame localHip{};
+        const skel::LiveHipFrame* hipPtr = optHip;
+        if (!hipPtr && (z == 4 || z == 10 || z == 11 || z == 12 || z == 13 || z == 14 || z == 15)) {
+            localHip = computePostSceneHipFrame(rig);
+            hipPtr   = &localHip;
+        }
+
+        float outPos[3] = {}, outFwd[3] = {}, outRight[3] = {}, outUp[3] = {};
+        bool ok = false;
+
+        if (z == 4 || z == 10) {
+            const auto& hip = *hipPtr;
+            const int side     = (z == 4) ? 0 : 1;
+            const int hipIdx   = rig.aimHipBoneIdx[side];
+            const int otherIdx = rig.aimHipBoneIdx[1 - side];
+            const int kneeIdx  = rig.thighKneeBoneIdx[side];
+            float thisHip[3] = {}, otherHip[3] = {}, thisKnee[3] = {};
+            bool gotPair = false;
+            if (hip.hasPair) {
+                std::memcpy(thisHip,  side == 0 ? hip.lThigh : hip.rThigh, 12);
+                std::memcpy(otherHip, side == 0 ? hip.rThigh : hip.lThigh, 12);
+                gotPair = true;
+            } else if (hipIdx >= 0 && otherIdx >= 0 &&
+                       skel::guardedWorldPos(skelObj, hipIdx, thisHip) &&
+                       skel::guardedWorldPos(skelObj, otherIdx, otherHip)) {
+                gotPair = true;
+            }
+            if (!gotPair) return false;
+            float thighUp[3] = {hip.U[0], hip.U[1], hip.U[2]};
+            if (kneeIdx >= 0 && skel::guardedWorldPos(skelObj, kneeIdx, thisKnee)) {
+                float tmpUp[3] = {thisHip[0] - thisKnee[0], thisHip[1] - thisKnee[1], thisHip[2] - thisKnee[2]};
+                if (skel::math::vnorm(tmpUp)) std::memcpy(thighUp, tmpUp, 12);
+            }
+            if (!skel::math::vnorm(thighUp)) return false;
+            float rawMed[3]   = {otherHip[0] - thisHip[0], otherHip[1] - thisHip[1], otherHip[2] - thisHip[2]};
+            float toMedial[3] = {rawMed[0], rawMed[1], rawMed[2]};
+            const float proj  = skel::math::vdot(toMedial, thighUp);
+            for (int k = 0; k < 3; ++k) toMedial[k] -= thighUp[k] * proj;
+            if (!skel::math::vnorm(toMedial) && hip.hasHip) {
+                const float sgn = (side == 0) ? 1.0f : -1.0f;
+                for (int k = 0; k < 3; ++k) toMedial[k] = hip.R[k] * sgn;
+                const float p2 = skel::math::vdot(toMedial, thighUp);
+                for (int k = 0; k < 3; ++k) toMedial[k] -= thighUp[k] * p2;
+                if (!skel::math::vnorm(toMedial)) return false;
+            }
+            if (skel::math::vdot(toMedial, rawMed) < 0.0f) {
+                for (int k = 0; k < 3; ++k) toMedial[k] = -toMedial[k];
+            }
+            float tanT[3] = {};
+            skel::math::vcross(toMedial, thighUp, tanT);
+            if (!skel::math::vnorm(tanT)) return false;
+            std::memcpy(outPos,   thisHip,  12);
+            std::memcpy(outFwd,   toMedial, 12);
+            std::memcpy(outRight, tanT,     12);
+            std::memcpy(outUp,    thighUp,  12);
+            ok = true;
+        } else if (z == 11 || z == 12 || z == 13) {
+            const auto& hip = *hipPtr;
+            if (!hip.hasHip) return false;
+            if (z == 13) {
+                for (int k = 0; k < 3; ++k) {
+                    outPos[k]   = hip.mid[k];
+                    outFwd[k]   = -hip.F[k];
+                    outRight[k] = -hip.R[k];
+                    outUp[k]    =  hip.U[k];
+                }
+                ok = true;
+            } else if (z == 11) {
+                for (int k = 0; k < 3; ++k) {
+                    outPos[k]   = hip.mid[k] + hip.F[k] * (skel::kVaginalSite.point[1] * hip.sc)
+                                             + hip.U[k] * (skel::kVaginalSite.point[2] * hip.sc);
+                    outRight[k] = hip.R[k];
+                    outFwd[k]   = -hip.F[k] * 0.100f - hip.U[k] * 0.99499f;
+                    outUp[k]    =  hip.F[k] * 0.99499f - hip.U[k] * 0.100f;
+                }
+                ok = skel::math::vnorm(outRight) && skel::math::vnorm(outFwd) && skel::math::vnorm(outUp);
+            } else {
+                for (int k = 0; k < 3; ++k) {
+                    outPos[k]   = hip.mid[k] + hip.F[k] * (-0.058f * hip.sc)
+                                             + hip.U[k] * (-0.046f * hip.sc);
+                    outRight[k] = hip.R[k];
+                    outFwd[k]   = -hip.F[k] * 0.720f - hip.U[k] * 0.69397f;
+                    outUp[k]    =  hip.F[k] * 0.69397f - hip.U[k] * 0.720f;
+                }
+                ok = skel::math::vnorm(outRight) && skel::math::vnorm(outFwd) && skel::math::vnorm(outUp);
+            }
+        } else if (z == 14 || z == 15) {
+            const auto& hip = *hipPtr;
+            const int side     = (z == 14) ? 0 : 1;
+            const int hipIdx   = rig.aimHipBoneIdx[side];
+            const int otherIdx = rig.aimHipBoneIdx[1 - side];
+            const int kneeIdx  = rig.thighKneeBoneIdx[side];
+            float thisHip[3] = {}, thisKnee[3] = {};
+            if (hip.hasPair) {
+                std::memcpy(thisHip, side == 0 ? hip.lThigh : hip.rThigh, 12);
+            } else if (hipIdx < 0 || !skel::guardedWorldPos(skelObj, hipIdx, thisHip)) {
+                return false;
+            }
+            if (kneeIdx < 0 || !skel::guardedWorldPos(skelObj, kneeIdx, thisKnee)) return false;
+
+            float limbUp[3] = {thisHip[0] - thisKnee[0], thisHip[1] - thisKnee[1], thisHip[2] - thisKnee[2]};
+            if (!skel::math::vnorm(limbUp)) return false;
+
+            float antFwd[3] = {};
+            bool gotFwd = false;
+            if (rig.hasThighBindRot && hipIdx >= 0) {
+                float qThigh[4] = {}, qChar[4] = {};
+                if (skel::guardedWorldRot(skelObj, hipIdx, qThigh)) {
+                    skel::math::qmul(qThigh, (side == 0) ? rig.lThighBindToChar : rig.rThighBindToChar, qChar);
+                    normQuat4(qChar);
+                    const float axF[3] = {0.0f, 1.0f, 0.0f};
+                    skel::math::qrot(qChar, axF, antFwd);
+                    const float dp = skel::math::vdot(antFwd, limbUp);
+                    for (int k = 0; k < 3; ++k) antFwd[k] -= limbUp[k] * dp;
+                    gotFwd = skel::math::vnorm(antFwd);
+                }
+            }
+            if (!gotFwd) {
+                float otherHip[3] = {};
+                const bool gotOther = hip.hasPair
+                                          ? (std::memcpy(otherHip, side == 0 ? hip.rThigh : hip.lThigh, 12), true)
+                                          : (otherIdx >= 0 && skel::guardedWorldPos(skelObj, otherIdx, otherHip));
+                if (gotOther) {
+                    float rawMed[3]   = {otherHip[0] - thisHip[0], otherHip[1] - thisHip[1], otherHip[2] - thisHip[2]};
+                    float toMedial[3] = {rawMed[0], rawMed[1], rawMed[2]};
+                    const float proj  = skel::math::vdot(toMedial, limbUp);
+                    for (int k = 0; k < 3; ++k) toMedial[k] -= limbUp[k] * proj;
+                    if (skel::math::vnorm(toMedial)) {
+                        if (skel::math::vdot(toMedial, rawMed) < 0.0f) {
+                            for (int k = 0; k < 3; ++k) toMedial[k] = -toMedial[k];
+                        }
+                        if (side == 0) skel::math::vcross(limbUp, toMedial, antFwd);
+                        else           skel::math::vcross(toMedial, limbUp, antFwd);
+                        gotFwd = skel::math::vnorm(antFwd);
+                    }
+                }
+            }
+            if (!gotFwd) return false;
+            float tanR[3] = {};
+            skel::math::vcross(antFwd, limbUp, tanR);
+            if (!skel::math::vnorm(tanR)) return false;
+            for (int k = 0; k < 3; ++k) outPos[k] = 0.5f * (thisHip[k] + thisKnee[k]);
+            std::memcpy(outFwd,   antFwd, 12);
+            std::memcpy(outRight, tanR,   12);
+            std::memcpy(outUp,    limbUp, 12);
+            ok = true;
+        } else if (z >= 16 && z <= 19) {
+            const int li       = z - 16;
+            const int proxBone = rig.limbProxBoneIdx[li];
+            const int distBone = rig.limbDistBoneIdx[li];
+            float pProx[3] = {}, pDist[3] = {}, qProx[4] = {};
+            if (proxBone < 0 || distBone < 0 ||
+                !skel::guardedWorldPos(skelObj, proxBone, pProx) ||
+                !skel::guardedWorldPos(skelObj, distBone, pDist) ||
+                !skel::guardedWorldRot(skelObj, proxBone, qProx)) {
+                return false;
+            }
+            float limbUp[3] = {pProx[0] - pDist[0], pProx[1] - pDist[1], pProx[2] - pDist[2]};
+            if (!skel::math::vnorm(limbUp)) return false;
+            float refV[3] = {};
+            skel::math::qrot(qProx, rig.limbLocalRefFwd[li], refV);
+            const float dp = skel::math::vdot(refV, limbUp);
+            for (int k = 0; k < 3; ++k) refV[k] -= limbUp[k] * dp;
+            if (!skel::math::vnorm(refV)) return false;
+            float tanR[3] = {};
+            skel::math::vcross(refV, limbUp, tanR);
+            if (!skel::math::vnorm(tanR)) return false;
+            for (int k = 0; k < 3; ++k) outPos[k] = 0.5f * (pProx[k] + pDist[k]);
+            std::memcpy(outFwd,   refV,   12);
+            std::memcpy(outRight, tanR,   12);
+            std::memcpy(outUp,    limbUp, 12);
+            ok = true;
+        } else {
+            int posBone = -1;
+            int rotBone = -1;
+            const float* bindToChar = nullptr;
+            switch (z) {
+                case 0:
+                case 9:
+                    posBone = rotBone = rig.headBoneIdx;
+                    bindToChar = rig.headBindToChar;
+                    break;
+                case 1:
+                    posBone = rotBone = rig.chestBoneIdx;
+                    bindToChar = rig.chestBindToChar;
+                    break;
+                case 2:
+                    posBone = rotBone = rig.bellyBoneIdx;
+                    bindToChar = rig.bellyBindToChar;
+                    break;
+                case 3:
+                    posBone = rotBone = rig.backBoneIdx;
+                    bindToChar = rig.backBindToChar;
+                    break;
+                case 5:
+                    posBone = rotBone = rig.pelvisBoneIdx;
+                    bindToChar = rig.aimPelvBindToChar;
+                    break;
+                case 6:
+                    posBone = rotBone = rig.neckZoneBoneIdx;
+                    bindToChar = rig.neckBindToChar;
+                    break;
+                case 7:
+                    posBone    = (rig.lUpperArmBoneIdx >= 0) ? static_cast<int>(rig.lUpperArmBoneIdx)
+                                                             : static_cast<int>(rig.lClavicleBoneIdx);
+                    rotBone    = (rig.lClavicleBoneIdx >= 0) ? static_cast<int>(rig.lClavicleBoneIdx)
+                                                             : static_cast<int>(rig.chestBoneIdx);
+                    bindToChar = (rig.lClavicleBoneIdx >= 0) ? rig.lClavBindToChar : rig.chestBindToChar;
+                    break;
+                case 8:
+                    posBone    = (rig.rUpperArmBoneIdx >= 0) ? static_cast<int>(rig.rUpperArmBoneIdx)
+                                                             : static_cast<int>(rig.rClavicleBoneIdx);
+                    rotBone    = (rig.rClavicleBoneIdx >= 0) ? static_cast<int>(rig.rClavicleBoneIdx)
+                                                             : static_cast<int>(rig.chestBoneIdx);
+                    bindToChar = (rig.rClavicleBoneIdx >= 0) ? rig.rClavBindToChar : rig.chestBindToChar;
+                    break;
+                default:
+                    return false;
+            }
+            if (posBone < 0 || rotBone < 0 || !bindToChar) return false;
+            if (!skel::guardedWorldPos(skelObj, posBone, outPos)) return false;
+            if (z == 7 || z == 8) {
+                const int clavBone = (z == 7) ? rig.lClavicleBoneIdx : rig.rClavicleBoneIdx;
+                if (clavBone >= 0 && clavBone != posBone) {
+                    float cPos[3] = {};
+                    if (skel::guardedWorldPos(skelObj, clavBone, cPos) &&
+                        std::isfinite(cPos[0] + cPos[1] + cPos[2])) {
+                        outPos[0] = outPos[0] * 0.65f + cPos[0] * 0.35f;
+                        outPos[1] = outPos[1] * 0.65f + cPos[1] * 0.35f;
+                        outPos[2] = outPos[2] * 0.65f + cPos[2] * 0.35f;
+                    }
+                }
+            }
+            float qBone[4] = {}, qChar[4] = {};
+            if (!skel::guardedWorldRot(skelObj, rotBone, qBone)) return false;
+            skel::math::qmul(qBone, bindToChar, qChar);
+            normQuat4(qChar);
+            const float axR[3] = {1.0f, 0.0f, 0.0f};
+            const float axF[3] = {0.0f, 1.0f, 0.0f};
+            const float axU[3] = {0.0f, 0.0f, 1.0f};
+            skel::math::qrot(qChar, axR, outRight);
+            skel::math::qrot(qChar, axF, outFwd);
+            skel::math::qrot(qChar, axU, outUp);
+
+            if (z == 2 || z == 5) {
+                const int16_t softIdx = (z == 2) ? rig.bellyMidSoftBoneIdx : rig.bellyLowSoftBoneIdx;
+                const float*  bindOff = (z == 2) ? rig.bellyMidBindCharOff : rig.pelvisLowBindCharOff;
+                if (softIdx >= 0) {
+                    float liveP[3] = {};
+                    if (skel::guardedWorldPos(skelObj, softIdx, liveP) &&
+                        std::isfinite(liveP[0] + liveP[1] + liveP[2])) {
+                        float rigidOffW[3] = {};
+                        skel::math::qrot(qChar, bindOff, rigidOffW);
+                        float dSoft[3] = {
+                            liveP[0] - (outPos[0] + rigidOffW[0]),
+                            liveP[1] - (outPos[1] + rigidOffW[1]),
+                            liveP[2] - (outPos[2] + rigidOffW[2])
+                        };
+                        if (std::isfinite(dSoft[0] + dSoft[1] + dSoft[2])) {
+                            const float dLen = skel::math::vlen(dSoft);
+                            constexpr float kMaxSoftD = 0.030f;
+                            if (dLen > kMaxSoftD && dLen > 1e-6f) {
+                                const float sc = kMaxSoftD / dLen;
+                                dSoft[0] *= sc; dSoft[1] *= sc; dSoft[2] *= sc;
+                            }
+                            outPos[0] += dSoft[0];
+                            outPos[1] += dSoft[1];
+                            outPos[2] += dSoft[2];
+                        }
+                    }
+                }
+            }
+            ok = skel::math::vnorm(outRight) && skel::math::vnorm(outFwd) && skel::math::vnorm(outUp);
+        }
+
+        if (!ok || !std::isfinite(outPos[0] + outPos[1] + outPos[2])) return false;
+
+        out.pos   = {outPos[0], outPos[1], outPos[2]};
+        out.fwd   = {outFwd[0], outFwd[1], outFwd[2]};
+        out.right = {outRight[0], outRight[1], outRight[2]};
+        out.up    = {outUp[0], outUp[1], outUp[2]};
+
+        // Exact Face zone lip-surface forward plane + live lip aperture (matches getActorZoneWorldTransform)
+        if (z == 0 && rig.lipUpperBoneIdx >= 0 && rig.lipLowerBoneIdx >= 0) {
+            float pUp[3] = {}, pLo[3] = {};
+            if (skel::guardedWorldPos(skelObj, rig.lipUpperBoneIdx, pUp) &&
+                skel::guardedWorldPos(skelObj, rig.lipLowerBoneIdx, pLo)) {
+                constexpr float kFaceHalfSize = 0.088f;
+                const Vector3 mWp{0.5f * (pUp[0] + pLo[0]), 0.5f * (pUp[1] + pLo[1]), 0.5f * (pUp[2] + pLo[2])};
+                const float lmx = mWp.x - out.pos.x;
+                const float lmy = mWp.y - out.pos.y;
+                const float lmz = mWp.z - out.pos.z;
+                const float rawFwd = lmx * out.fwd.x + lmy * out.fwd.y + lmz * out.fwd.z;
+                if (rawFwd > 0.045f && rawFwd < 0.115f) {
+                    out.faceFwdDist = rawFwd - 0.004f;
+                }
+                const float faceCx = out.pos.x + out.fwd.x * out.faceFwdDist + out.up.x * 0.014f;
+                const float faceCy = out.pos.y + out.fwd.y * out.faceFwdDist + out.up.y * 0.014f;
+                const float faceCz = out.pos.z + out.fwd.z * out.faceFwdDist + out.up.z * 0.014f;
+                const float dx = pUp[0] - pLo[0], dy = pUp[1] - pLo[1], dz = pUp[2] - pLo[2];
+                const float lipGap = std::sqrt(dx * dx + dy * dy + dz * dz);
+                const float open01 = std::clamp((lipGap - 0.018f) / 0.036f, 0.0f, 1.0f);
+                const float mx = mWp.x - faceCx, my = mWp.y - faceCy, mz = mWp.z - faceCz;
+                out.mouthOpen01 = open01;
+                out.mouthLocalU = std::clamp((mx * out.right.x + my * out.right.y + mz * out.right.z) / kFaceHalfSize, -0.45f, 0.45f);
+                out.mouthLocalV = std::clamp((mx * out.up.x + my * out.up.y + mz * out.up.z) / kFaceHalfSize, -0.75f, 0.20f);
+                if (open01 > 0.10f) {
+                    out.mouthHalfW    = std::clamp((0.025f + 0.010f * open01) / kFaceHalfSize, 0.18f, 0.42f);
+                    out.mouthHalfH    = std::clamp(std::max(lipGap * 0.56f, 0.010f + 0.026f * open01) / kFaceHalfSize, 0.12f, 0.42f);
+                    out.mouthOpenRadM = std::clamp(std::max(lipGap * 0.44f, 0.012f + 0.016f * open01), 0.012f, 0.030f);
+                    out.mouthWorldPos = mWp;
+                }
+            }
+        }
+        return true;
+    }
 
     bool hasActiveDynamicFluidLocked() const {
         if (!droplets_.empty()) return true;
@@ -2881,7 +3576,7 @@ private:
 
                 const float ddx = obbCx - cam.pos[0], ddy = obbCy - cam.pos[1], ddz = obbCz - cam.pos[2];
                 const float dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
-                if (dist > 7.5f || dist < 0.015f) continue;
+                if (dist > 9.5f || dist < 0.015f) continue;
 
                 const float life = std::max(15.0f, s.maxLifeSec);
                 const float fadeStart = life * 0.55f;
@@ -2915,7 +3610,7 @@ private:
                 g.extra3[0] = s.dripEndU - midU; g.extra3[1] = s.dripEndV - midV;
                 g.extra3[2] = s.seed;
                 uint32_t packFlags = s.flags;
-                if (shaftOwnerSlot >= 0 && rec.actorSlotIdx != shaftOwnerSlot) {
+                if (rec.inSceneCached && shaftOwnerSlot >= 0 && rec.actorSlotIdx != shaftOwnerSlot) {
                     packFlags |= ocum_gfx::kFluidFlagExcludeShaft;
                 }
                 g.extra3[3] = static_cast<float>(packFlags);

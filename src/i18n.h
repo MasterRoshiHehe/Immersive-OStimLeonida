@@ -270,13 +270,14 @@ enum class Str : uint16_t {
     CatFurniture,
     CatSolo,
 
-    // Settings Tabs (6 tabs — keep very concise!)
+    // Settings Tabs (7 tabs — keep very concise!)
     TabGeneral,
     TabUndressing,
     TabOrgasm,
     TabAutoMode,
     TabAudioFacial,
     TabCameraHud,
+    TabGamepad,
 
     // Common Values, Units & Entities
     On,
@@ -466,6 +467,16 @@ enum class Str : uint16_t {
     SetGamepadStickSens,
     SetGamepadDeadzone,
     SetGamepadInvertY,
+    SetGamepadMenuChord,
+    SetGamepadEndScene,
+    SetGamepadBindSpeed,
+    SetGamepadBindAutoMode,
+    SetGamepadBindPullout,
+    SetGamepadBindFreeCam,
+    SetGamepadBindCineCam,
+    SetGamepadBindSwapRoles,
+    SetGamepadBindSearchMenu,
+    SetGamepadBindToggleHud,
 
     // KEYBINDS_MENU
     KeybindsTitle,
@@ -762,6 +773,8 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Audio/Face", "Son/Vis.", "Ton/Ges.", "Audio/Vis.", "Audio/Cara", "Som/Rosto", "Dźw./Tw.", "Звук/Лицо", "소리/표정", "音/表情", "声音/表情", "聲音/表情"},
     /* TabCameraHud */
     {"Cam/HUD", "Cam/HUD", "Kam/HUD", "Cam/HUD", "Cám/HUD", "Câm/HUD", "Kam/HUD", "Кам./HUD", "카메라/HUD", "カメラ/HUD", "镜头/HUD", "鏡頭/HUD"},
+    /* TabGamepad */
+    {"Gamepad", "Manette", "Pad", "Pad", "Mando", "Pad", "Pad", "Геймпад", "패드", "パッド", "手柄", "手把"},
 
     // ---- Common Values, Units & Entities ----
     /* On */
@@ -1431,6 +1444,26 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Gamepad deadzone", "Zone morte stick", "Stick-Totzone", "Zona morta stick", "Zona muerta", "Zona morta", "Martwa strefa", "Мёртвая зона стика", "스틱 데드존", "デッドゾーン", "摇杆死区", "搖桿死區"},
     /* SetGamepadInvertY */
     {"Gamepad invert Y", "Inverser axe Y", "Y-Achse invertieren", "Inverti asse Y", "Invertir eje Y", "Inverter eixo Y", "Odwróć oś Y", "Инверсия оси Y", "Y축 반전", "Y軸反転", "反转Y轴", "反轉Y軸"},
+    /* SetGamepadMenuChord */
+    {"Menu open chord", "Accord ouv. menu", "Menü-Tastenkombi", "Combo apri menu", "Combo abrir menú", "Combo abrir menu", "Skrót menu", "Комбинация меню", "메뉴 열기 조합", "メニュー開閉組合せ", "打开菜单组合键", "開啟選單組合鍵"},
+    /* SetGamepadEndScene */
+    {"End scene bind", "Fin de scène", "Szene beenden", "Termina scena", "Finalizar escena", "Encerrar cena", "Zakończ scenę", "Завершить сцену", "장면 종료 버튼", "シーン終了操作", "结束场景按键", "結束場景按鍵"},
+    /* SetGamepadBindSpeed */
+    {"Speed - / + bind", "Vitesse - / +", "Tempo - / +", "Velocità - / +", "Velocidad - / +", "Velocidade - / +", "Tempo - / +", "Скорость - / +", "속도 - / + 버튼", "速度 - / + 操作", "速度 - / + 按键", "速度 - / + 按鍵"},
+    /* SetGamepadBindAutoMode */
+    {"Auto-Mode bind", "Mode Auto", "Auto-Modus", "Modalità Auto", "Modo Auto", "Modo Auto", "Tryb Auto", "Авто-режим", "자동 모드 버튼", "オートモード", "自动模式按键", "自動模式按鍵"},
+    /* SetGamepadBindPullout */
+    {"Pullout / Climax", "Retrait / Org.", "Rückzug / Org.", "Ritiro / Climax", "Retirada / Clímax", "Retirada / Clímax", "Finał / Orgazm", "Финал / Оргазм", "절정 / 빼기 버튼", "絶頂 / フィニッシュ", "高潮 / 抽出按键", "高潮 / 抽出按鍵"},
+    /* SetGamepadBindFreeCam */
+    {"FreeCam bind", "Caméra libre", "Freie Kamera", "Telecam. libera", "Cámara libre", "Câmera livre", "Wolna kamera", "Свободн. камера", "자유 카메라 버튼", "フリーカメラ", "自由镜头按键", "自由鏡頭按鍵"},
+    /* SetGamepadBindCineCam */
+    {"Cinematic / POV", "Cinéma / POV", "Kino / POV", "Cinema / POV", "Cine / POV", "Cinema / POV", "Kino / POV", "Кино / POV", "시네마틱 / POV", "シネマ / POV", "电影 / POV 按键", "電影 / POV 按鍵"},
+    /* SetGamepadBindSwapRoles */
+    {"Swap roles bind", "Inverser rôles", "Rollen tauschen", "Scambia ruoli", "Cambiar roles", "Trocar papéis", "Zamień role", "Смена ролей", "역할 전환 버튼", "役割切替", "切换角色按键", "切換角色按鍵"},
+    /* SetGamepadBindSearchMenu */
+    {"Scene browser", "Parcourir scènes", "Szenen-Browser", "Sfoglia scene", "Buscar escenas", "Explorar cenas", "Przegląd scen", "Поиск сцен", "장면 검색 버튼", "シーン検索", "场景浏览按键", "場景瀏覽按鍵"},
+    /* SetGamepadBindToggleHud */
+    {"Toggle HUD bind", "Afficher HUD", "HUD umschalten", "Mostra/Nascondi HUD", "Mostrar HUD", "Alternar HUD", "Przełącz HUD", "Скрыть / Пок. HUD", "HUD 전환 버튼", "HUD切替", "切换 HUD 按键", "切換 HUD 按鍵"},
 
     // ---- KEYBINDS_MENU ----
     /* KeybindsTitle */
@@ -3836,6 +3869,48 @@ inline const char* settingDesc(Str id) {
         case Str::SetInflationDuration:
             return ru ? "Время плавного возврата живота к исходной форме актёра после оргазма."
                       : "Seconds for belly inflation to deflate smoothly back to the actor's baseline.";
+        case Str::SetGamepadEnabled:
+            return ru ? "Включает/отключает встроенную поддержку геймпада (XInput / PlayStation через ViceHook)."
+                      : "Enable or disable built-in controller support (XInput / PlayStation via ViceHook).";
+        case Str::SetGamepadStickSens:
+            return ru ? "Чувствительность правого стика в свободной камере и режиме от первого лица (POV)."
+                      : "Right-stick look sensitivity in FreeCam and First-Person POV modes.";
+        case Str::SetGamepadDeadzone:
+            return ru ? "Множитель мёртвой зоны стиков (увеличьте, если стики слегка дрейфуют)."
+                      : "Analog stick deadzone multiplier (increase slightly if your sticks drift).";
+        case Str::SetGamepadInvertY:
+            return ru ? "Инвертировать вертикальную ось правого стика в FreeCam и POV."
+                      : "Invert right-stick vertical look axis in FreeCam and First-Person POV.";
+        case Str::SetGamepadMenuChord:
+            return ru ? "Комбинация кнопок для открытия меню OStim (удержание 1 с вне сцены запускает соло)."
+                      : "Controller chord to open the OStim menu (hold 1s out of scene to start solo).";
+        case Str::SetGamepadEndScene:
+            return ru ? "Кнопка или комбинация для завершения активной сцены (Off = только через меню)."
+                      : "Controller chord or hold to end the active scene (Off = end via menu only).";
+        case Str::SetGamepadBindSpeed:
+            return ru ? "Кнопки изменения скорости анимации (или шага кадра в стоп-кадре Фоторежима)."
+                      : "Buttons for animation speed down/up (or frame stepping while PhotoMode is frozen).";
+        case Str::SetGamepadBindAutoMode:
+            return ru ? "Кнопка геймпада для включения/выключения Авто-режима во время сцены."
+                      : "Controller button to toggle Auto-Mode during an active scene.";
+        case Str::SetGamepadBindPullout:
+            return ru ? "Кнопка геймпада для ручного оргазма / финала (Pullout) во время сцены."
+                      : "Controller button to trigger Pullout / Climax during an active scene.";
+        case Str::SetGamepadBindFreeCam:
+            return ru ? "Кнопка геймпада для переключения свободной камеры (FreeCam) во время сцены."
+                      : "Controller button to toggle FreeCam during an active scene.";
+        case Str::SetGamepadBindCineCam:
+            return ru ? "Кнопка геймпада для переключения кинокамеры Director и вида от первого лица (POV)."
+                      : "Controller button to cycle Cinematic Director and First-Person POV camera.";
+        case Str::SetGamepadBindSwapRoles:
+            return ru ? "Кнопка геймпада для смены ролей актёров во время сцены."
+                      : "Controller button to swap actor roles during an active scene.";
+        case Str::SetGamepadBindSearchMenu:
+            return ru ? "Кнопка геймпада для быстрого открытия браузера поиска сцен."
+                      : "Controller button to open the Scene Search Browser during an active scene.";
+        case Str::SetGamepadBindToggleHud:
+            return ru ? "Кнопка геймпада для скрытия/показа HUD во время сцены (по умолчанию выкл.)."
+                      : "Controller button to toggle the in-scene HUD overlay (Off by default).";
         default:
             return nullptr;
     }

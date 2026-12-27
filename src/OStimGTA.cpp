@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.6.0.1) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -3105,6 +3105,22 @@ static void processUiCommands() {
                 g_cfg.matchBarColorToGender       = p.matchBarColorToGender;
                 g_cfg.showKeyHints                = p.showKeyHints;
 
+                // Gamepad / Controller
+                g_cfg.gamepadEnabled          = p.gamepadEnabled;
+                g_cfg.gamepadMenuChord        = std::clamp(p.gamepadMenuChord, 0, gamepad::kChordCount - 1);
+                g_cfg.gamepadStickSensitivity = std::clamp(p.gamepadStickSensitivity, 0.25f, 3.0f);
+                g_cfg.gamepadDeadzone         = std::clamp(p.gamepadDeadzone, 0.25f, 2.0f);
+                g_cfg.gamepadInvertY          = p.gamepadInvertY;
+                g_cfg.gamepadEndSceneBind     = std::clamp(p.gamepadEndSceneBind, 0, gamepad::kEndBindCount - 1);
+                g_cfg.gamepadBindSpeed        = std::clamp(p.gamepadBindSpeed, 0, gamepad::kSpeedPresetCount - 1);
+                g_cfg.gamepadBindAutoMode     = std::clamp(p.gamepadBindAutoMode, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadBindPullout      = std::clamp(p.gamepadBindPullout, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadBindFreeCam      = std::clamp(p.gamepadBindFreeCam, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadBindCineCam      = std::clamp(p.gamepadBindCineCam, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadBindSwapRoles    = std::clamp(p.gamepadBindSwapRoles, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadBindSearchMenu   = std::clamp(p.gamepadBindSearchMenu, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadBindToggleHud    = std::clamp(p.gamepadBindToggleHud, 0, gamepad::kBindCount - 1);
+
                 // Lighting & PhotoMode (Block 2)
                 g_cfg.autoLightMode        = std::clamp(p.autoLightMode, 0, 2);
                 g_cfg.autoLightPreset      = std::clamp(p.autoLightPreset, 0, 4);
@@ -4308,11 +4324,10 @@ static void onKey(DWORD key, WORD /*repeats*/, BYTE scanCode, BOOL isExtended,
                   BOOL isWithAlt, BOOL wasDownBefore, BOOL isUpNow) {
     if (g_stopping.load(std::memory_order_relaxed)) return;
 
-    // When our dedicated GamepadController pipeline is enabled, it owns all controller input
-    // (XInput + ViceHook getPadState + synthetic injection) with unified deadzones, chords,
-    // and auto-repeat. Ignore ViceHook's raw VK_GAMEPAD_* duplicates to prevent double-firing.
-    if (g_gamepadEnabledAtomic.load(std::memory_order_relaxed) &&
-        key >= 0xC3u && key <= 0xDAu) {
+    // Our dedicated GamepadController pipeline owns all controller input when enabled,
+    // and when disabled controller input must stay ignored. Always drop ViceHook's raw
+    // VK_GAMEPAD_* duplicates here.
+    if (key >= 0xC3u && key <= 0xDAu) {
         return;
     }
 
@@ -4598,7 +4613,7 @@ static void tickGamepad(uint64_t nowMs) {
     g_gamepadCamAxes = {};
     const gamepad::GamepadFrame gf = g_gamepad.poll(
         nowMs, g_cfg.gamepadEnabled, g_cfg.gamepadMenuChord,
-        g_cfg.gamepadDeadzone, g_cfg.gamepadInvertY);
+        g_cfg.gamepadDeadzone, g_cfg.gamepadInvertY, g_cfg.gamepadEndSceneBind);
 
     const bool menuOpen = g_ui.isMenuOpen();
     const bool inScene  = g_thread.isActive();
@@ -4718,8 +4733,10 @@ static void tickGamepad(uint64_t nowMs) {
         return;
     }
 
-    // D-Pad quick controls (work in both Normal Scene and FreeCam)
-    if (gf.justPressed & gamepad::kBtnDpadLeft) {
+    const bool inFreeCam = g_freeCam.isActive();
+
+    // Speed Down / Up (or frame step in frozen PhotoMode)
+    if (gamepad::isSpeedDownPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam)) {
         if (g_photoFrozen.load(std::memory_order_relaxed)) {
             ui::UiCommand cmd{};
             cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
@@ -4730,7 +4747,7 @@ static void tickGamepad(uint64_t nowMs) {
         }
         g_viewDirty = true;
     }
-    if (gf.justPressed & gamepad::kBtnDpadRight) {
+    if (gamepad::isSpeedUpPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam)) {
         if (g_photoFrozen.load(std::memory_order_relaxed)) {
             ui::UiCommand cmd{};
             cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
@@ -4741,16 +4758,20 @@ static void tickGamepad(uint64_t nowMs) {
         }
         g_viewDirty = true;
     }
-    if (gf.justPressed & gamepad::kBtnDpadUp) {
+    if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindAutoMode)) {
         g_ui.pushCommand({ui::UiCommandType::TOGGLE_AUTOMODE});
         g_viewDirty = true;
     }
-    if (gf.justPressed & gamepad::kBtnDpadDown) {
+    if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindPullout)) {
         g_ui.pushCommand({ui::UiCommandType::TRIGGER_PULLOUT});
         g_viewDirty = true;
     }
+    if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindToggleHud)) {
+        g_ui.toggleHud();
+        g_viewDirty = true;
+    }
 
-    if (g_freeCam.isActive()) {
+    if (inFreeCam) {
         // FreeCam analog axes: Left Stick move/pan, Right Stick look/orbit, LT/RT down/up (LB+LT/RT FOV)
         const bool lbHeld = (gf.held & gamepad::kBtnLeftShoulder) != 0;
         g_gamepadCamAxes.active   = true;
@@ -4766,50 +4787,29 @@ static void tickGamepad(uint64_t nowMs) {
             g_sigToggleFreeCamOrbit.store(true, std::memory_order_relaxed);
             g_viewDirty = true;
         }
-        if ((gf.justPressed & gamepad::kBtnB) || (gf.justPressed & gamepad::kBtnRightShoulder)) {
+        if ((gf.justPressed & gamepad::kBtnB) ||
+            gamepad::isActionBindPressed(gf, g_cfg.gamepadBindFreeCam)) {
             g_ui.pushCommand({ui::UiCommandType::TOGGLE_FREECAM});
             g_viewDirty = true;
         }
     } else {
         // Normal Scene / Cinematic / POV mode
-        if (gf.ltJustPress) {
-            if (g_photoFrozen.load(std::memory_order_relaxed)) {
-                ui::UiCommand cmd{};
-                cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
-                cmd.floatArg = -0.05f;
-                g_ui.pushCommand(std::move(cmd));
-            } else {
-                g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, -1});
-            }
-            g_viewDirty = true;
-        }
-        if (gf.rtJustPress) {
-            if (g_photoFrozen.load(std::memory_order_relaxed)) {
-                ui::UiCommand cmd{};
-                cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
-                cmd.floatArg = +0.05f;
-                g_ui.pushCommand(std::move(cmd));
-            } else {
-                g_ui.pushCommand({ui::UiCommandType::SPEED_DELTA, +1});
-            }
-            g_viewDirty = true;
-        }
-        if (gf.justPressed & gamepad::kBtnRightShoulder) {
+        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindFreeCam)) {
             g_ui.pushCommand({ui::UiCommandType::TOGGLE_FREECAM});
             g_viewDirty = true;
         }
-        if (gf.justPressed & gamepad::kBtnLeftShoulder) {
+        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindCineCam)) {
             ui::UiCommand cmd{};
             cmd.type     = ui::UiCommandType::TOGGLE_CINEMATIC_CAM;
             cmd.intValue = +1;
             g_ui.pushCommand(std::move(cmd));
             g_viewDirty = true;
         }
-        if (gf.justPressed & gamepad::kBtnY) {
+        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindSwapRoles)) {
             g_ui.pushCommand({ui::UiCommandType::SWAP_ROLES, +1});
             g_viewDirty = true;
         }
-        if (gf.justPressed & gamepad::kBtnX) {
+        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindSearchMenu)) {
             g_sigToggleSearchMenu.store(true, std::memory_order_relaxed);
             g_viewDirty = true;
         }
@@ -5092,7 +5092,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.6.0.1 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.7.0 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),

@@ -139,6 +139,7 @@ enum class SettingsTab : uint8_t {
     AUTOMODE,
     AUDIO_FACIAL,
     CAMERA_HUD,
+    GAMEPAD,
     COUNT,
 };
 
@@ -152,6 +153,7 @@ inline const char* settingsTabLabel(SettingsTab t) {
         case SettingsTab::AUTOMODE:     return tr(Str::TabAutoMode);
         case SettingsTab::AUDIO_FACIAL: return tr(Str::TabAudioFacial);
         case SettingsTab::CAMERA_HUD:   return tr(Str::TabCameraHud);
+        case SettingsTab::GAMEPAD:      return tr(Str::TabGamepad);
         default:                        return tr(Str::TabGeneral);
     }
 }
@@ -1266,7 +1268,7 @@ private:
     static constexpr int   kRenameBufCap          = 48;
     static constexpr int   kRenameBufMaxLen       = kRenameBufCap - 1;
 
-    // ---- Categorized OStim MCM-style Settings Descriptors (6 tabs) ----
+    // ---- Categorized OStim MCM-style Settings Descriptors (7 tabs) ----
     enum class SettingKind : uint8_t {
         Bool = 0,
         Language,     // Auto (GTA) + 12 languages, live-applied & saved immediately
@@ -1282,6 +1284,10 @@ private:
         IntAutoCount, // 0 = Auto, 1..N = explicit integer count
         VoicePackFemale,
         VoicePackMale,
+        GamepadMenuChord,
+        GamepadEndScene,
+        GamepadSpeedBind,
+        GamepadActionBind,
     };
 
     struct SettingItemDesc {
@@ -1393,10 +1399,22 @@ private:
             {Str::SetShowExcBars,      SettingKind::Bool,        &OStimConfig::showExcitementBars,      nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetMatchBarColor,    SettingKind::Bool,        &OStimConfig::matchBarColorToGender,   nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetShowKeyHints,     SettingKind::Bool,        &OStimConfig::showKeyHints,            nullptr, 0.0f, 0.0f, 0.0f},
-            {Str::SetGamepadEnabled,   SettingKind::Bool,        &OStimConfig::gamepadEnabled,          nullptr, 0.0f, 0.0f, 0.0f},
-            {Str::SetGamepadStickSens, SettingKind::FloatMult,   nullptr, &OStimConfig::gamepadStickSensitivity, 0.25f, 3.0f, 0.1f},
-            {Str::SetGamepadDeadzone,  SettingKind::FloatMult,   nullptr, &OStimConfig::gamepadDeadzone,         0.25f, 2.0f, 0.1f},
-            {Str::SetGamepadInvertY,   SettingKind::Bool,        &OStimConfig::gamepadInvertY,          nullptr, 0.0f, 0.0f, 0.0f},
+        };
+        static const SettingItemDesc kGamepad[] = {
+            {Str::SetGamepadEnabled,        SettingKind::Bool,              &OStimConfig::gamepadEnabled,          nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetGamepadStickSens,      SettingKind::FloatMult,         nullptr, &OStimConfig::gamepadStickSensitivity, 0.25f, 3.0f, 0.1f},
+            {Str::SetGamepadDeadzone,       SettingKind::FloatMult,         nullptr, &OStimConfig::gamepadDeadzone,         0.25f, 2.0f, 0.1f},
+            {Str::SetGamepadInvertY,        SettingKind::Bool,              &OStimConfig::gamepadInvertY,          nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetGamepadMenuChord,      SettingKind::GamepadMenuChord,  nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadMenuChord},
+            {Str::SetGamepadEndScene,       SettingKind::GamepadEndScene,   nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadEndSceneBind},
+            {Str::SetGamepadBindSpeed,      SettingKind::GamepadSpeedBind,  nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindSpeed},
+            {Str::SetGamepadBindAutoMode,   SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindAutoMode},
+            {Str::SetGamepadBindPullout,    SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindPullout},
+            {Str::SetGamepadBindFreeCam,    SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindFreeCam},
+            {Str::SetGamepadBindCineCam,    SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindCineCam},
+            {Str::SetGamepadBindSwapRoles,  SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindSwapRoles},
+            {Str::SetGamepadBindSearchMenu, SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindSearchMenu},
+            {Str::SetGamepadBindToggleHud,  SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindToggleHud},
         };
 
         switch (tab) {
@@ -1406,6 +1424,7 @@ private:
             case SettingsTab::AUTOMODE:     outCount = static_cast<int>(sizeof(kAutoMode) / sizeof(kAutoMode[0]));         return kAutoMode;
             case SettingsTab::AUDIO_FACIAL: outCount = static_cast<int>(sizeof(kAudioFacial) / sizeof(kAudioFacial[0]));   return kAudioFacial;
             case SettingsTab::CAMERA_HUD:   outCount = static_cast<int>(sizeof(kCameraHud) / sizeof(kCameraHud[0]));       return kCameraHud;
+            case SettingsTab::GAMEPAD:      outCount = static_cast<int>(sizeof(kGamepad) / sizeof(kGamepad[0]));           return kGamepad;
             default:                        outCount = static_cast<int>(sizeof(kGeneral) / sizeof(kGeneral[0]));           return kGeneral;
         }
     }
@@ -2690,6 +2709,26 @@ private:
                 const int nextIdx = (curIdx + d + n) % n;
                 field = opts[static_cast<size_t>(nextIdx)];
             }
+        } else if (desc.kind == SettingKind::GamepadMenuChord && desc.iField != nullptr) {
+            const int d = (dir != 0) ? dir : +1;
+            const int n = gamepad::kChordCount;
+            const int curVal = std::clamp(c.*(desc.iField), 0, n - 1);
+            c.*(desc.iField) = (curVal + d + n) % n;
+        } else if (desc.kind == SettingKind::GamepadEndScene && desc.iField != nullptr) {
+            const int d = (dir != 0) ? dir : +1;
+            const int n = gamepad::kEndBindCount;
+            const int curVal = std::clamp(c.*(desc.iField), 0, n - 1);
+            c.*(desc.iField) = (curVal + d + n) % n;
+        } else if (desc.kind == SettingKind::GamepadSpeedBind && desc.iField != nullptr) {
+            const int d = (dir != 0) ? dir : +1;
+            const int n = gamepad::kSpeedPresetCount;
+            const int curVal = std::clamp(c.*(desc.iField), 0, n - 1);
+            c.*(desc.iField) = (curVal + d + n) % n;
+        } else if (desc.kind == SettingKind::GamepadActionBind && desc.iField != nullptr) {
+            const int d = (dir != 0) ? dir : +1;
+            const int n = gamepad::kBindCount;
+            const int curVal = std::clamp(c.*(desc.iField), 0, n - 1);
+            c.*(desc.iField) = (curVal + d + n) % n;
         } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
             c.*(desc.bField) = !(c.*(desc.bField));
         } else if (desc.fField != nullptr) {
@@ -4678,11 +4717,11 @@ private:
                  x + 0.010f, fy + 0.007f, 0.0115f, col::kTextDim, 0);
     }
 
-    // 7. SETTINGS_MENU (Categorized 6-Tab OStim MCM-Style Configuration)
+    // 7. SETTINGS_MENU (Categorized 7-Tab OStim MCM-Style Configuration)
     void drawSettingsMenu(const UiViewState& st, int cursor, int scroll, SettingsTab tab) {
         const float x = panelWidth(0.018f);
         constexpr float y = 0.045f;
-        const float w = panelWidth(0.335f);
+        const float w = panelWidth(0.365f);
         constexpr float headerH = 0.056f;
         constexpr float tabsH   = 0.030f;
         constexpr float rowH    = 0.034f;
@@ -4723,7 +4762,7 @@ private:
             if (active) {
                 drawRect(tx + 0.001f, ty + tabsH - 0.0085f, tabW - 0.002f, 0.0025f, col::kAccentTeal);
             }
-            drawText(settingsTabLabel(stTab), tx + tabW * 0.5f, ty + 0.0045f, 0.0108f,
+            drawText(settingsTabLabel(stTab), tx + tabW * 0.5f, ty + 0.0050f, 0.0100f,
                      active ? col::kTextPrimary : col::kTextSecondary, 1);
         }
 
@@ -4806,6 +4845,25 @@ private:
                     }
                     std::snprintf(val, sizeof(val), "◄ %s ►", disp.c_str());
                 }
+            } else if (desc.kind == SettingKind::GamepadMenuChord && desc.iField != nullptr) {
+                const int iv = std::clamp(c.*(desc.iField), 0, gamepad::kChordCount - 1);
+                std::snprintf(val, sizeof(val), "◄ %s ►", gamepad::menuChordLabel(iv));
+                vc = col::kAccentPink;
+            } else if (desc.kind == SettingKind::GamepadEndScene && desc.iField != nullptr) {
+                const int iv = std::clamp(c.*(desc.iField), 0, gamepad::kEndBindCount - 1);
+                const char* lbl = (iv == gamepad::kEndDisabled) ? tr(Str::Off) : gamepad::endSceneBindLabel(iv);
+                std::snprintf(val, sizeof(val), "◄ %s ►", lbl);
+                vc = (iv == gamepad::kEndDisabled) ? col::kTextDim : col::kAccentAmber;
+            } else if (desc.kind == SettingKind::GamepadSpeedBind && desc.iField != nullptr) {
+                const int iv = std::clamp(c.*(desc.iField), 0, gamepad::kSpeedPresetCount - 1);
+                const char* lbl = (iv == gamepad::kSpeedOff) ? tr(Str::Off) : gamepad::speedBindLabel(iv);
+                std::snprintf(val, sizeof(val), "◄ %s ►", lbl);
+                vc = (iv == gamepad::kSpeedOff) ? col::kTextDim : col::kAccentTeal;
+            } else if (desc.kind == SettingKind::GamepadActionBind && desc.iField != nullptr) {
+                const int iv = std::clamp(c.*(desc.iField), 0, gamepad::kBindCount - 1);
+                const char* lbl = (iv == gamepad::kBindNone) ? tr(Str::Off) : gamepad::actionBindLabel(iv);
+                std::snprintf(val, sizeof(val), "◄ %s ►", lbl);
+                vc = (iv == gamepad::kBindNone) ? col::kTextDim : col::kAccentTeal;
             } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
                 const bool bv = c.*(desc.bField);
                 std::snprintf(val, sizeof(val), "%s", boolTxt(bv));
