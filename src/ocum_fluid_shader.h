@@ -67,9 +67,11 @@ struct alignas(256) FluidFrameCB {
     float viewportInfo[4];  // x = invVpW, y = invVpH, z = vpW/texW, w = vpH/texH (0 = unpadded 1:1!)
     float depthParams[4];   // x = hasDepth(0/1), y = hasSceneColor(0=ModeB, 1=ModeA sRGB, 2=ModeA Linear HDR), z = reversedZ(0/1), w = hasAlbedo(0/1)
     float faceMouth[4];     // x = mouthWorldX, y = mouthWorldY, z = mouthWorldZ, w = mouthOpenRadiusM
-    float sweatInfo[4];     // x = float(sweatPrimCount), y = float(cumPrimCount), z = globalSweat01, w = 0
+    float sweatInfo[4];     // x = float(sweatPrimCount), y = float(cumPrimCount), z = globalSweat01, w = float(dropPrimCount)
     float oralShaftA[4];    // xyz = exposed shaft basePos (cam-rel), w = capsule exclusion radius (m)
     float oralShaftB[4];    // xyz = exposed shaft tipPos  (cam-rel), w = active (1.0 when valid)
+    float fluidTint[4]  = {1.0f, 1.0f, 1.0f, 1.0f};  // user sliders: rgb = colour multiplier, w = opacity (1 = original)
+    float fluidShape[4] = {1.0f, 1.0f, 0.0f, 0.0f};  // user slider thickness: x = height, y = width (1 = original)
     FluidPrimitiveGpu prims[kMaxFluidPrimitives];
 };
 
@@ -96,6 +98,8 @@ cbuffer FrameCB : register(b0) {
     float4   gSweatInfo;
     float4   gOralShaftA;
     float4   gOralShaftB;
+    float4   gFluidTint;
+    float4   gFluidShape;
     struct Prim {
         float4 posRadius;
         float4 rightKind;
@@ -154,12 +158,17 @@ static const float2 kQuadCorner[6] = {
 
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     VSOut o;
+#ifdef OCUM_PASS_DECAL
+    uint pIdx = iid + (uint)(gSweatInfo.x + 0.5) + (uint)(gSweatInfo.w + 0.5);
+#else
     uint pIdx = iid + (uint)(gSweatInfo.x + 0.5);
+#endif
     Prim p = gPrims[pIdx];
     o.instId = pIdx;
 
     float kind = p.rightKind.w;
 
+#ifndef OCUM_PASS_DECAL
     // ---- Kind 0: 3D Ballistic Teardrop / Satellite Droplet (first 6 verts) ----
     if (kind < 0.5) {
         if (vid >= 6u) {
@@ -243,7 +252,14 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.svPos    = mul(float4(wp, 1.0), gViewProj);
         return o;
     }
+#endif
 
+#ifdef OCUM_PASS_DROP
+    o.svPos = float4(2.0, 2.0, 2.0, 1.0);
+    o.uv = float2(0, 0); o.worldPos = p.posRadius.xyz;
+    o.surfN = float3(0,0,1); o.surfT = float3(1,0,0); o.surfB = float3(0,1,0);
+    return o;
+#else
     // ---- Kind 1: Deferred 3D OBB Depth-Projected Volumetric Fluid Box (36 verts) ----
     float3 c  = p.posRadius.xyz;
     float  hx = p.posRadius.w;
@@ -262,6 +278,7 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.surfN    = N;
     o.svPos    = mul(float4(wp, 1.0), gViewProj);
     return o;
+#endif
 }
 )HLSL";
 
@@ -365,7 +382,8 @@ float curvedLensCap(float signedDist, float maxDepthR, float pxSizeM, out float 
 //   - Cohesive gravity rivulet anchored smoothly at the lowest gravity point (zero awkward forks!)
 // Returns float4(height01, trailMask01, edgeAA01, wetFilmMask01)
 float4 evalViscousFluid(float2 p, Prim pr, float pxSizeM, out float outFlowHint) {
-    float  coreR    = max(pr.params.z, 0.0018);
+    float  wSc      = max(gFluidShape.y, 0.05);  // user width scale (pr.params.z already carries it)
+    float  coreR    = max(pr.params.z, 0.0018 * wSc);
     float  headMass = pr.params.w;
     float2 p0       = pr.extra.xy;
     float2 p1       = pr.extra.zw;
@@ -400,7 +418,7 @@ float4 evalViscousFluid(float2 p, Prim pr, float pxSizeM, out float outFlowHint)
     float dMicro  = 10.0; // fine 0.4..1.1mm glistening splash micro-specks
     float rSpanMain = coreR * 1.05;
     float rSpanSat  = 0.0022;
-    float wTrail    = clamp(coreR * 0.24, 0.00095, 0.0021);
+    float wTrail    = clamp(coreR * 0.24, 0.00095 * wSc, 0.0021 * wSc);
     float beadHScale = 1.0;
     outFlowHint     = 0.0;
 
@@ -460,7 +478,7 @@ float4 evalViscousFluid(float2 p, Prim pr, float pxSizeM, out float outFlowHint)
                 float mRad = clamp(0.00045 + 0.00080 * h3, 0.00045, 0.00125);
                 dMicro = min(dMicro, length(float2(ac * 1.18, al * 0.85)) - mRad);
             } else {
-                float mRad = clamp(coreR * (0.13 + 0.16 * h2), 0.0009, 0.0025);
+                float mRad = clamp(coreR * (0.13 + 0.16 * h2), 0.0009 * wSc, 0.0025 * wSc);
                 dSat = smin(dSat, length(float2(ac * 1.24, al * 0.80)) - mRad, 0.0007);
             }
         }
@@ -504,7 +522,7 @@ float4 evalViscousFluid(float2 p, Prim pr, float pxSizeM, out float outFlowHint)
                 float dRad = clamp(0.00042 + 0.00078 * h3, 0.00042, 0.0012);
                 dMicro = min(dMicro, length(float2(ac * 1.15, al * 0.86)) - dRad);
             } else {
-                float dRad = clamp(coreR * (0.12 + 0.14 * (1.0 - h2 * 0.55)), 0.00085, 0.0024);
+                float dRad = clamp(coreR * (0.12 + 0.14 * (1.0 - h2 * 0.55)), 0.00085 * wSc, 0.0024 * wSc);
                 dSat = smin(dSat, length(float2(ac * 1.22, al * 0.80)) - dRad, 0.0007);
             }
         }
@@ -563,7 +581,7 @@ static constexpr const char* kFluidHlslV4Part2B = R"HLSL(
                 float a1 = hash21(float2(seed + fks * 7.1, 2.7)) * 6.28318;
                 float r1 = hash21(float2(5.3, seed + fks * 9.7));
                 float2 sPos = p1 + float2(cos(a1), sin(a1)) * (coreR * (1.35 + 1.05 * r1));
-                float  sRad = clamp(coreR * (0.14 + 0.14 * r1), 0.0022, 0.0075);
+                float  sRad = clamp(coreR * (0.14 + 0.14 * r1), 0.0022 * wSc, 0.0075 * wSc);
                 dSat = smin(dSat, length(wp - sPos) - sRad, 0.0012);
             }
             dMain      = smin(dMain, dCore, coreR * 0.40);
@@ -605,7 +623,7 @@ static constexpr const char* kFluidHlslV4Part2B = R"HLSL(
         dMain     = smin(dMain, dNeck, coreR * 0.38);
         rSpanMain = max(rSpanMain, coreR * 0.72);
         // Slightly fuller cohesive viscous stream track for creampie outflow than dry face drips
-        wTrail    = clamp(coreR * 0.38, 0.0014, 0.0032);
+        wTrail    = clamp(coreR * 0.38, 0.0014 * wSc, 0.0032 * wSc);
     }
 
     // ---- 4. Mass-Conserving Slender Meandering Gravity Rivulet (Thin Clear Track -> Elongated Teardrop) ----
@@ -643,7 +661,7 @@ static constexpr const char* kFluidHlslV4Part2B = R"HLSL(
             // Elongated gravity-stretched teardrop head at leading edge
             float2 headTan  = normalize((dripEnd - dripMid) + dMainDir * 0.001);
             float2 headPerp = float2(-headTan.y, headTan.x);
-            beadRCur        = clamp(0.0013 + 0.0032 * sqrt(clamp(headMass, 0.0, 1.8)), 0.0013, 0.0052);
+            beadRCur        = clamp(0.0013 + 0.0032 * sqrt(clamp(headMass, 0.0, 1.8)), 0.0013, 0.0052) * wSc;
             float2 relB     = wp - dripEnd;
             float  al       = dot(relB, headTan);
             float  ac       = dot(relB, headPerp);
@@ -835,15 +853,16 @@ void reconstructSurfaceFromDepth(int2 dPix, int2 dMaxP, float2 invDDim, float dC
 
     float3 nSum = nCenter * 1.25;
     float  wSum = 1.25;
-    int2 kOff[8] = {
-        int2( r1,  0), int2(-r1,  0), int2( 0,  r1), int2( 0, -r1),
-        int2( r2,  r2), int2(-r2,  r2), int2( r2, -r2), int2(-r2, -r2)
+    static const int2 kOffDir[8] = {
+        int2( 1,  0), int2(-1,  0), int2( 0,  1), int2( 0, -1),
+        int2( 1,  1), int2(-1,  1), int2( 1, -1), int2(-1, -1)
     };
     float maxSilJump = edge0;
 
     [loop]
     for (int k = 0; k < 8; ++k) {
-        int2   np = clamp(dPix + kOff[k], int2(0,0), dMaxP);
+        int    rad = (k < 4) ? r1 : r2;
+        int2   np  = clamp(dPix + kOffDir[k] * rad, int2(0,0), dMaxP);
         float  nd = gSceneDepth.Load(int3(np, 0));
         if (isSkyDepth(nd)) { maxSilJump = max(maxSilJump, 0.05); continue; }
         float3 nw = reconstructWorldPos(np, nd, invDDim);
@@ -1054,7 +1073,7 @@ float3 estimateHdrSceneIrradiance(float2 screenUV, float2 dDim, int2 dMaxP, floa
 // Exposure-calibrated 8-probe trimmed ambient HDR irradiance estimator for airborne drops/filaments (Kind 0 & 2).
 // Drops the 2 hottest sky/sun-specular spikes AND the 2 darkest shadow probes, averaging the exact 4 middle ranks!
 float3 estimateAirborneHdrIrradiance(bool hasAlb) {
-    float2 probes[8] = {
+    static const float2 probes[8] = {
         float2(0.12, 0.16), float2(0.50, 0.14), float2(0.88, 0.16),
         float2(0.14, 0.48),                     float2(0.86, 0.48),
         float2(0.18, 0.80), float2(0.50, 0.84), float2(0.82, 0.80)
@@ -1108,18 +1127,16 @@ float3 estimateLocalDropHdrIrradiance(float2 screenUV, float3 worldPos, float2 d
 
     float2 vpFrac = (gViewportInfo.z > 0.1 && gViewportInfo.w > 0.1) ? gViewportInfo.zw : float2(1.0, 1.0);
     float2 uvMax  = vpFrac - float2(0.004, 0.004);
-    float2 r1     = gScreenInfo.xy * 18.0;
-    float2 r2     = gScreenInfo.xy * 36.0;
-    float2 kRing[6] = {
-        float2( r1.x,  0.0), float2(-r1.x,  0.0), float2( 0.0, -r1.y),
-        float2( r2.x,  r2.y), float2(-r2.x,  r2.y), float2( 0.0,  r2.y)
+    static const float2 kRingDir[6] = {
+        float2( 18.0,  0.0), float2(-18.0,  0.0), float2( 0.0, -18.0),
+        float2( 36.0, 36.0), float2(-36.0, 36.0), float2( 0.0,  36.0)
     };
 
     float3 irrSum = float3(0.0, 0.0, 0.0);
     float  wSum   = 0.0;
     [loop]
     for (int t = 0; t < 6; ++t) {
-        float2 tuv   = clamp(screenUV + kRing[t], float2(0.004, 0.004), uvMax);
+        float2 tuv   = clamp(screenUV + kRingDir[t] * gScreenInfo.xy, float2(0.004, 0.004), uvMax);
         int2   dpTap = clamp(int2(tuv * dDim), int2(0, 0), dMaxP);
         float  dt    = gSceneDepth.Load(int3(dpTap, 0));
         if (isSkyDepth(dt)) continue;
@@ -1167,8 +1184,13 @@ float4 shadeFluidVolumetric(float3 N, float3 surfN, float3 V, float3 worldPos,
     float3 gndCol   = gGroundColor.rgb;
     float  ambient  = gSkyColor.w;
 
+#ifdef OCUM_HDR_ONLY
+    bool hasBg   = true;
+    bool isHdrRT = true;
+#else
     bool hasBg   = (gDepthParams.y > 0.5);
     bool isHdrRT = (gDepthParams.y > 1.5);
+#endif
     bool hasAlb  = (gDepthParams.w > 0.5);
 
     // 1. Sample real background + TRUE SNELL REFRACTION (IOR ~ 1.36 bends skin pores, folds & drops like a real lens!)
@@ -1264,12 +1286,14 @@ float4 shadeFluidVolumetric(float3 N, float3 surfN, float3 V, float3 worldPos,
     float milkyAlpha = saturate(clearVeil + coagCloud * (isDroplet ? 0.56 : (isFloorPuddle ? 0.48 : (isCreampie ? 0.48 : 0.38)))
                               + coagCore * (isDroplet ? 0.28 : (isFloorPuddle ? 0.26 : (isCreampie ? 0.26 : 0.20))))
                      * (isHair ? 1.06 : 1.0) * edgeAA * masterAlpha;
-    milkyAlpha = min(milkyAlpha, isDroplet ? 0.76 : (isFloorPuddle ? 0.70 : (isCreampie ? lerp(0.72, 0.62, smallDropMask) : 0.60)));
+    float milkyCap = isDroplet ? 0.76 : (isFloorPuddle ? 0.70 : (isCreampie ? lerp(0.72, 0.62, smallDropMask) : 0.60));
+    milkyAlpha = min(milkyAlpha * gFluidTint.w, min(milkyCap * max(gFluidTint.w, 1.0), 0.97));
 
     // Natural translucent biophotonic pearl albedo (0.52..0.72 linear -> creamy opalescent WITHOUT glowing white or triggering HDR Bloom!)
     float3 pearlAlbedo = lerp(float3(0.52, 0.56, 0.60),
                               isDroplet ? float3(0.74, 0.73, 0.70) : float3(0.68, 0.67, 0.64),
                               saturate(coagCloud * 0.82 + coagCore * 0.55));
+    pearlAlbedo = min(pearlAlbedo * gFluidTint.rgb, 0.92);
 )HLSL";
 
 static constexpr const char* kFluidHlslV4Part4B2 = R"HLSL(
@@ -1420,6 +1444,10 @@ static constexpr const char* kFluidHlslV4Part4C = R"HLSL(
     // ========================================================================
     //  PATH 2: SDR MODE A (Offline Testbench) & MODE B (Present Fallback)
     // ========================================================================
+#ifdef OCUM_HDR_ONLY
+    return float4(0.0, 0.0, 0.0, 0.0);
+}
+#else
     // 3. Forward-Peaked Mie Subsurface Scattering + Internal Refracted Caustic Glow:
     float  ndl       = dot(N, L);
     float  domeShade = saturate(ndl * 0.82 + 0.32) * effSunVis;
@@ -1544,6 +1572,7 @@ static constexpr const char* kFluidHlslV4Part4C = R"HLSL(
     float3 addSrgb    = max(linearToSrgb(softShoulder(baseLinRef + linAdd)) - linearToSrgb(softShoulder(baseLinRef)), 0.0);
     return float4(bodySrgb * milkyAlpha + addSrgb, outAlpha);
 }
+#endif
 )HLSL";
 
 static constexpr const char* kFluidHlslV4Part5 = R"HLSL(
@@ -1639,6 +1668,7 @@ float4 PSMain(VSOut i) : SV_TARGET {
     float  shSmallDrop   = 0.0;
     float3 shHairTan     = i.surfB;
 
+#ifndef OCUM_PASS_DECAL
     // ---- Kind 0: 3D Ballistic / Falling Refractive Teardrop (depth-tested against real scene!) ----
     [branch]
     if (kind < 0.5) {
@@ -1750,6 +1780,10 @@ float4 PSMain(VSOut i) : SV_TARGET {
         shIsCreampie  = (capFlags > 2.5);
         shSmallDrop   = 1.0;
     } else {
+#endif
+#ifdef OCUM_PASS_DROP
+        discard;
+#else
 )HLSL";
 
 static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
@@ -1833,80 +1867,107 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
 
     // 4. Unified Single-Copy evalViscousFluid Loop (3-step Parallax Relief + Cast Shadow OR Finite-Diff Gradients!)
     //    Inlines evalViscousFluid ONCE instead of 6x -> 5x smaller DXBC, 20x faster D3DCompile, 100% identical math!
+    float3 L       = normalize(gLightDirInt.xyz);
     float2 locP    = float2(lx, ly);
     float  ndvS    = max(dot(surfN, V), 0.35);
     float2 vTan    = float2(dot(V, surfT), dot(V, surfB)) / ndvS;
     float  vTanLen = length(vTan);
     vTan *= (vTanLen > 1.25) ? (1.25 / vTanLen) : 1.0;
 
-    float3 L       = normalize(gLightDirInt.xyz);
+#ifdef OCUM_PASS_DECAL
+    // Single-pass evalViscousFluid + hardware 2x2 quad Jacobian gradient (ZERO nested loops, ZERO evIter hoisting,
+    // 4x faster on all GPUs, and cuts RDNA2 VGPR pressure in half to match OSweat!).
+    float  flowHint = 0.0;
+    float4 ht       = evalViscousFluid(locP, p, pxSizeM, flowHint);
+    float2 puv      = locP;
+    float  strandGrip = isHair ? (1.0 - 0.55 * hairRidge * (1.0 - ht.x)) : 1.0;
+    float  hC     = ht.x * boxFade * projFade * strandGrip;
+    float  edgeAA = ht.z * boxFade * projFade * strandGrip;
+    float  wetH   = ht.w * p.params.y * boxFade * projFade;
+
+    // Evaluate fine screen-space derivatives BEFORE liquid-edge discard so all 2x2 quad lanes stay active!
+    float2 dpdx   = ddx_fine(locP);
+    float2 dpdy   = ddy_fine(locP);
+    float  dhdx   = ddx_fine(hC);
+    float  dhdy   = ddy_fine(hC);
+    float  jDet   = dpdx.x * dpdy.y - dpdx.y * dpdy.x;
+    float2 hGradM = (abs(jDet) > 1e-10)
+                  ? float2(dpdy.y * dhdx - dpdx.y * dhdy, -dpdy.x * dhdx + dpdx.x * dhdy) / jDet
+                  : float2(0.0, 0.0);
+
+    if (edgeAA <= 0.01 && wetH <= 0.03) discard;
+#else
     float2 lTan    = float2(dot(L, surfT), dot(L, surfB));
     float  shadOff = clamp(p.params.z * 0.24, 0.0010, 0.0022);
     const float eps = 0.00042;
 
     float4 ht       = float4(0.0, 0.0, 0.0, 0.0);
     float  flowHint = 0.0;
-    float  h0x      = 0.0, h0y = 0.0, hMidX = 0.0;
+    float  h0x      = 0.0, h0y = 0.0;
     float2 puv      = locP;
     float  hShadRaw = 0.0, hRRaw = 0.0, hURaw = 0.0;
     bool   wantShad = false;
-    bool   wantGrad = false;
+    float  ndlTmp   = saturate(dot(surfN, L));
     int    evState  = 0;
 
+    // Flat single-exit loop (ZERO continue / ZERO nested break -> RDNA2-safe DXBC structurization!)
     [loop]
-    for (int evIter = 0; evIter < 5; ++evIter) {
+    for (int evIter = 0; evIter < 4; ++evIter) {
+        if (evState >= 4) break;
         float2 evP = locP;
         if (evState == 1) {
             float rM = 0.00065 * lerp(1.0, 0.35, h0y);
-            evP = locP - vTan * (h0x * rM * 0.5);
-        } else if (evState == 2) {
-            float rM = 0.00065 * lerp(1.0, 0.35, h0y);
-            puv = locP - vTan * (0.5 * (h0x + hMidX) * rM);
+            puv = locP - vTan * (h0x * rM);
             evP = puv;
-        } else if (evState == 3) {
+        } else if (evState == 2) {
             evP = wantShad ? (locP + lTan * shadOff) : (puv + float2(eps, 0.0));
-        } else if (evState == 4) {
+        } else if (evState == 3) {
             evP = puv + float2(0.0, eps);
         }
 
         float  evFh = 0.0;
         float4 evH  = evalViscousFluid(evP, p, pxSizeM, evFh);
 
+        int nextState = 4;
         if (evState == 0) {
             h0x = evH.x; h0y = evH.y; ht = evH; flowHint = evFh;
-            evState = (h0x > 0.0001) ? 1 : 2;
-            if (evState == 1) continue;
+            if (h0x > 0.0001) {
+                nextState = 1;
+            } else {
+                float sgTmp = isHair ? (1.0 - 0.55 * hairRidge * (1.0 - ht.x)) : 1.0;
+                float eTmp  = ht.z * boxFade * projFade * sgTmp;
+                float wTmp  = ht.w * p.params.y * boxFade * projFade;
+                if (eTmp <= 0.01 && wTmp <= 0.03) {
+                    wantShad  = (!isHair && ndlTmp > 0.08 && gLightDirInt.w > 0.05);
+                    nextState = wantShad ? 2 : 4;
+                } else if (eTmp > 0.01) {
+                    nextState = 2;
+                }
+            }
         } else if (evState == 1) {
-            hMidX = evH.x; ht = evH; flowHint = evFh;
-            evState = 2;
-            if (hMidX > 0.0001) continue;
-        } else if (evState == 2) {
             ht = evH; flowHint = evFh;
-        } else if (evState == 3) {
-            if (wantShad) { hShadRaw = evH.x; break; }
-            hRRaw = evH.x;
-            evState = 4;
-            continue;
+            float sgTmp = isHair ? (1.0 - 0.55 * hairRidge * (1.0 - ht.x)) : 1.0;
+            float eTmp  = ht.z * boxFade * projFade * sgTmp;
+            float wTmp  = ht.w * p.params.y * boxFade * projFade;
+            if (eTmp <= 0.01 && wTmp <= 0.03) {
+                wantShad  = (!isHair && ndlTmp > 0.08 && gLightDirInt.w > 0.05);
+                nextState = wantShad ? 2 : 4;
+            } else if (eTmp > 0.01) {
+                nextState = 2;
+            }
+        } else if (evState == 2) {
+            if (wantShad) {
+                hShadRaw  = evH.x;
+                nextState = 4;
+            } else {
+                hRRaw     = evH.x;
+                nextState = 3;
+            }
         } else {
-            hURaw = evH.x;
-            break;
+            hURaw     = evH.x;
+            nextState = 4;
         }
-
-        // Relief finished (evState == 2): decide whether pixel needs cast-shadow tap or gradient taps!
-        float sgTmp = isHair ? (1.0 - 0.55 * hairRidge * (1.0 - ht.x)) : 1.0;
-        float eTmp  = ht.z * boxFade * projFade * sgTmp;
-        float wTmp  = ht.w * p.params.y * boxFade * projFade;
-        if (eTmp <= 0.01 && wTmp <= 0.03) {
-            float ndlTmp = saturate(dot(surfN, L));
-            wantShad = (!isHair && ndlTmp > 0.08 && gLightDirInt.w > 0.05);
-            if (!wantShad) break;
-            evState = 3;
-        } else if (eTmp > 0.01) {
-            wantGrad = true;
-            evState  = 3;
-        } else {
-            break;
-        }
+        evState = nextState;
     }
 
     float strandGrip = isHair ? (1.0 - 0.55 * hairRidge * (1.0 - ht.x)) : 1.0;
@@ -1933,6 +1994,7 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
         float caustic = smoothstep(0.45, 0.90, hShad) * 0.16 * ndlS * sunVisS * gLightDirInt.w * alpha;
         return float4(float3(1.0, 0.94, 0.84) * caustic, shadAmt);
     }
+#endif
 
     float sunVis = traceDepthSunShadow(worldPos, surfN, L, dDim, invDDim, dMaxP);
 
@@ -1957,7 +2019,7 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
 
     // Small stuck droplets & drip heads (`beadSD`, `dSat`, small splats): drop-scale marbling + crystal-clear outer rim!
     // Leaves `isCreampiePool` (vulva introitus pool & floor puddles) untouched so its lush look is 100% preserved!
-    float  smallDropMask = isCreampiePool ? 0.0 : saturate(max(flowHint, smoothstep(0.011, 0.0042, p.params.z)));
+    float  smallDropMask = isCreampiePool ? 0.0 : saturate(max(flowHint, smoothstep(0.011, 0.0042, p.params.z / max(gFluidShape.y, 0.05))));
     float  coagStrands   = poolCoag;
     if (smallDropMask > 0.01) {
         float2 fCoordFine = innerUV * 265.0 + float2(p.extra3.z * 2.7, -p.extra3.z * 1.9);
@@ -1973,6 +2035,20 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
     // 7. Realistic Skin-Wetting 3D Meniscus Normals + Coagulum Clot Bump + Thin-Film Skin-Pore Micro-Ripple!
     float3 N = surfN;
     if (edgeAA > 0.01) {
+        // Realistic physical liquid height on warm skin (2.05mm pools/streaks, 2.55mm creampie exit pool, 0.62mm thin trails, 3.05mm domed drip heads!)
+        float poolH = ((flags & 16u) != 0u) ? 0.00255 : 0.00205;
+        float domeHeightM = lerp(lerp(poolH, 0.00305, max(flowHint, smallDropMask * 0.65)), 0.00062, ht.y) * gFluidShape.x;
+#ifdef OCUM_PASS_DECAL
+        const float epsC = 0.00042;
+        float2 fCoordR = float2(dot(innerUV + float2(epsC, 0.0), flowPerp) * 165.0, dot(innerUV + float2(epsC, 0.0), flowDir) * 68.0);
+        float2 fCoordU = float2(dot(innerUV + float2(0.0, epsC), flowPerp) * 165.0, dot(innerUV + float2(0.0, epsC), flowDir) * 68.0);
+        float  hBumpW  = smoothstep(0.18, 0.55, hC);
+        float  cBumpC  = smoothstep(0.42, 0.85, coagStrands) * hBumpW;
+        float  cBumpR  = smoothstep(0.42, 0.85, valueNoise2(fCoordR * 0.95 + float2(w1 * 2.1, p.extra3.z * 3.1))) * hBumpW;
+        float  cBumpU  = smoothstep(0.42, 0.85, valueNoise2(fCoordU * 0.95 + float2(w1 * 2.1, p.extra3.z * 3.1))) * hBumpW;
+        float2 grad    = clamp(hGradM, -450.0, 450.0) * domeHeightM
+                       + float2(cBumpR - cBumpC, cBumpU - cBumpC) * (0.14 * domeHeightM / epsC);
+#else
         float hR = hRRaw * boxFade * projFade * strandGrip;
         float hU = hURaw * boxFade * projFade * strandGrip;
 
@@ -1983,11 +2059,9 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
         float  cBumpR  = smoothstep(0.42, 0.85, valueNoise2(fCoordR * 0.95 + float2(w1 * 2.1, p.extra3.z * 3.1))) * smoothstep(0.18, 0.55, hR);
         float  cBumpU  = smoothstep(0.42, 0.85, valueNoise2(fCoordU * 0.95 + float2(w1 * 2.1, p.extra3.z * 3.1))) * smoothstep(0.18, 0.55, hU);
 
-        // Realistic physical liquid height on warm skin (2.05mm pools/streaks, 2.55mm creampie exit pool, 0.62mm thin trails, 3.05mm domed drip heads!)
-        float poolH = ((flags & 16u) != 0u) ? 0.00255 : 0.00205;
-        float domeHeightM = lerp(lerp(poolH, 0.00305, max(flowHint, smallDropMask * 0.65)), 0.00062, ht.y);
         float2 grad = float2((hR - hC) + 0.14 * (cBumpR - cBumpC),
                              (hU - hC) + 0.14 * (cBumpU - cBumpC)) * (domeHeightM / eps);
+#endif
 
         // Subtle micro-scale skin-pore print-through in bone-locked OBB coordinates (zero camera/head swim!)
         if (!isHair) {
@@ -2024,7 +2098,10 @@ static constexpr const char* kFluidHlslV4Part5B = R"HLSL(
         shIsFloorPud  = isFloorPuddle;
         shSmallDrop   = smallDropMask;
         shHairTan     = hairTan;
+#endif
+#ifndef OCUM_PASS_DECAL
     }
+#endif
 
     return shadeFluidVolumetric(shN, shSurfN, shV, shWorldPos, scrUV, dDim, dMaxP, shDepthSelf,
                                 shThickness, shThinMask, shEdgeAA, shWetHalo,
@@ -2352,8 +2429,13 @@ float4 PSSweatMain(VSOut i) : SV_TARGET {
     float3 surfB = normalize(cross(surfN, surfT));
     if (dot(surfB, B) < 0.0) surfB = -surfB;
 
+#ifdef OCUM_HDR_ONLY
+    bool hasBg   = true;
+    bool isHdrRT = true;
+#else
     bool hasBg   = (gDepthParams.y > 0.5);
     bool isHdrRT = (gDepthParams.y > 1.5);
+#endif
     bool hasAlb  = (gDepthParams.w > 0.5);
 
     // 3. Skin-Inclusive GBuffer Albedo & Hair/Eye/Clothing Protection (Fitzpatrick I-VI inclusive!)

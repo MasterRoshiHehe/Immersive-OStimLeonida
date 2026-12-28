@@ -932,6 +932,15 @@ public:
         cfgEnableCumDecals_      = cfg.enableCumDecals;
         cfgCumStrength_          = std::clamp(cfg.cumStrength, 0.0f, 2.0f);
         cfgCumJetIntensity_      = std::clamp(cfg.cumJetIntensity, 0.2f, 2.5f);
+        cfgCumSprayHeightDeg_    = std::clamp(cfg.cumSprayHeightDeg, -60.0f, 60.0f);
+        cfgCumSpraySideDeg_      = std::clamp(cfg.cumSpraySideDeg, -60.0f, 60.0f);
+        cfgCumSprayWidthDeg_     = std::clamp(cfg.cumSprayWidthDeg, 0.0f, 45.0f);
+        cfgCumColorRed_          = std::clamp(cfg.cumColorRed, 0.0f, 1.5f);
+        cfgCumColorGreen_        = std::clamp(cfg.cumColorGreen, 0.0f, 1.5f);
+        cfgCumColorBlue_         = std::clamp(cfg.cumColorBlue, 0.0f, 1.5f);
+        cfgCumOpacity_           = std::clamp(cfg.cumOpacity, 0.1f, 3.0f);
+        cfgCumThickness_         = std::clamp(cfg.cumThickness, 0.2f, 3.0f);
+        cfgCumViscosity_         = std::clamp(cfg.cumViscosity, 0.25f, 4.0f);
         cfgCumSpurtCount_        = std::clamp(cfg.cumSpurtCount, 0, 15);
         cfgCumDurationSec_       = std::clamp(cfg.cumDurationSec, 30.0f, 600.0f);
         cfgEnableSweat_          = cfg.enableSweat;
@@ -1828,6 +1837,109 @@ public:
             }
         }
         return 1;
+    }
+
+    // ---- Manual fluid marks (FLUIDS_MENU) ----
+    // Places `hits` marks at random points on one body area of `ped`, using the same surface maths
+    // as real droplet impacts in stepAndPackRenderFrame().
+    bool applyManualMarks(Ped ped, int slotIdx, phys::CumZone zone, int hits) {
+        const int zIdx = static_cast<int>(zone);
+        if (!ped.valid() || !nat::doesEntityExist(ped)) return false;
+        if (zIdx < 0 || zIdx >= static_cast<int>(phys::CumZone::COUNT)) return false;
+
+        std::lock_guard<std::mutex> lk(fluidMtx_);
+        PedPhysRecord& rec  = getOrCreate(ped);
+        rec.ped             = ped;
+        rec.pedExistsCached = true;
+        if (slotIdx >= 0) rec.actorSlotIdx = slotIdx;
+
+        const auto& zspec = kZoneSpecs_[static_cast<size_t>(zIdx)];
+        hits = std::clamp(hits, 1, 10);
+        for (int h = 0; h < hits; ++h) {
+            const float ru = nextRng01() * 2.0f - 1.0f;
+            const float rv = nextRng01() * 2.0f - 1.0f;
+            float lT[3], lB[3], lN[3];
+            float hitT = 0.0f, hitB = 0.0f, hitN = 0.0f;
+
+            if (zspec.isCylinder) {
+                const float ang = ru * phys::kPi;
+                const float nx  = std::sin(ang);
+                const float nz  = std::cos(ang);
+                const float r   = zspec.Rx + zspec.frontPad * 0.25f;
+                hitT = nx * r;
+                hitB = rv * zspec.halfV * 0.70f;
+                hitN = nz * r;
+                lN[0] = nx;   lN[1] = 0.0f; lN[2] = nz;
+                lB[0] = 0.0f; lB[1] = 1.0f; lB[2] = 0.0f;
+                lT[0] = nz;   lT[1] = 0.0f; lT[2] = -nx;
+            } else {
+                float locX = ru * zspec.halfU * 0.60f;
+                float locY = rv * zspec.halfV * 0.60f;
+                if (zspec.isHair) locY = 0.068f + 0.040f * nextRng01();  // stay above the face cut-out
+
+                const float jawTaper = (zone == phys::CumZone::Face)
+                                           ? (1.0f - 0.28f * std::clamp(-locY / 0.090f, 0.0f, 1.0f)) : 1.0f;
+                const float Rx = std::max(0.035f, zspec.Rx * jawTaper);
+                const float Ry = std::max(0.045f, zspec.Ry);
+                const float ax = std::clamp(locX / Rx, -1.18f, 1.18f);
+                const float ay = std::clamp(locY / Ry, -0.95f, 0.95f);
+                const float surfN = -(Rx * (1.0f - std::cos(ax)) + Ry * (1.0f - std::cos(ay)) * 0.45f);
+
+                lN[0] = std::sin(ax);
+                lN[1] = std::sin(ay) * 0.50f + zspec.upNormalTilt;
+                lN[2] = std::cos(ax) * std::cos(ay);
+                normalizeManual3(lN, 0.0f, 0.0f, 1.0f);
+                lB[0] = -lN[1] * lN[0]; lB[1] = 1.0f - lN[1] * lN[1]; lB[2] = -lN[1] * lN[2];
+                normalizeManual3(lB, 0.0f, 1.0f, 0.0f);
+                lT[0] = lB[1] * lN[2] - lB[2] * lN[1];
+                lT[1] = lB[2] * lN[0] - lB[0] * lN[2];
+                lT[2] = lB[0] * lN[1] - lB[1] * lN[0];
+                normalizeManual3(lT, 1.0f, 0.0f, 0.0f);
+
+                // Protruding areas: sit partway into the impact pad, as real droplets do.
+                const bool deep = (zIdx == 1 || zIdx == 2 || zIdx == 3 || zIdx == 5 ||
+                                   zIdx == 7 || zIdx == 8 || zIdx == 13);
+                hitT = locX;
+                hitB = locY;
+                hitN = deep ? (surfN + zspec.frontPad * 0.50f) : surfN;
+            }
+
+            uint32_t sid = nextStreamId_++;
+            if (sid == 0u) sid = nextStreamId_++;
+            const float splashU = (nextRng01() - 0.5f) * 1.2f;
+            const float splashL = std::sqrt(splashU * splashU + 1.0f);
+            addRealImpactSplat(rec, zone, hitT, hitB, hitN, lT, lB, lN, 0.0052f,
+                               splashU / splashL, -1.0f / splashL, 0.0f, 0.0f, 0.75f, sid);
+        }
+        rec.cum.addDeposit(zone, 0.12f * static_cast<float>(hits), cfgCumDurationSec_);
+        return true;
+    }
+
+    // Removes marks from one area only (inner + outer thigh are cleared together).
+    void clearManualZone(Ped ped, phys::CumZone zone) {
+        std::lock_guard<std::mutex> lk(fluidMtx_);
+        auto it = records_.find(pedKey(ped));
+        if (it == records_.end()) return;
+        PedPhysRecord& rec = it->second;
+        clearZoneLocked(rec, zone);
+        if (zone == phys::CumZone::LeftThighOuter)  clearZoneLocked(rec, phys::CumZone::Thighs);
+        if (zone == phys::CumZone::RightThighOuter) clearZoneLocked(rec, phys::CumZone::RightThigh);
+    }
+
+    // Removes every mark from one person, leaving sweat, dirt and body shape alone.
+    void clearManualPed(Ped ped) {
+        clearPedNativeCumOnly(ped);
+        std::lock_guard<std::mutex> lk(fluidMtx_);
+        auto it = records_.find(pedKey(ped));
+        if (it != records_.end()) clearPedCumMemoryLocked(it->second);
+    }
+
+    void clearManualGround() {
+        for (const auto& wd : worldDecals_) nat::removeWorldDecal(wd.handle);
+        worldDecals_.clear();
+        std::lock_guard<std::mutex> lk(fluidMtx_);
+        droplets_.clear();
+        groundPuddles_.clear();
     }
 
     void cleanAllTracked(bool resetInflation = true) {
@@ -3332,7 +3444,7 @@ private:
                         }
 
                         if (!isCreampiePool && gSlope > 0.16f && zspec.maxDripM > 0.005f) {
-                            const float yieldMass = (isCreampieFlow ? 0.24f : 0.34f) / std::max(gSlope, 0.25f);
+                            const float yieldMass = (isCreampieFlow ? 0.24f : 0.34f) * std::sqrt(cfgCumViscosity_) / std::max(gSlope, 0.25f);
                             float zoneMaxDrip = zspec.maxDripM;
                             if (zIdx == 0) {
                                 const float availDown = std::clamp(s.anchorB - (-0.082f), 0.012f, zspec.maxDripM);
@@ -3356,8 +3468,8 @@ private:
                                     const float dn = std::sqrt(dirU * dirU + dirV * dirV);
                                     if (dn > 1e-4f) { dirU /= dn; dirV /= dn; }
                                 }
-                                const float maxSpd = isCreampieFlow ? 0.042f : 0.055f;
-                                const float spdMps = std::min(maxSpd, (isCreampieFlow ? 0.030f : 0.036f) * excess * gSlope);
+                                const float maxSpd = (isCreampieFlow ? 0.042f : 0.055f) / cfgCumViscosity_;
+                                const float spdMps = std::min(maxSpd, (isCreampieFlow ? 0.030f : 0.036f) * excess * gSlope / cfgCumViscosity_);
                                 const float ds     = spdMps * dt;
                                 s.dripEndU  += dirU * ds;
                                 s.dripEndV  += dirV * ds;
@@ -3408,6 +3520,11 @@ private:
                                    ocum_gfx::FluidFrameCB& cb, int& outCount,
                                    ocum_gfx::FluidPrimSyncMeta* syncMeta) const {
         cb = ocum_gfx::FluidFrameCB{};
+        cb.fluidTint[0]  = cfgCumColorRed_;
+        cb.fluidTint[1]  = cfgCumColorGreen_;
+        cb.fluidTint[2]  = cfgCumColorBlue_;
+        cb.fluidTint[3]  = cfgCumOpacity_;
+        cb.fluidShape[0] = cfgCumThickness_;
         cb.camPosCount[0] = cam.pos[0];   cb.camPosCount[1] = cam.pos[1];   cb.camPosCount[2] = cam.pos[2];
         cb.camRightFov[0] = cam.right[0]; cb.camRightFov[1] = cam.right[1]; cb.camRightFov[2] = cam.right[2];
         cb.camRightFov[3] = (cam.aspect > 0.1f) ? cam.aspect : (16.0f / 9.0f);
@@ -3678,6 +3795,8 @@ private:
             packHangingReservoir(kv.second, kv.second.creampie,     phys::CumZone::Vulva);
             packHangingReservoir(kv.second, kv.second.analCreampie, phys::CumZone::Perineum);
         }
+        const int dropPrimCount = count - sweatPrimCount;
+        cb.sweatInfo[3] = static_cast<float>(dropPrimCount);
 
         // 2. Pack Deferred 3D OBB Fluid Deposits (kind=1) across all 13 anatomical zones!
         bool faceMouthPublished = (cb.faceMouth[3] > 0.0f);
@@ -3854,6 +3973,27 @@ private:
 
             if (syncMeta) {
                 syncMeta[primIdx].actorSlotIdx = -1;
+            }
+        }
+
+        // Thickness slider: width of marks, drips, droplets and streams (their paths stay where they are). Decal boxes
+        // grow with the liquid so that nothing is cut off. 1 = original.
+        const float widthSc = std::pow(std::clamp(cfgCumThickness_, 0.2f, 3.0f), 0.55f);
+        cb.fluidShape[1] = widthSc;
+        if (std::fabs(widthSc - 1.0f) > 1e-3f) {
+            for (int i = sweatPrimCount; i < count; ++i) {
+                auto&       g    = cb.prims[i];
+                const float kind = g.rightKind[3];
+                if (kind > 2.5f) continue;
+                if (kind > 0.5f && kind < 1.5f) {
+                    const float grow = std::max(0.0f, widthSc - 1.0f) * (g.params[2] * 3.7f + 0.0075f);
+                    g.params[2]    *= widthSc;
+                    g.posRadius[3] += grow;
+                    g.upAge[3]     += grow;
+                } else {
+                    g.posRadius[3] *= widthSc;
+                    if (kind > 1.5f) g.upAge[0] *= widthSc;
+                }
             }
         }
 
@@ -4080,6 +4220,15 @@ private:
     bool  cfgEnableCumDecals_      = true;
     float cfgCumStrength_          = 1.0f;
     float cfgCumJetIntensity_      = 1.0f;
+    float cfgCumSprayHeightDeg_    = 0.0f;
+    float cfgCumSpraySideDeg_      = 0.0f;
+    float cfgCumSprayWidthDeg_     = 0.0f;
+    float cfgCumColorRed_          = 1.0f;
+    float cfgCumColorGreen_        = 1.0f;
+    float cfgCumColorBlue_         = 1.0f;
+    float cfgCumOpacity_           = 1.0f;
+    float cfgCumThickness_         = 1.0f;
+    float cfgCumViscosity_         = 1.0f;
     int   cfgCumSpurtCount_        = 0;
     float cfgCumDurationSec_       = 180.0f;
     bool  cfgEnableSweat_          = true;
@@ -5232,6 +5381,34 @@ private:
             }
         }
 
+        // User aim sliders: raise/lower, left/right (relative to the ground, not the body), and burst spread.
+        // Applied after the aim-assist, which would otherwise steer the stream straight back to its target.
+        constexpr float kDegToRad = phys::kPi / 180.0f;
+        const float widthTan = std::tan(std::clamp(cfgCumSprayWidthDeg_, 0.0f, 45.0f) * kDegToRad);
+        {
+            float upDeg   = cfgCumSprayHeightDeg_;
+            float sideDeg = cfgCumSpraySideDeg_;
+            if (widthTan > 0.0f) {
+                upDeg   += (nextRng01() * 2.0f - 1.0f) * cfgCumSprayWidthDeg_ * 0.35f;
+                sideDeg += (nextRng01() * 2.0f - 1.0f) * cfgCumSprayWidthDeg_;
+            }
+            if (upDeg != 0.0f || sideDeg != 0.0f) {
+                const float hLen = std::sqrt(dx * dx + dy * dy);
+                const float hx0  = (hLen > 1e-4f) ? dx / hLen : 0.0f;
+                const float hy0  = (hLen > 1e-4f) ? dy / hLen : 1.0f;
+                const float sa   = std::sin(sideDeg * kDegToRad);
+                const float ca   = std::cos(sideDeg * kDegToRad);
+                const float hx1  = hx0 * ca + hy0 * sa;  // positive side = to the right
+                const float hy1  = hy0 * ca - hx0 * sa;
+                const float e0   = std::asin(std::clamp(dz, -1.0f, 1.0f));
+                const float lim  = 85.0f * kDegToRad;
+                const float e1   = std::clamp(e0 + upDeg * kDegToRad, std::min(-lim, e0), std::max(lim, e0));
+                dx = hx1 * std::cos(e1);
+                dy = hy1 * std::cos(e1);
+                dz = std::sin(e1);
+            }
+        }
+
         // Orthonormal basis around urethra axis for tiny natural hydraulic cone jitter
         float ux = 0.0f, uy = 0.0f, uz = 1.0f;
         if (std::fabs(dz) > 0.92f) { ux = 1.0f; uy = 0.0f; uz = 0.0f; }
@@ -5295,7 +5472,7 @@ private:
             }
             const float u1 = nextRand01();
             const float u2 = nextRand01();
-            const float spread = (0.055f + 0.018f * std::min(jetInt, 2.0f)) * std::sqrt(u1);
+            const float spread = (0.055f + 0.018f * std::min(jetInt, 2.0f) + 0.35f * widthTan) * std::sqrt(u1);
             const float phi    = u2 * phys::kTau;
             const float sx     = std::cos(phi) * spread;
             const float sy     = std::sin(phi) * spread;
@@ -5331,6 +5508,25 @@ private:
                       "[OStimGTA] OCum 3D urethra stream: segs=%d sat=%d spd=%.2f jet=%.2f dir=(%.2f,%.2f,%.2f) aim=%s(%d,offR=%.3f,cos=%.2f,w=%.2f)",
                       streamSegs, satCount, baseSpd, jetInt, dx, dy, dz, aimTag, aimIdx, aimOffR, aimCos, aimW);
         outLogs.emplace_back(buf);
+    }
+
+    static void normalizeManual3(float v[3], float fx, float fy, float fz) {
+        const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (len > 1e-4f) { v[0] /= len; v[1] /= len; v[2] /= len; }
+        else             { v[0] = fx;   v[1] = fy;   v[2] = fz; }
+    }
+
+    void clearZoneLocked(PedPhysRecord& rec, phys::CumZone zone) {
+        const size_t zi = static_cast<size_t>(zone);
+        rec.cum.zones[zi]           = phys::CumZoneLayer{};
+        rec.cum.dirtyDecalApply[zi] = false;
+        for (size_t i = 0; i < rec.splats.size();) {
+            if (rec.splats[i].zone == zone) {
+                rec.splats.erase(rec.splats.begin() + static_cast<ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
     }
 
     void clearPedCumMemoryLocked(PedPhysRecord& rec) {

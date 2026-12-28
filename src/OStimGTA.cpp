@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0.6) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.8.0) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -54,6 +55,7 @@
 #include "json_mini.h"
 #include "ostim_graph.h"
 #include "ostim_alignment.h"
+#include "ostim_sequence.h"
 #include "ostim_furniture.h"
 #include "ostim_thread.h"
 #include "freecam.h"
@@ -178,6 +180,15 @@ static std::atomic<bool>            g_gamepadEnabledAtomic{true};
 static std::string                  g_gameDir;
 static std::string                  g_dllDir;
 static std::string                  g_alignPath;
+static seq::Player                  g_seqPlayer;
+static seq::Recorder                g_seqRecorder;
+static std::vector<seq::Sequence>   g_sequences;
+static int                          g_seqPlayingIdx = -1;
+static std::string                  g_seqDir;
+static std::string                  g_seqRecLastScene;
+static int                          g_seqRecLastClimaxTotal = 0;
+static bool                         g_seqRecManualClimax    = false;
+static std::shared_ptr<const std::vector<ui::SequenceEntryView>> g_seqViews;
 static bool                         g_engineReady            = false;
 static bool                         g_poseHookInstalled      = false;
 static bool                         g_poseHookChained        = false;
@@ -1634,6 +1645,10 @@ static ThreadCallbacks makeThreadCallbacks() {
         g_skelMgr.setActorSceneTransform(ped, offX, offY, offZ, yawRad);
     };
 
+    cb.onSetActorTilt = [](Ped ped, float fwdRad, float sideRad) {
+        g_skelMgr.setActorTilt(ped, fwdRad, sideRad);
+    };
+
     cb.onQuerySceneMinBodyZ = [](float& outMinZ) -> bool {
         return skel::querySceneMinBodyZ(outMinZ);
     };
@@ -2493,6 +2508,291 @@ static void getActiveCamHorizontalBasis(float& outRightX, float& outRightY,
 // ============================================================================
 //  UiCommand Dispatcher (runs exclusively on scriptMain fiber)
 // ============================================================================
+// ============================================================================
+//  Sequence packs (ostim_sequence.h)
+// ============================================================================
+struct SeqHost {
+    bool change(const std::string& id) {
+        const SceneNode* n = g_graph.findNode(id);
+        return n != nullptr && g_thread.changeNode(n);
+    }
+    void setSpeed(int idx) {
+        if (idx >= 0) g_thread.setSpeed(std::clamp(idx, 0, std::max(0, g_thread.speedCount() - 1)));
+    }
+    void setExcitement(int actorIdx, float pct) {
+        g_thread.setActorExcitement(actorIdx, pct);
+    }
+    void onEvent(const seq::StepEvent& ev) {
+        if (!g_thread.isActive()) return;
+        const auto& acts = g_thread.actors();
+        switch (ev.kind) {
+            case seq::EventKind::Climax: {
+                if (ev.flag) g_thread.triggerPullout(/*allowIdleFallback=*/false);
+                const int aIdx = (ev.actor >= 0 && ev.actor < static_cast<int>(acts.size())) ? ev.actor : 0;
+                g_thread.triggerClimax(aIdx);
+                break;
+            }
+            case seq::EventKind::SwapRoles:
+                if (g_thread.actorCount() >= 2) g_thread.swapActors(ev.value < 0 ? -1 : 1);
+                break;
+            case seq::EventKind::ToggleUndress:
+                g_manualUndressOverride = true;
+                g_thread.toggleAllUndress();
+                g_manualUndressOverride = false;
+                break;
+            case seq::EventKind::ClothSlot:
+                if (ev.actor >= 0 && ev.actor < static_cast<int>(acts.size()) &&
+                    ev.zone >= 0 && ev.zone < vsu::kClothSlotCount) {
+                    const auto& act = acts[static_cast<size_t>(ev.actor)];
+                    setPedClothSlotStripped(act.ped, static_cast<vsu::ClothSlot>(ev.zone), ev.flag,
+                                            g_cfg.applyAnatomy, &act.femaleApp, &act.maleApp);
+                }
+                break;
+            case seq::EventKind::UndressMask:
+                if (ev.actor >= 0 && ev.actor < static_cast<int>(acts.size())) {
+                    const auto& act = acts[static_cast<size_t>(ev.actor)];
+                    applyPedUndressMask(act.ped, static_cast<uint16_t>(ev.value & 0xFFFF),
+                                        g_cfg.applyAnatomy, &act.femaleApp, &act.maleApp);
+                }
+                break;
+            case seq::EventKind::FluidApply:
+                if (g_cfg.enableCumDecals &&
+                    ev.actor >= 0 && ev.actor < static_cast<int>(acts.size()) &&
+                    ev.zone >= 0 && ev.zone < static_cast<int>(phys::CumZone::COUNT)) {
+                    static constexpr int kHits[3] = {2, 4, 8};
+                    g_phys.applyManualMarks(acts[static_cast<size_t>(ev.actor)].ped, ev.actor,
+                                            static_cast<phys::CumZone>(ev.zone),
+                                            kHits[std::clamp(ev.value, 0, 2)]);
+                }
+                break;
+            case seq::EventKind::FluidClear:
+                if (ev.actor < 0) {
+                    for (const auto& a : acts) g_phys.clearManualPed(a.ped);
+                    g_phys.clearManualGround();
+                } else if (ev.actor < static_cast<int>(acts.size())) {
+                    const Ped target = acts[static_cast<size_t>(ev.actor)].ped;
+                    if (ev.zone < 0) g_phys.clearManualPed(target);
+                    else if (ev.zone < static_cast<int>(phys::CumZone::COUNT))
+                        g_phys.clearManualZone(target, static_cast<phys::CumZone>(ev.zone));
+                }
+                break;
+            case seq::EventKind::CleanActors:
+                for (size_t i = 0; i < acts.size(); ++i) {
+                    g_phys.cleanPed(acts[i].ped, /*resetInflation=*/true);
+                    skel::requestSoftMorphRecapture(static_cast<int>(i), 300ULL);
+                }
+                g_phys.cleanAllTracked(/*resetInflation=*/true);
+                break;
+            case seq::EventKind::FacialExpr:
+                if (ev.actor < 0) {
+                    g_photoMode.clearAllExprOverrides();
+                } else if (ev.value >= 0 && ev.value < static_cast<int>(photo_math::ManualExprPreset::COUNT)) {
+                    g_photoMode.setActorExpr(ev.actor, static_cast<photo_math::ManualExprPreset>(ev.value));
+                }
+                break;
+        }
+        g_viewDirty = true;
+    }
+    std::string currentId() const { return g_thread.currentNode() ? g_thread.currentNode()->id : std::string(); }
+    float       clipSec() const { return g_thread.sceneClipRealSec(); }
+    int         climaxTotal() const { return g_thread.totalClimaxCount(); }
+    bool        climaxing() const { return g_thread.anyClimaxing(); }
+};
+
+static bool seqRu() { return i18n::getLang() == i18n::Lang::RU; }
+
+static void stopSequence() {
+    g_seqPlayer.stop();
+    g_seqPlayingIdx = -1;
+}
+
+static void rebuildSequenceViews() {
+    auto views = std::make_shared<std::vector<ui::SequenceEntryView>>();
+    views->reserve(g_sequences.size());
+    for (const seq::Sequence& s : g_sequences) {
+        ui::SequenceEntryView e{};
+        e.name       = s.name;
+        e.pack       = s.pack;
+        e.furniture  = s.furniture;
+        e.actorCount = s.actorCount;
+        e.steps      = static_cast<int>(s.steps.size());
+        e.playable   = s.playable;
+        e.totalSec   = static_cast<int>(std::lround(s.totalSec));
+        e.loop       = s.loop;
+        e.editable   = !s.path.empty() && !s.multiInFile;
+        e.stepViews.reserve(s.steps.size());
+        for (const seq::Step& st : s.steps) {
+            ui::SequenceStepView sv{};
+            const SceneNode* n = g_graph.findNode(st.sceneId);
+            sv.sceneName   = (n && !n->displayName.empty()) ? n->displayName : st.sceneId;
+            sv.durationSec = st.durationSec;
+            sv.speed       = st.speed;
+            sv.untilClimax = st.untilClimax;
+            sv.eventCount  = static_cast<int>(st.events.size());
+            sv.playable    = st.playable;
+            for (const seq::StepEvent& ev : st.events) {
+                if (ev.kind == seq::EventKind::Climax) { sv.hasClimaxEv = true; break; }
+            }
+            e.eventCount += sv.eventCount;
+            e.stepViews.push_back(std::move(sv));
+        }
+        views->push_back(std::move(e));
+    }
+    g_seqViews = views;
+}
+
+static void resolveSingleSequence(seq::Sequence& s) {
+    seq::resolve(s, [](const std::string& id) {
+        seq::SceneInfo i{};
+        if (const SceneNode* n = g_graph.findNode(id); n != nullptr && n->hasAnimation) {
+            i.found      = true;
+            i.actorCount = n->actorCount();
+            i.clipSec    = n->lengthSec;
+            i.furniture  = strutil::canonicalFurniture(n->furnitureType);
+        }
+        return i;
+    });
+}
+
+static void reloadSequences() {
+    std::vector<std::string> bad;
+    std::vector<seq::Sequence> all = g_seqDir.empty() ? std::vector<seq::Sequence>{} : seq::loadAll(g_seqDir, &bad);
+    for (const std::string& f : bad) logf("Sequences: %s is not valid JSON, skipped", f.c_str());
+    size_t hidden = 0;
+    std::vector<seq::Sequence> keep;
+    for (seq::Sequence& s : all) {
+        resolveSingleSequence(s);
+        // The base game data ships about 40 dialogue sequences whose scenes are usually not installed: hide those
+        if (s.playable == 0 && s.pack.empty()) { ++hidden; continue; }
+        keep.push_back(std::move(s));
+    }
+    std::stable_sort(keep.begin(), keep.end(), [](const seq::Sequence& a, const seq::Sequence& b) {
+        const bool pa = !a.pack.empty(), pb = !b.pack.empty();
+        if (pa != pb) return pa;  // packs and recordings before the loose files of the base data
+        if (a.pack != b.pack) return a.pack < b.pack;
+        return strutil::toLower(a.name) < strutil::toLower(b.name);
+    });
+    // Keep the running sequence marked in the new list (-1 if its file was removed)
+    if (g_seqPlayingIdx >= 0) {
+        g_seqPlayingIdx = -1;
+        for (size_t i = 0; i < keep.size(); ++i) {
+            if (keep[i].path == g_seqPlayer.sequence().path && keep[i].name == g_seqPlayer.sequence().name) {
+                g_seqPlayingIdx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    g_sequences = std::move(keep);
+    rebuildSequenceViews();
+    logf("Sequences: %zu ready, %zu hidden (scenes not installed), %zu unreadable", g_sequences.size(), hidden, bad.size());
+}
+
+static void playSequence(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(g_sequences.size())) return;
+    const seq::Sequence s = g_sequences[static_cast<size_t>(idx)];
+    if (s.playable <= 0) return;
+    if (g_thread.isActive()) {
+        if (g_thread.actorCount() != s.actorCount) {
+            setBanner(seqRu() ? "Нужно актёров: " + std::to_string(s.actorCount)
+                              : "This sequence needs " + std::to_string(s.actorCount) + " actors", 3500ULL, true);
+            return;
+        }
+        if (!s.furniture.empty() && !strutil::furnitureMatches(s.furniture, g_thread.furniture().type)) {
+            setBanner(seqRu() ? "Для этой последовательности нужна мебель: " + s.furniture
+                              : "This sequence needs furniture: " + s.furniture, 3500ULL, true);
+            return;
+        }
+    } else {
+        const SceneNode* first = nullptr;
+        for (const seq::Step& st : s.steps) {
+            if (st.playable) { first = g_graph.findNode(st.sceneId); break; }
+        }
+        if (first == nullptr || !startMultiActorScene(first->actorCount(), first, g_cfg.npcSearchRadius) ||
+            !g_thread.isActive()) return;  // startMultiActorScene has shown the reason
+    }
+    if (g_thread.isAutoMode()) g_thread.toggleAutoMode();  // both would change poses
+    SeqHost h;
+    if (!g_seqPlayer.start(s, h)) {
+        stopSequence();
+        setBanner(seqRu() ? "Не удалось запустить последовательность" : "Could not start this sequence", 3500ULL, true);
+        return;
+    }
+    g_seqPlayingIdx = idx;
+    std::string msg = (seqRu() ? "Последовательность: " : "Sequence: ") + s.name;
+    const int missing = static_cast<int>(s.steps.size()) - s.playable;
+    if (missing > 0) msg += (seqRu() ? "  (пропущено шагов: " : "  (steps skipped: ") + std::to_string(missing) + ")";
+    setBanner(msg, 3000ULL, missing > 0);
+}
+
+// The player picked another pose or switched Auto-Mode on: do not pull them back to the sequence. (A pullout does not
+// pause it: that is how a step with "until": "climax" ends.)
+static void pauseSequenceForUser() {
+    if (!g_seqPlayer.active() || g_seqPlayer.paused()) return;
+    g_seqPlayer.pause();
+    setBanner(seqRu() ? "Последовательность на паузе" : "Sequence paused. Resume it in the Sequences menu", 3000ULL, false);
+}
+
+static void finishRecording() {
+    const std::vector<seq::Step> steps = g_seqRecorder.finish();
+    if (steps.empty()) {
+        setBanner(seqRu() ? "Записывать нечего" : "Nothing was recorded", 2500ULL, true);
+        return;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm t{};
+#if defined(OSTIM_PENGVIN)
+    localtime_r(&now, &t);
+#else
+    localtime_s(&t, &now);
+#endif
+    char name[64];
+    std::snprintf(name, sizeof(name), "Recorded %04d-%02d-%02d %02d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                  t.tm_hour, t.tm_min, t.tm_sec);
+    const std::string path = pjoin(pjoin(g_seqDir, "My Sequences"), (std::string(name) + ".json").c_str());
+    const bool ok = !g_seqDir.empty() && seq::save(path, name, steps);
+    logf("Sequences: recording with %zu steps -> %s (%s)", steps.size(), path.c_str(), ok ? "saved" : "FAILED");
+    if (ok) reloadSequences();
+    setBanner(ok ? (seqRu() ? "Сохранено: " : "Saved: ") + std::string(name)
+                 : std::string(seqRu() ? "Не удалось сохранить запись" : "Could not save the recording"), 4000ULL, true);
+}
+
+static void tickSequences(float dtSec) {
+    if (!g_thread.isActive()) {
+        if (g_seqPlayer.active()) { stopSequence(); g_viewDirty = true; }
+        if (g_seqRecorder.active()) { finishRecording(); g_viewDirty = true; }  // scene over: keep what was recorded
+        return;
+    }
+    if (g_thread.isPaused()) return;  // PhotoMode freeze
+    if (g_seqRecorder.active()) {
+        const SceneNode* n = g_thread.currentNode();
+        if (n != nullptr && !n->isTransition) g_seqRecLastScene = n->id;  // time in a transition belongs to the scene before it
+        std::vector<float> excVec;
+        const auto& acts = g_thread.actors();
+        excVec.reserve(acts.size());
+        for (const auto& a : acts) excVec.push_back(a.excitement);
+        g_seqRecorder.tick(dtSec, g_seqRecLastScene, g_thread.speedIndex(), excVec);
+        // Detect natural (auto) climax that wasn't already recorded by manual TRIGGER_PULLOUT
+        const int curClimaxTotal = g_thread.totalClimaxCount();
+        if (curClimaxTotal > g_seqRecLastClimaxTotal) {
+            if (!g_seqRecManualClimax) {
+                const int cIdx = g_thread.climaxingActorIndex();
+                g_seqRecorder.recordEvent(seq::EventKind::Climax, cIdx >= 0 ? cIdx : 0, -1, 0, /*pullout=*/false);
+            }
+            g_seqRecLastClimaxTotal = curClimaxTotal;
+        }
+        g_seqRecManualClimax = false;
+    }
+    if (g_seqPlayer.active()) {
+        SeqHost h;
+        const seq::Event ev = g_seqPlayer.tick(dtSec, h);
+        if (ev != seq::Event::None) g_viewDirty = true;
+        if (ev == seq::Event::Finished) {
+            stopSequence();
+            setBanner(seqRu() ? "Последовательность закончена" : "Sequence finished", 2500ULL, false);
+        }
+    }
+}
+
 static void processUiCommands() {
     std::vector<ui::UiCommand> cmds;
     g_ui.drainCommands(cmds);
@@ -2608,6 +2908,7 @@ static void processUiCommands() {
 
             case ui::UiCommandType::NAVIGATE_SCENE: {
                 if (!g_thread.isActive()) break;
+                pauseSequenceForUser();
                 bool navigated = false;
                 if (const SceneNode* navSrc = g_thread.navigationSourceNode()) {
                     const std::string want = strutil::toLower(cmd.strArg);
@@ -2634,6 +2935,7 @@ static void processUiCommands() {
                 if (!target || !target->hasAnimation) break;
                 if (g_thread.isActive()) {
                     if (target->actorCount() == g_thread.actorCount()) {
+                        pauseSequenceForUser();
                         g_thread.navigateTo(target);
                     } else {
                         char msg[128];
@@ -2662,6 +2964,7 @@ static void processUiCommands() {
                     g_manualUndressOverride = true;
                     g_thread.toggleAllUndress();
                     g_manualUndressOverride = false;
+                    if (g_seqRecorder.active()) g_seqRecorder.recordEvent(seq::EventKind::ToggleUndress);
                     for (const auto& a : g_thread.actors()) {
                         if (vicepeds::isCustomPed(a.ped)) {
                             const char* msg = (i18n::getLang() == i18n::Lang::RU)
@@ -2690,10 +2993,185 @@ static void processUiCommands() {
                 if (currentlyWorn) {
                     setPedClothSlotStripped(act.ped, slot, /*strip=*/true, g_cfg.applyAnatomy,
                                             &act.femaleApp, &act.maleApp);
+                    if (g_seqRecorder.active()) {
+                        g_seqRecorder.recordEvent(seq::EventKind::ClothSlot, cmd.intArg, cmd.intValue, 0, /*strip=*/true);
+                    }
                 } else if (currentlyStripped) {
                     setPedClothSlotStripped(act.ped, slot, /*strip=*/false, g_cfg.applyAnatomy,
                                             &act.femaleApp, &act.maleApp);
+                    if (g_seqRecorder.active()) {
+                        g_seqRecorder.recordEvent(seq::EventKind::ClothSlot, cmd.intArg, cmd.intValue, 0, /*strip=*/false);
+                    }
                 }
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_PLAY:
+                playSequence(cmd.intArg);
+                publishUiViewState();
+                g_viewDirty = false;
+                break;
+
+            case ui::UiCommandType::SEQ_PAUSE: {
+                if (!g_seqPlayer.active()) break;
+                if (g_seqPlayer.paused()) {
+                    if (g_thread.isAutoMode()) g_thread.toggleAutoMode();
+                    SeqHost h;
+                    g_seqPlayer.resume(h);
+                    if (!g_seqPlayer.active()) stopSequence();
+                } else {
+                    g_seqPlayer.pause();
+                }
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_SKIP: {
+                if (!g_seqPlayer.active()) break;
+                SeqHost h;
+                if (g_seqPlayer.skip(cmd.intArg, h) == seq::Event::Finished) {
+                    stopSequence();
+                    setBanner(seqRu() ? "Последовательность закончена" : "Sequence finished", 2500ULL, false);
+                }
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_STOP:
+                stopSequence();
+                g_viewDirty = true;
+                break;
+
+            case ui::UiCommandType::SEQ_LOOP:
+                g_seqPlayer.setLoop(!g_seqPlayer.loop());
+                g_viewDirty = true;
+                break;
+
+            case ui::UiCommandType::SEQ_DURATION_SCALE: {
+                const float next = (std::fabs(cmd.floatArg) < 1e-4f)
+                                       ? 1.0f
+                                       : std::round((g_seqPlayer.durationScale() + cmd.floatArg) * 4.0f) / 4.0f;
+                g_seqPlayer.setDurationScale(next);
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_RECORD:
+                if (g_seqRecorder.active()) {
+                    finishRecording();
+                } else if (g_thread.isActive()) {
+                    g_seqRecLastScene       = g_thread.currentNode() ? g_thread.currentNode()->id : std::string();
+                    g_seqRecLastClimaxTotal = g_thread.totalClimaxCount();
+                    g_seqRecManualClimax    = false;
+                    g_seqRecorder.start();
+                    setBanner(seqRu() ? "Запись: позы, скорость, возбуждение, события и кульминации"
+                                      : "Recording: poses, speed, arousal, events & climaxes",
+                              3000ULL, false);
+                }
+                g_viewDirty = true;
+                break;
+
+            case ui::UiCommandType::SEQ_RELOAD:
+                reloadSequences();
+                setBanner((seqRu() ? "Последовательностей: " : "Sequences found: ") + std::to_string(g_sequences.size()),
+                          2500ULL, false);
+                g_viewDirty = true;
+                break;
+
+            case ui::UiCommandType::SEQ_DELETE: {
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
+                const seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
+                if (s.path.empty() || s.multiInFile) break;
+                if (g_seqPlayingIdx == cmd.intArg) stopSequence();
+                std::error_code ec;
+                const bool ok = std::filesystem::remove(json_detail::utf8Path(s.path), ec);
+                logf("Sequences: delete %s (%s)", s.path.c_str(), ok ? "OK" : "FAILED");
+                reloadSequences();
+                setBanner(ok ? (seqRu() ? "Последовательность удалена" : "Sequence deleted")
+                             : (seqRu() ? "Не удалось удалить файл" : "Could not delete file"),
+                          2500ULL, !ok);
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_EDIT_LOOP: {
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
+                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
+                if (s.path.empty() || s.multiInFile) break;
+                s.loop = !s.loop;
+                if (g_seqPlayingIdx == cmd.intArg) g_seqPlayer.setLoop(s.loop);
+                seq::saveSequence(s);
+                rebuildSequenceViews();
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_EDIT_SCALE_ALL: {
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
+                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
+                if (s.path.empty() || s.multiInFile || !(cmd.floatArg > 0.1f)) break;
+                for (seq::Step& st : s.steps) {
+                    if (st.durationSec > 0.0f) {
+                        st.durationSec = std::clamp(std::round(st.durationSec * cmd.floatArg * 10.0f) / 10.0f, 0.5f, 3600.0f);
+                        for (seq::StepEvent& ev : st.events) {
+                            ev.atSec = std::clamp(ev.atSec * cmd.floatArg, 0.0f, st.durationSec);
+                        }
+                    }
+                }
+                resolveSingleSequence(s);
+                seq::saveSequence(s);
+                rebuildSequenceViews();
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_EDIT_STEP_DUR: {
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
+                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
+                if (s.path.empty() || s.multiInFile) break;
+                if (cmd.subArg < 0 || cmd.subArg >= static_cast<int>(s.steps.size())) break;
+                seq::Step& st = s.steps[static_cast<size_t>(cmd.subArg)];
+                const float oldDur = st.durationSec;
+                float newDur = std::round((oldDur + cmd.floatArg) * 10.0f) / 10.0f;
+                if (newDur < 0.0f) newDur = 0.0f;
+                newDur = std::min(newDur, 3600.0f);
+                st.durationSec = newDur;
+                if (oldDur > 0.1f && newDur > 0.1f) {
+                    const float ratio = newDur / oldDur;
+                    for (seq::StepEvent& ev : st.events) {
+                        ev.atSec = std::clamp(ev.atSec * ratio, 0.0f, newDur);
+                    }
+                }
+                resolveSingleSequence(s);
+                seq::saveSequence(s);
+                rebuildSequenceViews();
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_EDIT_STEP_CLIMAX: {
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
+                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
+                if (s.path.empty() || s.multiInFile) break;
+                if (cmd.subArg < 0 || cmd.subArg >= static_cast<int>(s.steps.size())) break;
+                s.steps[static_cast<size_t>(cmd.subArg)].untilClimax = !s.steps[static_cast<size_t>(cmd.subArg)].untilClimax;
+                resolveSingleSequence(s);
+                seq::saveSequence(s);
+                rebuildSequenceViews();
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_EDIT_STEP_DEL: {
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
+                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
+                if (s.path.empty() || s.multiInFile || s.steps.size() <= 1) break;
+                if (cmd.subArg < 0 || cmd.subArg >= static_cast<int>(s.steps.size())) break;
+                s.steps.erase(s.steps.begin() + cmd.subArg);
+                resolveSingleSequence(s);
+                seq::saveSequence(s);
+                rebuildSequenceViews();
                 g_viewDirty = true;
                 break;
             }
@@ -2709,6 +3187,9 @@ static void processUiCommands() {
                 const auto& pr  = allPresets[static_cast<size_t>(cmd.intValue)];
                 const auto& act = acts[static_cast<size_t>(cmd.intArg)];
                 applyPedUndressMask(act.ped, pr.stripMask, g_cfg.applyAnatomy, &act.femaleApp, &act.maleApp);
+                if (g_seqRecorder.active()) {
+                    g_seqRecorder.recordEvent(seq::EventKind::UndressMask, cmd.intArg, -1, static_cast<int>(pr.stripMask));
+                }
                 char msg[192];
                 std::snprintf(msg, sizeof(msg), ru ? "Пресет применён: %s" : "Undress preset applied: %s",
                               pr.name.c_str());
@@ -2773,14 +3254,60 @@ static void processUiCommands() {
                 }
                 g_phys.cleanPed(nat::playerPedId(), /*resetInflation=*/true);
                 g_phys.cleanAllTracked(/*resetInflation=*/true);
+                if (g_seqRecorder.active()) g_seqRecorder.recordEvent(seq::EventKind::CleanActors);
                 setBanner(i18n::tr(i18n::Str::MsgActorsCleaned), 3000ULL, false);
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::FLUID_APPLY: {
+                static_assert(static_cast<int>(phys::CumZone::Face) == 0 &&
+                              static_cast<int>(phys::CumZone::Buttocks) == 13 &&
+                              static_cast<int>(phys::CumZone::RightArm) == 19 &&
+                              static_cast<int>(phys::CumZone::COUNT) == 20,
+                              "ui::kFluidAreas zone IDs must stay in sync with phys::CumZone");
+                if (!g_thread.isActive()) break;
+                if (!g_cfg.enableCumDecals) {
+                    const bool ru = (i18n::getLang() == i18n::Lang::RU);
+                    setBanner(ru ? "Декали OCum отключены в Настройках"
+                                 : "OCum decals are disabled in Settings", 3000ULL, true);
+                    break;
+                }
+                const auto& acts = g_thread.actors();
+                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(acts.size())) break;
+                static constexpr int kHits[3] = {2, 4, 8};
+                g_phys.applyManualMarks(acts[static_cast<size_t>(cmd.intArg)].ped, cmd.intArg,
+                                        static_cast<phys::CumZone>(cmd.intValue),
+                                        kHits[std::clamp(cmd.subArg, 0, 2)]);
+                if (g_seqRecorder.active()) {
+                    g_seqRecorder.recordEvent(seq::EventKind::FluidApply, cmd.intArg, cmd.intValue, std::clamp(cmd.subArg, 0, 2));
+                }
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::FLUID_CLEAR: {
+                if (!g_thread.isActive()) break;
+                const auto& acts = g_thread.actors();
+                if (cmd.intArg < 0) {
+                    for (const auto& a : acts) g_phys.clearManualPed(a.ped);
+                    g_phys.clearManualGround();
+                    if (g_seqRecorder.active()) g_seqRecorder.recordEvent(seq::EventKind::FluidClear, -1, -1);
+                } else if (cmd.intArg < static_cast<int>(acts.size())) {
+                    const Ped target = acts[static_cast<size_t>(cmd.intArg)].ped;
+                    if (cmd.intValue < 0) g_phys.clearManualPed(target);
+                    else g_phys.clearManualZone(target, static_cast<phys::CumZone>(cmd.intValue));
+                    if (g_seqRecorder.active()) g_seqRecorder.recordEvent(seq::EventKind::FluidClear, cmd.intArg, cmd.intValue);
+                }
                 g_viewDirty = true;
                 break;
             }
 
             case ui::UiCommandType::SWAP_ROLES:
                 if (g_thread.isActive() && g_thread.actorCount() >= 2) {
-                    g_thread.swapActors(cmd.intValue < 0 ? -1 : 1);
+                    const int swapDelta = cmd.intValue < 0 ? -1 : 1;
+                    g_thread.swapActors(swapDelta);
+                    if (g_seqRecorder.active()) g_seqRecorder.recordEvent(seq::EventKind::SwapRoles, 0, -1, swapDelta);
                     const ThreadSnapshot snap = g_thread.getSnapshot();
                     std::string order;
                     for (size_t i = 0; i < snap.actors.size(); ++i) {
@@ -2875,6 +3402,7 @@ static void processUiCommands() {
 
             case ui::UiCommandType::TOGGLE_AUTOMODE:
                 if (g_thread.isActive()) {
+                    pauseSequenceForUser();
                     g_thread.toggleAutoMode();
                     g_viewDirty = true;
                 }
@@ -2886,6 +3414,10 @@ static void processUiCommands() {
                     // AND still trigger climax so OCum/OInflation/audio/archive climax events fire.
                     g_thread.triggerPullout(/*allowIdleFallback=*/false);
                     g_thread.triggerClimax(0);
+                    if (g_seqRecorder.active()) {
+                        g_seqRecorder.recordEvent(seq::EventKind::Climax, 0, -1, 0, /*pullout=*/true);
+                        g_seqRecManualClimax = true;
+                    }
                     g_viewDirty = true;
                 }
                 break;
@@ -2939,6 +3471,8 @@ static void processUiCommands() {
                         a.sosBendOffset = std::clamp(a.sosBendOffset + step, -10 - baseBend, 9 - baseBend);
                         break;
                     }
+                    case 6: a.tiltFwdDeg  = std::clamp(a.tiltFwdDeg  + cmd.floatArg, -90.0f, 90.0f); break;
+                    case 7: a.tiltSideDeg = std::clamp(a.tiltSideDeg + cmd.floatArg, -90.0f, 90.0f); break;
                     default: break;
                 }
                 g_thread.applyAlignment(slot, a);
@@ -2960,6 +3494,49 @@ static void processUiCommands() {
                     g_thread.applyAlignment(cmd.intArg, ActorAlign{});
                 }
                 setBanner(i18n::tr(i18n::Str::MsgAlignReset), 2000ULL, false);
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::ALIGN_COPY_STAGES: {
+                if (!g_thread.isActive() || !g_thread.currentNode()) break;
+                const std::string combo   = g_thread.comboKey();
+                const std::string sceneId = g_thread.currentNode()->id;
+                const bool ru   = (i18n::getLang() == i18n::Lang::RU);
+                const int  from = (cmd.intArg < 0) ? 0 : cmd.intArg;
+                const int  to   = (cmd.intArg < 0) ? g_thread.actorCount() - 1 : cmd.intArg;
+                if (to >= g_thread.actorCount()) break;
+                const std::vector<std::string> stages = g_graph.stageSiblings(sceneId);
+                if (stages.empty()) {
+                    setBanner(ru ? "У этой анимации нет других стадий" : "This animation has no other stages", 3000ULL, true);
+                    break;
+                }
+                // Overwriting positions that were set by hand needs a second Enter within 5 s
+                int own = 0;
+                for (const std::string& s : stages) {
+                    for (int i = from; i <= to; ++i) {
+                        const ActorAlign have = g_alignDB.get(combo, s, i);
+                        if (!have.isDefault() && !have.sameAs(g_alignDB.get(combo, sceneId, i))) { ++own; break; }
+                    }
+                }
+                static std::string s_confirmKey;
+                static ULONGLONG   s_confirmUntil = 0ULL;
+                const std::string  key   = combo + "|" + sceneId + "|" + std::to_string(cmd.intArg);
+                const ULONGLONG    nowMs = GetTickCount64();
+                if (own > 0 && (s_confirmKey != key || nowMs > s_confirmUntil)) {
+                    s_confirmKey   = key;
+                    s_confirmUntil = nowMs + 5000ULL;
+                    setBanner(ru ? "Стадий со своей позицией: " + std::to_string(own) + ". Нажмите ещё раз, чтобы заменить"
+                                 : std::to_string(own) + " stage(s) have their own position. Press again to replace", 5000ULL, true);
+                    break;
+                }
+                s_confirmKey.clear();
+                for (int i = from; i <= to; ++i) {
+                    const ActorAlign a = g_alignDB.get(combo, sceneId, i);
+                    for (const std::string& s : stages) g_alignDB.set(combo, s, i, a);
+                }
+                setBanner(ru ? "Скопировано в стадии: " + std::to_string(stages.size()) + ". Не забудьте сохранить"
+                             : "Copied to " + std::to_string(stages.size()) + " other stage(s). Remember to save", 3500ULL, true);
                 g_viewDirty = true;
                 break;
             }
@@ -3036,6 +3613,15 @@ static void processUiCommands() {
                 g_cfg.enableCumDecals             = p.enableCumDecals;
                 g_cfg.cumStrength                 = std::clamp(p.cumStrength, 0.0f, 2.0f);
                 g_cfg.cumJetIntensity             = std::clamp(p.cumJetIntensity, 0.2f, 2.5f);
+                g_cfg.cumSprayHeightDeg           = std::clamp(p.cumSprayHeightDeg, -60.0f, 60.0f);
+                g_cfg.cumSpraySideDeg             = std::clamp(p.cumSpraySideDeg, -60.0f, 60.0f);
+                g_cfg.cumSprayWidthDeg            = std::clamp(p.cumSprayWidthDeg, 0.0f, 45.0f);
+                g_cfg.cumColorRed                 = std::clamp(p.cumColorRed, 0.0f, 1.5f);
+                g_cfg.cumColorGreen               = std::clamp(p.cumColorGreen, 0.0f, 1.5f);
+                g_cfg.cumColorBlue                = std::clamp(p.cumColorBlue, 0.0f, 1.5f);
+                g_cfg.cumOpacity                  = std::clamp(p.cumOpacity, 0.1f, 3.0f);
+                g_cfg.cumThickness                = std::clamp(p.cumThickness, 0.2f, 3.0f);
+                g_cfg.cumViscosity                = std::clamp(p.cumViscosity, 0.25f, 4.0f);
                 g_cfg.cumSpurtCount               = std::clamp(p.cumSpurtCount, 0, 15);
                 g_cfg.cumDurationSec              = std::clamp(p.cumDurationSec, 30.0f, 600.0f);
                 g_cfg.enableSweat                 = p.enableSweat;
@@ -3047,8 +3633,8 @@ static void processUiCommands() {
                 g_cfg.inflationDurationSec        = std::clamp(p.inflationDurationSec, 20.0f, 600.0f);
 
                 // Excitement
-                g_cfg.maleExcitementMult          = std::clamp(p.maleExcitementMult, 0.1f, 5.0f);
-                g_cfg.femaleExcitementMult        = std::clamp(p.femaleExcitementMult, 0.1f, 5.0f);
+                g_cfg.maleExcitementMult          = std::clamp(p.maleExcitementMult, 0.0f, 5.0f);
+                g_cfg.femaleExcitementMult        = std::clamp(p.femaleExcitementMult, 0.0f, 5.0f);
                 g_cfg.excitementDecayRate         = std::clamp(p.excitementDecayRate, 0.0f, 5.0f);
                 g_cfg.postOrgasmExcitement        = std::clamp(p.postOrgasmExcitement, 0.0f, 80.0f);
                 g_cfg.climaxDurationSec           = std::clamp(p.climaxDurationSec, 1.0f, 20.0f);
@@ -3889,8 +4475,13 @@ static void processUiCommands() {
             case ui::UiCommandType::PHOTO_SET_FACIAL: {
                 if (cmd.subArg == -99) {
                     g_photoMode.clearAllExprOverrides();
+                    if (g_seqRecorder.active()) g_seqRecorder.recordEvent(seq::EventKind::FacialExpr, -1, -1, 0);
                 } else {
                     g_photoMode.stepActorExpr(cmd.intArg, cmd.subArg);
+                    if (g_seqRecorder.active()) {
+                        g_seqRecorder.recordEvent(seq::EventKind::FacialExpr, cmd.intArg, -1,
+                                                  static_cast<int>(g_photoMode.actorExpr(cmd.intArg)));
+                    }
                 }
                 g_viewDirty = true;
                 break;
@@ -4021,6 +4612,17 @@ static void processUiCommands() {
 static void publishUiViewState() {
     ui::UiViewState v{};
     v.dataDir          = g_cfg.dataDir;
+    v.sequences        = g_seqViews;
+    v.seqPlayingIdx    = g_seqPlayer.active() ? g_seqPlayingIdx : -1;
+    v.seqStep          = g_seqPlayer.step() + 1;
+    v.seqStepCount     = g_seqPlayer.active() ? static_cast<int>(g_seqPlayer.sequence().steps.size()) : 0;
+    v.seqPaused        = g_seqPlayer.paused();
+    v.seqLoop          = g_seqPlayer.active() && g_seqPlayer.loop();
+    v.seqRecording     = g_seqRecorder.active();
+    v.seqRecSteps      = g_seqRecorder.steps();
+    v.seqRecEvents     = g_seqRecorder.eventCount();
+    v.seqRecSec        = static_cast<int>(g_seqRecorder.totalSec());
+    v.seqDurationScale = g_seqPlayer.durationScale();
     v.engineReady      = g_engineReady;
     v.poseHookActive   = g_poseHookInstalled;
     v.loadedSceneCount = static_cast<int>(g_graph.playableSceneCount());
@@ -4185,6 +4787,8 @@ static void publishUiViewState() {
             av.offsetZ  = as.align.z;
             av.rotation = as.align.rotDeg;
             av.scale    = as.align.scale;
+            av.tiltFwd  = as.align.tiltFwdDeg;
+            av.tiltSide = as.align.tiltSideDeg;
             av.sosBend  = as.effectiveSosBend;
             v.alignSlots.push_back(std::move(av));
         }
@@ -4251,7 +4855,9 @@ static void pollNavAutoRepeat() {
     }
     // Key released (or we missed the key-up edge): stop repeating.
     const DWORD pollVk = g_navRepeatRawKey.load(std::memory_order_relaxed);
-    if ((GetAsyncKeyState(static_cast<int>(pollVk ? pollVk : rk)) & 0x8000) == 0) {
+    const bool rawDown = (pollVk != 0) && ((GetAsyncKeyState(static_cast<int>(pollVk)) & 0x8000) != 0);
+    const bool keyDown = (rk != 0) && ((GetAsyncKeyState(static_cast<int>(rk)) & 0x8000) != 0);
+    if (!rawDown && !keyDown) {
         g_navRepeatKey.store(0, std::memory_order_relaxed);
         g_navRepeatRawKey.store(0, std::memory_order_relaxed);
         return;
@@ -4451,9 +5057,10 @@ static void onKey(DWORD key, WORD /*repeats*/, BYTE scanCode, BOOL isExtended,
             return;  // swallow all keys while capturing a bind
         }
 
-        // 2b. OS auto-repeat of a nav key: swallow it; we generate our own accelerated repeat.
+        // 2b. OS auto-repeat of a nav key: swallow it ONLY while pollNavAutoRepeat() is already driving this key.
+        // If g_navRepeatKey was cleared or never armed, let this press through and arm auto-repeat so holding works reliably.
         const bool navRepeatable = isRepeatableNavKey(key);
-        if (navRepeatable && wasDownBefore) return;
+        if (navRepeatable && wasDownBefore && g_navRepeatKey.load(std::memory_order_relaxed) == key) return;
 
         if (g_ui.handleMenuKey(key, false)) {
             if (navRepeatable) {
@@ -4634,12 +5241,20 @@ static void tickGamepad(uint64_t nowMs) {
     }
     const bool inCloseGrace = (!menuOpen && s_menuCloseBlockUntilMs != 0 && nowMs < s_menuCloseBlockUntilMs);
 
-    if (menuOpen || inCloseGrace) {
+    const bool blockFullKeyboard = (menuOpen && (g_ui.isTextInputActive() || g_ui.rebindCaptureIndex() >= 0)) ||
+                                   (inScene && g_freeCam.isActive());
+    if (blockFullKeyboard) {
         g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
         nat::disableAllControlActions(0);
-    } else if (inScene && g_freeCam.isActive()) {
-        g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
-        nat::disableAllControlActions(0);
+    } else if (menuOpen || inCloseGrace) {
+        // Keep keyboard movement keys (WASD, sprint, jump, driving) free while browsing OStim menus;
+        // only block pad-nav (phone/radar/HUD) + conflicting combat/interact actions (or full pad if a controller is connected).
+        g_gamepad.blockViceHookInput(2u);  // VH_BLOCK_PAD_NAV only (do NOT set VH_BLOCK_KEYBOARD!)
+        if (gf.connected) {
+            nat::disableAllControlActions(0);
+        } else {
+            nat::disableMenuNavConflictActions(0);
+        }
     }
 
     if (!gf.connected) {
@@ -5113,6 +5728,10 @@ static void scriptMainImpl() {
     }
 
     // 6. Load persistent per-(combo, scene, actor) alignment database & appearance presets
+    if (!g_cfg.dataDir.empty()) {
+        g_seqDir = pjoin(g_cfg.dataDir, "data/sequences");
+        reloadSequences();
+    }
     g_alignPath = (!g_cfg.dataDir.empty() ? pjoin(g_cfg.dataDir, "alignment.json")
                                           : pjoin(g_dllDir, "OStimGTA_alignment.json"));
     g_alignDB.load(g_alignPath);
@@ -5148,7 +5767,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.7.0.6 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.8.0 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),
@@ -5356,6 +5975,7 @@ static void scriptMainImpl() {
                 nat::triggerCinematicCamExit();
             }
             g_thread.tick(dtSec);
+            tickSequences(dtSec);
             g_audio.tick();
             if (!g_thread.isActive()) {
                 // Scene stopped internally (e.g., an actor died/despawned)
@@ -5370,6 +5990,8 @@ static void scriptMainImpl() {
                 }
             }
         }
+
+        if (!g_thread.isActive() && (g_seqPlayer.active() || g_seqRecorder.active())) tickSequences(0.0f);
 
         extapi_engine::publish(nowMs);
 

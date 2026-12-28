@@ -1264,6 +1264,70 @@ inline bool disableControlAction(int padIndex, int control, bool disableRelated 
     return disableControlActionHash(padIndex, static_cast<uint32_t>(control), disableRelated);
 }
 
+inline bool disableMenuNavConflictActions(int padIndex = 0) {
+    // Suppress ONLY actions that conflict with OStim menu navigation (DPAD_UP phone, DPAD_DOWN HUD/radar/wheel,
+    // Enter/Space/Backspace melee/interact/weapon wheel), while keeping player movement (WASD, sprint, jump,
+    // vehicle driving) completely free when the user isn't in FreeCam or text-input mode.
+    static const uint64_t hOne = phys_nat_detail::resolveOne(nid::DISABLE_CONTROL_ACTION_VI,
+                                                             nid::DISABLE_CONTROL_ACTION_V);
+    if (!hOne) return false;
+
+    static const uint64_t hExcl = nativeExists(nid::SET_INPUT_EXCLUSIVE_VI) ? nid::SET_INPUT_EXCLUSIVE_VI : 0ull;
+    if (hExcl) {
+        vh::invoke<void>(hExcl, padIndex, 0x0DC15ADDu);  // INPUT_SCRIPT_PAD_UP
+        vh::invoke<void>(hExcl, padIndex, 0xB1DA5574u);  // INPUT_SCRIPT_PAD_DOWN
+    }
+
+    static constexpr uint32_t kDisableRelatedActions[] = {
+        0x4CF871D0u, // INPUT_PHONE (DPAD_UP; matches VISE phone_comms.luau)
+        0xCF8A4ECAu, // INPUT_REVEAL_HUD (verified 1.0.2.1 DPAD_DOWN HUD/radar/markers reveal!)
+        0x0F39B3D4u, // INPUT_SELECT_RADAR_MODE (DPAD_DOWN)
+        0x548B5C3Fu, // 1.0.2.1 radar/HUD group (adjacent to INPUT_SELECT_RADAR_MODE)
+        0x5FEF1B6Du, // 1.0.2.1 radar/HUD group (adjacent to INPUT_EXPAND_RADAR)
+        0xCF0B11DEu, // INPUT_EXPAND_RADAR (verified 1.0.2.1)
+        0x51AA7A35u, // 1.0.2.1 radar/HUD group (adjacent to INPUT_EXPAND_RADAR)
+        0x462CDB2Cu, // 1.0.2.1 radar/HUD group
+        0x972F8D1Eu, // INPUT_CHARACTER_WHEEL (DPAD_DOWN hold)
+        0xE8342FF2u, // INPUT_MULTIPLAYER_INFO (DPAD_DOWN)
+        0x5E2D66CDu, // 1.0.2.1 multiplayer/HUD info group
+        0x1F65AE1Cu, // 1.0.2.1 multiplayer/HUD info group
+        0x580C4473u, // INPUT_HUD_SPECIAL (DPAD_DOWN)
+        0x4403F97Fu, // INPUT_GAME_MENU_DOWN (verified 1.0.2.1 DPAD_DOWN)
+        0xB1DA5574u, // INPUT_SCRIPT_PAD_DOWN (verified 1.0.2.1 DPAD_DOWN)
+        0x05CA7C52u, // INPUT_FRONTEND_DOWN (verified 1.0.2.1 DPAD_DOWN)
+    };
+    for (uint32_t actionHash : kDisableRelatedActions) {
+        vh::invoke<void>(hOne, padIndex, actionHash, TRUE);
+        if (padIndex == 0) {
+            vh::invoke<void>(hOne, 2, actionHash, TRUE);
+        }
+    }
+
+    static constexpr uint32_t kMenuConflictActions[] = {
+        0xAC4BD4F1u, // wheel menu
+        0x07CE1E61u, // attack
+        0xF84FA74Fu, // aim
+        0xB2F377E8u, // melee
+        0x7DCA9C75u, // talk
+        0xB73BCA77u, // context
+        0xF19BE385u, // context secondary
+        0x9469BE68u, // draw weapon
+        0xD0842EDFu, // next weapon
+        0xF78D7337u, // previous weapon
+        0xF8982F00u, // lock-on
+        0xF63A17F9u, 0x26A18F47u, 0x09A92B8Bu, // lock-on options
+        0xF6BB7378u, 0x424BD2D2u, // interact
+        0x22E0F7E7u, 0x9785CE13u, // radio
+        0x889A626Fu, // vehicle weapon
+        0xF4330038u, 0xD7CAFCEFu, // vehicle attack / aim
+        0x4915AC0Au,              // vehicle radio wheel
+    };
+    for (uint32_t actionHash : kMenuConflictActions) {
+        vh::invoke<void>(hOne, padIndex, actionHash, FALSE);
+    }
+    return true;
+}
+
 inline bool disableAllControlActions(int padIndex = 0) {
     static const uint64_t hAll = phys_nat_detail::resolveOne(nid::DISABLE_ALL_CONTROL_ACTIONS_VI,
                                                              nid::DISABLE_ALL_CONTROL_ACTIONS_V);

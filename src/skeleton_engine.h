@@ -1978,6 +1978,8 @@ struct ActorPoseSlot {
     // Scene-local offset & yaw relative to sceneOrigin/sceneRad (actor.offset + live Alignment Editor)
     float     sceneLocalOff[3]   = {0.0f, 0.0f, 0.0f};
     float     sceneLocalYawRad   = 0.0f;
+    float     tiltQ[4]           = {0.0f, 0.0f, 0.0f, 1.0f};  // user whole-body tilt about the hips (character space)
+    bool      hasTilt            = false;
 
     // Baked contacts of the active scene/speed (immortal data, see contact_tracks.h) and this actor's slot in it;
     // prev* belong to prevClip and fade out with it
@@ -3987,6 +3989,28 @@ __declspec(noinline) inline void blendPrevClipPose(const ActorPoseSlot& actor, f
     }
 }
 
+// Leans the whole sampled pose about the hip centre (rootPos). Every slot delta is a character-space rotation, so one
+// left multiplication turns the complete body rigidly; contact and foot IK read the same tilted pose.
+template <typename PoseT>
+inline void applyActorTilt(const ActorPoseSlot& actor, PoseT& pose) {
+    if (!actor.hasTilt) return;
+    auto turn = [&](float q[4]) {
+        float r[4];
+        math::qmul(actor.tiltQ, q, r);
+        qmath::normalize(r);
+        std::memcpy(q, r, 16);
+    };
+    turn(pose.rootRotDelta);
+    for (uint32_t s = 0; s < PoseT::kSlotCount; ++s) {
+        if (pose.hasSlot[s]) turn(pose.qDelta[s]);
+    }
+    if (pose.hasSpine0Off) {
+        float r[3];
+        math::qrot(actor.tiltQ, pose.spine0Off, r);
+        std::memcpy(pose.spine0Off, r, 12);
+    }
+}
+
 template <typename PoseT>
 inline void sampleActorPoseInto(const ActorPoseSlot& actor, double nowSec, PoseT& pose) {
     if (!actor.clip) return;
@@ -4001,6 +4025,7 @@ inline void sampleActorPoseInto(const ActorPoseSlot& actor, double nowSec, PoseT
             blendPrevClipPose(actor, alpha, pose);
         }
     }
+    applyActorTilt(actor, pose);
 }
 
 inline void sampleActorPoseAt(const ActorPoseSlot& actor, double nowSec, SampledPose& pose) {
@@ -8158,6 +8183,9 @@ public:
         const float savedSceneOffY     = samePed ? ma.pose.sceneLocalOff[1] : 0.0f;
         const float savedSceneOffZ     = samePed ? ma.pose.sceneLocalOff[2] : 0.0f;
         const float savedSceneYawRad   = samePed ? ma.pose.sceneLocalYawRad : 0.0f;
+        float       savedTiltQ[4]      = {0.0f, 0.0f, 0.0f, 1.0f};
+        const bool  savedHasTilt       = samePed && ma.pose.hasTilt;
+        if (savedHasTilt) std::memcpy(savedTiltQ, ma.pose.tiltQ, 16);
         const int   savedSosBend       = samePed ? ma.pose.penis.sosBend : 0;
         const bool  savedIsMale        = samePed ? ma.pose.penis.isMale : false;
         const contacts::Track* const oldTrack     = samePed ? ma.pose.contactTrack : nullptr;
@@ -8185,6 +8213,8 @@ public:
                 ma.pose.sceneLocalOff[1] = savedSceneOffY;
                 ma.pose.sceneLocalOff[2] = savedSceneOffZ;
                 ma.pose.sceneLocalYawRad = savedSceneYawRad;
+                ma.pose.hasTilt          = savedHasTilt;
+                std::memcpy(ma.pose.tiltQ, savedTiltQ, 16);
                 ma.pose.penis.sosBend    = savedSosBend;
                 ma.pose.penis.isMale     = savedIsMale;
             }
@@ -8461,6 +8491,30 @@ public:
         publishAll();
     }
 
+    // User tilt: fwd leans the upper body towards +Y, side towards +X (character space), both about the hips.
+    void setActorTilt(Ped ped, float fwdRad, float sideRad) {
+        const int idx = findByPed(ped);
+        if (idx < 0 || !slots_[idx].occupied) return;
+        if (!std::isfinite(fwdRad) || !std::isfinite(sideRad)) return;
+        ActorPoseSlot& p = slots_[idx].pose;
+        // One rotation about a horizontal axis: up x lean direction, so both sliders combine without twisting.
+        const float ang  = std::min(std::sqrt(fwdRad * fwdRad + sideRad * sideRad), 2.3561945f);
+        const bool  tilt = ang > 1e-5f;
+        float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        if (tilt) {
+            const float len = std::sqrt(fwdRad * fwdRad + sideRad * sideRad);
+            const float s   = std::sin(0.5f * ang);
+            q[0] = -fwdRad / len * s;
+            q[1] =  sideRad / len * s;
+            q[3] = std::cos(0.5f * ang);
+        }
+        if (p.hasTilt == tilt && std::memcmp(p.tiltQ, q, 16) == 0) return;
+        std::memcpy(p.tiltQ, q, 16);
+        p.hasTilt = tilt;
+        recomputeEntityRootMean(slots_[idx]);
+        publishAll();
+    }
+
     void setActorSosBend(Ped ped, int sosBend) {
         const int idx = findByPed(ped);
         if (idx < 0 || !slots_[idx].occupied) return;
@@ -8504,6 +8558,9 @@ public:
                 const float              sceneOff1        = ma.pose.sceneLocalOff[1];
                 const float              sceneOff2        = ma.pose.sceneLocalOff[2];
                 const float              sceneYaw         = ma.pose.sceneLocalYawRad;
+                const bool               hasTilt          = ma.pose.hasTilt;
+                float                    tiltQ[4];
+                std::memcpy(tiltQ, ma.pose.tiltQ, 16);
                 const bool               useEntityRootPos = ma.pose.useEntityRootPos;
                 const int                sosBend          = ma.pose.penis.sosBend;
                 const bool               isMale           = ma.pose.penis.isMale;
@@ -8535,6 +8592,8 @@ public:
                 scratchPose_.sceneLocalOff[1] = sceneOff1;
                 scratchPose_.sceneLocalOff[2] = sceneOff2;
                 scratchPose_.sceneLocalYawRad = sceneYaw;
+                scratchPose_.hasTilt          = hasTilt;
+                std::memcpy(scratchPose_.tiltQ, tiltQ, 16);
                 scratchPose_.useEntityRootPos = useEntityRootPos;
                 scratchPose_.penis.sosBend    = sosBend;
                 scratchPose_.penis.isMale     = isMale;
@@ -8846,6 +8905,11 @@ private:
             const float* rp = &ma.clip->rootPos[static_cast<size_t>(f) * 3];
             const float* rr = &ma.clip->rootRotDelta[static_cast<size_t>(f) * 4];
             float tp[3];
+            float rrTilt[4];
+            if (ma.pose.hasTilt) {
+                math::qmul(ma.pose.tiltQ, rr, rrTilt);
+                rr = rrTilt;
+            }
             computeTargetPelvChar(ma.pose, rp, rr, tp);
             sx += tp[0];
             sy += tp[1];

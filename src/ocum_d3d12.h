@@ -507,8 +507,10 @@ public:
 
         if (!processTerminating) {
             releaseGpuResources();
-            if (vsBlob_)      { vsBlob_->Release();      vsBlob_ = nullptr; }
-            if (psBlob_)      { psBlob_->Release();      psBlob_ = nullptr; }
+            if (vsDropBlob_)  { vsDropBlob_->Release();  vsDropBlob_  = nullptr; }
+            if (psDropBlob_)  { psDropBlob_->Release();  psDropBlob_  = nullptr; }
+            if (vsDecalBlob_) { vsDecalBlob_->Release(); vsDecalBlob_ = nullptr; }
+            if (psDecalBlob_) { psDecalBlob_->Release(); psDecalBlob_ = nullptr; }
             if (vsSweatBlob_) { vsSweatBlob_->Release(); vsSweatBlob_ = nullptr; }
             if (psSweatBlob_) { psSweatBlob_->Release(); psSweatBlob_ = nullptr; }
         }
@@ -2096,73 +2098,74 @@ private:
 
     void compileShadersAsync() {
         const std::string hlslSrc = getFluidHlslV4Source();
-        ID3DBlob* vs = nullptr;
-        ID3DBlob* ps = nullptr;
-        ID3DBlob* vsSw = nullptr;
-        ID3DBlob* psSw = nullptr;
-        ID3DBlob* err = nullptr;
+        ID3DBlob* vsDrp = nullptr;
+        ID3DBlob* psDrp = nullptr;
+        ID3DBlob* vsDec = nullptr;
+        ID3DBlob* psDec = nullptr;
+        ID3DBlob* vsSw  = nullptr;
+        ID3DBlob* psSw  = nullptr;
+        ID3DBlob* err   = nullptr;
 
-        HRESULT hrVS = fnD3DCompile_(hlslSrc.c_str(), hlslSrc.size(), "ocum_fluid_v7.hlsl",
-                                     nullptr, nullptr, "VSMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                                     &vs, &err);
-        if (FAILED(hrVS)) {
-            if (err) {
-                log(static_cast<const char*>(err->GetBufferPointer()));
-                err->Release();
-            }
-            shadersFailed_.store(true, std::memory_order_release);
-            return;
-        }
-        if (err) { err->Release(); err = nullptr; }
-
-        HRESULT hrPS = fnD3DCompile_(hlslSrc.c_str(), hlslSrc.size(), "ocum_fluid_v7.hlsl",
-                                     nullptr, nullptr, "PSMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, 0,
-                                     &ps, &err);
-        if (FAILED(hrPS)) {
-            if (err) {
-                log(static_cast<const char*>(err->GetBufferPointer()));
-                err->Release();
-            }
-            if (vs) vs->Release();
-            shadersFailed_.store(true, std::memory_order_release);
-            return;
-        }
-        if (err) { err->Release(); err = nullptr; }
-
-        // Compile lightweight OSweat v2.0 shaders (VSSweatMain + PSSweatMain) right alongside OCum
-        HRESULT hrVSSw = fnD3DCompile_(hlslSrc.c_str(), hlslSrc.size(), "ocum_fluid_v7.hlsl",
-                                       nullptr, nullptr, "VSSweatMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                                       &vsSw, &err);
-        if (FAILED(hrVSSw)) {
-            if (err) { log(static_cast<const char*>(err->GetBufferPointer())); err->Release(); err = nullptr; }
-        }
-        if (err) { err->Release(); err = nullptr; }
-        if (vsSw) {
-            HRESULT hrPSSw = fnD3DCompile_(hlslSrc.c_str(), hlslSrc.size(), "ocum_fluid_v7.hlsl",
-                                           nullptr, nullptr, "PSSweatMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, 0,
-                                           &psSw, &err);
-            if (FAILED(hrPSSw)) {
+        auto compileOne = [&](const char* entry, const char* target, UINT opt,
+                              const D3D_SHADER_MACRO* macros, ID3DBlob** outBlob) -> bool {
+            err = nullptr;
+            HRESULT hr = fnD3DCompile_(hlslSrc.c_str(), hlslSrc.size(), "ocum_fluid_v7.hlsl",
+                                       macros, nullptr, entry, target, opt, 0, outBlob, &err);
+            if (FAILED(hr)) {
                 if (err) { log(static_cast<const char*>(err->GetBufferPointer())); err->Release(); err = nullptr; }
-                vsSw->Release(); vsSw = nullptr;
+                return false;
             }
             if (err) { err->Release(); err = nullptr; }
+            return (*outBlob != nullptr);
+        };
+
+        // Dedicated split HDR shaders:
+        //   - Drop/Stream (Kind 0+2): ~22 temps, 0 indexableTemps
+        //   - Skin/Floor Decal (Kind 1): ~28 temps, 0 indexableTemps, 0 nested loops (prevents AMD RDNA2 0x887A0006 TDR!)
+        //   - OSweat v2.0: ~34 temps
+        static const D3D_SHADER_MACRO kDropMacros[] = {
+            {"OCUM_PASS_DROP", "1"}, {"OCUM_HDR_ONLY", "1"}, {nullptr, nullptr}
+        };
+        static const D3D_SHADER_MACRO kDecalMacros[] = {
+            {"OCUM_PASS_DECAL", "1"}, {"OCUM_HDR_ONLY", "1"}, {nullptr, nullptr}
+        };
+
+        if (!compileOne("VSMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, kDropMacros, &vsDrp) ||
+            !compileOne("PSMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, kDropMacros, &psDrp) ||
+            !compileOne("VSMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, kDecalMacros, &vsDec) ||
+            !compileOne("PSMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, kDecalMacros, &psDec)) {
+            if (vsDrp) vsDrp->Release();
+            if (psDrp) psDrp->Release();
+            if (vsDec) vsDec->Release();
+            if (psDec) psDec->Release();
+            shadersFailed_.store(true, std::memory_order_release);
+            return;
+        }
+
+        // Compile lightweight OSweat v2.0 shaders (VSSweatMain + PSSweatMain) right alongside OCum
+        if (compileOne("VSSweatMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, nullptr, &vsSw)) {
+            if (!compileOne("PSSweatMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL2, nullptr, &psSw)) {
+                vsSw->Release(); vsSw = nullptr;
+            }
         }
 
         {
             std::lock_guard<std::mutex> lk(gpuMtx_);
-            vsBlob_      = vs;
-            psBlob_      = ps;
+            vsDropBlob_  = vsDrp;
+            psDropBlob_  = psDrp;
+            vsDecalBlob_ = vsDec;
+            psDecalBlob_ = psDec;
             vsSweatBlob_ = vsSw;
             psSweatBlob_ = psSw;
         }
         char msg[256];
         std::snprintf(msg, sizeof(msg),
-                      "OCumD3D12: compiled ocum_fluid_v7.hlsl cleanly (VS=%zu B, PS=%zu B | SweatVS=%zu B, SweatPS=%zu B)",
-                      vs->GetBufferSize(), ps->GetBufferSize(),
-                      vsSw ? vsSw->GetBufferSize() : 0u, psSw ? psSw->GetBufferSize() : 0u);
+                      "OCumD3D12: compiled split HDR shaders cleanly (DropPS=%zu B, DecalPS=%zu B | SweatPS=%zu B)",
+                      psDrp->GetBufferSize(), psDec->GetBufferSize(),
+                      psSw ? psSw->GetBufferSize() : 0u);
         log(msg);
 
-        // Pre-warm R16G16B16A16_FLOAT + R8G8B8A8_UNORM PSOs (OCum + OSweat) ON THIS BACKGROUND THREAD (0ms hitch!)
+        // Pre-warm R16G16B16A16_FLOAT PSOs (Drop + Decal + OSweat) ON THIS BACKGROUND THREAD (0ms hitch!)
         for (int waitMs = 0; waitMs < 4000 && active_.load(std::memory_order_acquire) &&
                              !targetDevice_.load(std::memory_order_acquire); waitMs += 25) {
             Sleep(25);
@@ -2171,9 +2174,14 @@ private:
         if (dev && active_.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> lk(gpuMtx_);
             if (ensureCoreGpuReadyLocked(dev)) {
-                if (!psoHdr_) {
-                    if (createPsoForFormatLocked(DXGI_FORMAT_R16G16B16A16_FLOAT, true, vsBlob_, psBlob_, psoHdr_)) {
-                        psoHdrFormat_ = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                if (!psoDropHdr_) {
+                    if (createPsoForFormatLocked(DXGI_FORMAT_R16G16B16A16_FLOAT, true, vsDropBlob_, psDropBlob_, psoDropHdr_)) {
+                        psoDropHdrFormat_ = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                    }
+                }
+                if (!psoDecalHdr_) {
+                    if (createPsoForFormatLocked(DXGI_FORMAT_R16G16B16A16_FLOAT, true, vsDecalBlob_, psDecalBlob_, psoDecalHdr_)) {
+                        psoDecalHdrFormat_ = DXGI_FORMAT_R16G16B16A16_FLOAT;
                     }
                 }
                 if (!psoSweatHdr_ && vsSweatBlob_ && psSweatBlob_) {
@@ -2181,15 +2189,10 @@ private:
                         psoSweatHdrFormat_ = DXGI_FORMAT_R16G16B16A16_FLOAT;
                     }
                 }
-                if (!pso_) {
-                    if (createPsoForFormatLocked(DXGI_FORMAT_R8G8B8A8_UNORM, false, vsBlob_, psBlob_, pso_)) {
-                        psoFormat_ = DXGI_FORMAT_R8G8B8A8_UNORM;
-                    }
-                }
-                if (psoHdr_) {
+                if (psoDropHdr_ && psoDecalHdr_) {
                     log(psoSweatHdr_
-                            ? "OCumD3D12: pre-warmed OCum + OSweat HDR PSOs (fmt=10) on background thread (0ms hitch)"
-                            : "OCumD3D12: pre-warmed HDR PSO (fmt=10) on background thread (0ms climax hitch)");
+                            ? "OCumD3D12: pre-warmed Drop + Decal + OSweat HDR PSOs (fmt=10) on background thread (0ms hitch)"
+                            : "OCumD3D12: pre-warmed Drop + Decal HDR PSOs (fmt=10) on background thread (0ms climax hitch)");
                 }
             }
         }
@@ -2275,15 +2278,15 @@ private:
         ownCmdList_.store(nullptr, std::memory_order_release);
         if (cmdList_)     { cmdList_->Release();     cmdList_ = nullptr; }
         if (psoSweatHdr_) { psoSweatHdr_->Release(); psoSweatHdr_ = nullptr; }
-        if (psoHdr_)      { psoHdr_->Release();      psoHdr_ = nullptr; }
-        if (pso_)         { pso_->Release();         pso_ = nullptr; }
-        if (rootSig_)     { rootSig_->Release();     rootSig_ = nullptr; }
-        if (fence_)       { fence_->Release();       fence_ = nullptr; }
+        if (psoDropHdr_)  { psoDropHdr_->Release();  psoDropHdr_  = nullptr; }
+        if (psoDecalHdr_) { psoDecalHdr_->Release(); psoDecalHdr_ = nullptr; }
+        if (rootSig_)     { rootSig_->Release();     rootSig_     = nullptr; }
+        if (fence_)       { fence_->Release();       fence_       = nullptr; }
         if (fenceEvent_)  { CloseHandle(fenceEvent_); fenceEvent_ = nullptr; }
-        if (device_)      { device_->Release();      device_ = nullptr; }
+        if (device_)      { device_->Release();      device_      = nullptr; }
         gpuCoreReady_      = false;
-        psoFormat_         = DXGI_FORMAT_UNKNOWN;
-        psoHdrFormat_      = DXGI_FORMAT_UNKNOWN;
+        psoDropHdrFormat_  = DXGI_FORMAT_UNKNOWN;
+        psoDecalHdrFormat_ = DXGI_FORMAT_UNKNOWN;
         psoSweatHdrFormat_ = DXGI_FORMAT_UNKNOWN;
     }
 
@@ -2324,7 +2327,7 @@ private:
 
     // Initializes device-wide objects shared by BOTH Pre-DoF HDR path and Present fallback path
     bool ensureCoreGpuReadyLocked(ID3D12Device* dev) {
-        if (!dev || !vsBlob_ || !psBlob_) return false;
+        if (!dev || !vsDropBlob_ || !psDropBlob_ || !vsDecalBlob_ || !psDecalBlob_) return false;
         if (device_ && device_ != dev) return false;
         if (!device_) {
             device_ = dev;
@@ -2449,45 +2452,6 @@ private:
         }
 
         gpuCoreReady_ = true;
-        return true;
-    }
-
-    bool ensureSwapChainGpuReadyLocked(IDXGISwapChain* sc) {
-        IDXGISwapChain3* sc3 = nullptr;
-        if (FAILED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) return false;
-        ID3D12Device* dev = nullptr;
-        if (FAILED(sc3->GetDevice(IID_PPV_ARGS(&dev)))) { sc3->Release(); return false; }
-        const bool coreOk = ensureCoreGpuReadyLocked(dev);
-        dev->Release();
-        if (!coreOk) { sc3->Release(); return false; }
-
-        DXGI_SWAP_CHAIN_DESC sd{};
-        sc3->GetDesc(&sd);
-        const UINT bufCnt = std::min<UINT>(sd.BufferCount, 8u);
-        const DXGI_FORMAT fmt = sd.BufferDesc.Format;
-
-        if (backBufferCount_ != bufCnt || !rtvHeap_) {
-            releaseSwapChainTargets();
-            D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
-            rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-            rtvDesc.NumDescriptors = bufCnt;
-            if (FAILED(device_->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&rtvHeap_)))) { sc3->Release(); return false; }
-            rtvStep_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-            D3D12_CPU_DESCRIPTOR_HANDLE h = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
-            for (UINT i = 0; i < bufCnt; ++i) {
-                if (SUCCEEDED(sc3->GetBuffer(i, IID_PPV_ARGS(&backBuffers_[i])))) {
-                    device_->CreateRenderTargetView(backBuffers_[i], nullptr, h);
-                    h.ptr += rtvStep_;
-                }
-            }
-            backBufferCount_ = bufCnt;
-        }
-        if (!pso_ || psoFormat_ != fmt) {
-            if (pso_) { pso_->Release(); pso_ = nullptr; }
-            if (!createPsoForFormatLocked(fmt, false, vsBlob_, psBlob_, pso_)) { sc3->Release(); return false; }
-            psoFormat_ = fmt;
-        }
-        sc3->Release();
         return true;
     }
 
@@ -2755,12 +2719,16 @@ private:
 
         const int sweatCount = std::clamp(static_cast<int>(std::lround(snap.sweatInfo[0])), 0, count);
         const int cumCount   = count - sweatCount;
-        const bool needPsoHdr   = (!psoHdr_ || psoHdrFormat_ != hdrFmt);
+        const int dropCount  = std::clamp(static_cast<int>(std::lround(snap.sweatInfo[3])), 0, cumCount);
+        const int decalCount = cumCount - dropCount;
+        const bool needPsoDrop  = (dropCount > 0 && (!psoDropHdr_ || psoDropHdrFormat_ != hdrFmt));
+        const bool needPsoDecal = (decalCount > 0 && (!psoDecalHdr_ || psoDecalHdrFormat_ != hdrFmt));
         const bool needPsoSweat = (sweatCount > 0 && vsSweatBlob_ && psSweatBlob_ &&
                                    (!psoSweatHdr_ || psoSweatHdrFormat_ != hdrFmt));
         const bool needHdrCopy  = (!hdrCopy_ || hdrCopyW_ != hdrW || hdrCopyH_ != hdrH || hdrCopyFmt_ != hdrFmt);
         const bool replacingInFlight =
-            (needPsoHdr && psoHdr_ != nullptr) ||
+            (needPsoDrop && psoDropHdr_ != nullptr) ||
+            (needPsoDecal && psoDecalHdr_ != nullptr) ||
             (needPsoSweat && psoSweatHdr_ != nullptr) ||
             (needHdrCopy && hdrCopy_ != nullptr);
         if (replacingInFlight && fenceVal_ > 0 && completedFence < fenceVal_) {
@@ -2771,10 +2739,15 @@ private:
             }
         }
 
-        if (needPsoHdr) {
-            if (psoHdr_) { psoHdr_->Release(); psoHdr_ = nullptr; }
-            if (!createPsoForFormatLocked(hdrFmt, true /*preserveAlpha*/, vsBlob_, psBlob_, psoHdr_)) return false;
-            psoHdrFormat_ = hdrFmt;
+        if (needPsoDrop) {
+            if (psoDropHdr_) { psoDropHdr_->Release(); psoDropHdr_ = nullptr; }
+            if (!createPsoForFormatLocked(hdrFmt, true /*preserveAlpha*/, vsDropBlob_, psDropBlob_, psoDropHdr_)) return false;
+            psoDropHdrFormat_ = hdrFmt;
+        }
+        if (needPsoDecal) {
+            if (psoDecalHdr_) { psoDecalHdr_->Release(); psoDecalHdr_ = nullptr; }
+            if (!createPsoForFormatLocked(hdrFmt, true /*preserveAlpha*/, vsDecalBlob_, psDecalBlob_, psoDecalHdr_)) return false;
+            psoDecalHdrFormat_ = hdrFmt;
         }
         if (needPsoSweat) {
             if (psoSweatHdr_) { psoSweatHdr_->Release(); psoSweatHdr_ = nullptr; }
@@ -2873,7 +2846,9 @@ private:
 
         std::memcpy(cbPtr_[slot], &snap, sizeof(FluidFrameCB));
 
-        ID3D12PipelineState* initPso = (sweatCount > 0 && psoSweatHdr_) ? psoSweatHdr_ : psoHdr_;
+        ID3D12PipelineState* initPso = (sweatCount > 0 && psoSweatHdr_) ? psoSweatHdr_
+                                     : ((dropCount > 0 && psoDropHdr_) ? psoDropHdr_ : psoDecalHdr_);
+        if (!initPso) return false;
         if (FAILED(allocs_[slot]->Reset())) return false;
         if (FAILED(cmdList_->Reset(allocs_[slot], initPso))) return false;
 
@@ -2977,15 +2952,21 @@ private:
         cmdList_->SetGraphicsRootDescriptorTable(1, gSrv);
 
         cmdList_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D12PipelineState* curPso = initPso;
         // Pass 1: OSweat v2.0 bare-skin micro-film + 3D refractive sweat beads + gravity rollers (drawn UNDER OCum!)
         if (sweatCount > 0 && psoSweatHdr_) {
-            if (initPso != psoSweatHdr_) cmdList_->SetPipelineState(psoSweatHdr_);
+            if (curPso != psoSweatHdr_) { cmdList_->SetPipelineState(psoSweatHdr_); curPso = psoSweatHdr_; }
             cmdList_->DrawInstanced(kObbVertsPerInst, static_cast<UINT>(sweatCount), 0u, 0u);
         }
-        // Pass 2: OCum v7.12 volumetric fluid (drawn ON TOP of sweaty skin!)
-        if (cumCount > 0 && psoHdr_) {
-            if (sweatCount > 0 && psoSweatHdr_) cmdList_->SetPipelineState(psoHdr_);
-            cmdList_->DrawInstanced(kObbVertsPerInst, static_cast<UINT>(cumCount), 0u, 0u);
+        // Pass 2: OCum airborne droplets & viscoelastic streams/filaments (Kind 0 + Kind 2, dedicated 22-temp shader!)
+        if (dropCount > 0 && psoDropHdr_) {
+            if (curPso != psoDropHdr_) { cmdList_->SetPipelineState(psoDropHdr_); curPso = psoDropHdr_; }
+            cmdList_->DrawInstanced(6u, static_cast<UINT>(dropCount), 0u, 0u);
+        }
+        // Pass 3: OCum skin & floor decals (Kind 1, dedicated 28-temp single-pass shader — zero RDNA2 VGPR spill!)
+        if (decalCount > 0 && psoDecalHdr_) {
+            if (curPso != psoDecalHdr_) { cmdList_->SetPipelineState(psoDecalHdr_); curPso = psoDecalHdr_; }
+            cmdList_->DrawInstanced(kObbVertsPerInst, static_cast<UINT>(decalCount), 0u, 0u);
         }
 
         // ---- 4. Restore `hdrRT` to EXACT `entryLayout` (e.g. GENERIC_READ (1) for CL[9] DoF!) + restore Depth state ----
@@ -3890,16 +3871,18 @@ private:
 
     // GPU pipeline resources (guarded by gpuMtx_)
     std::mutex              gpuMtx_;
-    ID3DBlob*               vsBlob_            = nullptr;
-    ID3DBlob*               psBlob_            = nullptr;
+    ID3DBlob*               vsDropBlob_        = nullptr;
+    ID3DBlob*               psDropBlob_        = nullptr;
+    ID3DBlob*               vsDecalBlob_       = nullptr;
+    ID3DBlob*               psDecalBlob_       = nullptr;
     ID3DBlob*               vsSweatBlob_       = nullptr;
     ID3DBlob*               psSweatBlob_       = nullptr;
     ID3D12Device*           device_            = nullptr;
     ID3D12RootSignature*    rootSig_           = nullptr;
-    ID3D12PipelineState*    pso_               = nullptr;
-    DXGI_FORMAT             psoFormat_         = DXGI_FORMAT_UNKNOWN;
-    ID3D12PipelineState*    psoHdr_            = nullptr;
-    DXGI_FORMAT             psoHdrFormat_      = DXGI_FORMAT_UNKNOWN;
+    ID3D12PipelineState*    psoDropHdr_        = nullptr;
+    DXGI_FORMAT             psoDropHdrFormat_  = DXGI_FORMAT_UNKNOWN;
+    ID3D12PipelineState*    psoDecalHdr_       = nullptr;
+    DXGI_FORMAT             psoDecalHdrFormat_ = DXGI_FORMAT_UNKNOWN;
     ID3D12PipelineState*    psoSweatHdr_       = nullptr;
     DXGI_FORMAT             psoSweatHdrFormat_ = DXGI_FORMAT_UNKNOWN;
     ID3D12DescriptorHeap*   rtvHeap_      = nullptr;

@@ -80,6 +80,7 @@ struct ThreadCallbacks {
     std::function<void(Ped ped, float entityScale, float actorScale,
                        float sceneScale, float alignScale)>                        onSetScaleParams;
     std::function<void(Ped ped, float offX, float offY, float offZ, float yawRad)> onSetActorSceneTransform;
+    std::function<void(Ped ped, float fwdRad, float sideRad)>                     onSetActorTilt;
     std::function<void(const ActorFloorDef* floors, int count)>                    onUpdateHairFloors;
     std::function<bool(float& outMinZ)>                                            onQuerySceneMinBodyZ;
     std::function<void(Ped ped, const std::vector<SavedCharacterExpr>& exprs)>     onReapplyExprs;
@@ -150,6 +151,8 @@ struct ThreadActorState {
     float       lastSceneOffY     = 0.0f;
     float       lastSceneOffZ     = 0.0f;
     float       lastSceneYawRad   = 0.0f;
+    float       lastTiltFwdDeg    = 0.0f;
+    float       lastTiltSideDeg   = 0.0f;
     bool        hasSceneTransform = false;
 
     // Per-actor animation tracking
@@ -357,8 +360,8 @@ public:
         defaultMale_                 = cfg.defaultMale;
         defaultFemale_.clamp();
         defaultMale_.clamp();
-        maleExcitementMult_          = std::clamp(cfg.maleExcitementMult, 0.1f, 5.0f);
-        femaleExcitementMult_        = std::clamp(cfg.femaleExcitementMult, 0.1f, 5.0f);
+        maleExcitementMult_          = std::clamp(cfg.maleExcitementMult, 0.0f, 5.0f);
+        femaleExcitementMult_        = std::clamp(cfg.femaleExcitementMult, 0.0f, 5.0f);
         excitementDecayRate_         = std::clamp(cfg.excitementDecayRate, 0.0f, 5.0f);
         postOrgasmExcitement_        = std::clamp(cfg.postOrgasmExcitement, 0.0f, 80.0f);
         climaxDurationSec_           = std::clamp(cfg.climaxDurationSec, 1.0f, 20.0f);
@@ -711,6 +714,18 @@ public:
         return true;
     }
 
+    // One pass of the current scene in real seconds, and how often anyone has climaxed (sequence player).
+    float sceneClipRealSec() const { return sceneDurationSec_ / std::max(0.05f, currentPlaybackSpeed()); }
+    int totalClimaxCount() const {
+        int n = 0;
+        for (const auto& a : actors_) n += a.climaxCount;
+        return n;
+    }
+    bool anyClimaxing() const {
+        for (const auto& a : actors_) if (a.isClimaxing) return true;
+        return false;
+    }
+
     bool navigateTo(const SceneNode* dest) {
         if (!active_ || !graph_ || !dest || !dest->hasAnimation) return false;
         if (dest->actorCount() != static_cast<int>(actors_.size())) return false;
@@ -782,6 +797,14 @@ public:
 
     void setSpeed(int idx) {
         setSpeedInternal(idx, true);
+    }
+
+    // Drive an actor's excitement (0..99) from sequence playback without triggering spurious auto-climax.
+    void setActorExcitement(int actorIdx, float pct) {
+        if (!active_ || actorIdx < 0 || actorIdx >= static_cast<int>(actors_.size())) return;
+        ThreadActorState& a = actors_[static_cast<size_t>(actorIdx)];
+        if (a.isClimaxing || !std::isfinite(pct)) return;
+        a.excitement = std::clamp(pct, 0.0f, 99.0f);
     }
 
     void speedUp() {
@@ -2018,6 +2041,14 @@ private:
             actorOffY   = ao.y;
             actorOffZ   = ao.z;
             actorOffRot = ao.rot;
+        }
+
+        // Whole-body tilt first: it moves the root that onQueryActorRoot returns below
+        if (cb_.onSetActorTilt && (!a.hasSceneTransform || std::fabs(al.tiltFwdDeg - a.lastTiltFwdDeg) > 1e-3f ||
+                                   std::fabs(al.tiltSideDeg - a.lastTiltSideDeg) > 1e-3f)) {
+            cb_.onSetActorTilt(a.ped, al.tiltFwdDeg * kDegToRad, al.tiltSideDeg * kDegToRad);
+            a.lastTiltFwdDeg  = al.tiltFwdDeg;
+            a.lastTiltSideDeg = al.tiltSideDeg;
         }
 
         // Unified 1:1 world placement: targetChar is already scaled & hip-pivot compensated;

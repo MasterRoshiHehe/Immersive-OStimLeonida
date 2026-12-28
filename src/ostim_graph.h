@@ -615,6 +615,50 @@ public:
         return (it != nodes_.end()) ? &it->second : nullptr;
     }
 
+    // Other stages of the same animation (without `id` itself): the strict "Next" sequence, plus the stage links that
+    // the Sims converter writes ("Stage -> X" / "Prev Stage: X"). Its plain "Next: X" links join unrelated scenes and
+    // are ignored. Only scenes with the same furniture and the same cast in the same slots count.
+    std::vector<std::string> stageSiblings(const std::string& id) const {
+        std::vector<std::string> out;
+        const SceneNode* start = findNode(id);
+        if (start == nullptr) return out;
+        auto compatible = [&](const SceneNode& n) {
+            if (!n.hasAnimation || n.actors.size() != start->actors.size() || n.furnitureType != start->furnitureType ||
+                n.modpack != start->modpack) return false;
+            for (size_t i = 0; i < n.actors.size(); ++i) {
+                if (n.actors[i].intendedSex != start->actors[i].intendedSex) return false;
+            }
+            return true;
+        };
+        auto isStageNav = [](const NavOption& nav) {
+            return nav.descriptionKey.rfind("Stage -> ", 0) == 0 || nav.descriptionKey.rfind("Prev Stage: ", 0) == 0;
+        };
+        std::unordered_map<std::string, bool> seen{{start->id, true}};
+        std::vector<const SceneNode*> open{start};
+        auto visit = [&](const SceneNode& n) {
+            if (out.size() >= 64 || seen.count(n.id) != 0 || !compatible(n)) return;
+            seen.emplace(n.id, true);
+            out.push_back(n.id);
+            open.push_back(&n);
+        };
+        while (!open.empty()) {
+            const SceneNode* cur = open.back();
+            open.pop_back();
+            for (const NavOption& nav : cur->navigations) {
+                if (!isStageNav(nav)) continue;
+                if (const SceneNode* n = findNode(nav.destination)) visit(*n);
+            }
+        }
+        if (!start->seqHead.empty()) {
+            int guard = 0;
+            for (const SceneNode* n = findNode(start->seqHead); n != nullptr && guard < 256; ++guard) {
+                visit(*n);
+                n = n->seqNext.empty() ? nullptr : findNode(n->seqNext);
+            }
+        }
+        return out;
+    }
+
     const AnimClipMeta* findAnimMeta(const std::string& animStem) const {
         const std::string k = strutil::toLower(animStem);
         auto it = animMeta_.find(k);

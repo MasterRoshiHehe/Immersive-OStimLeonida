@@ -2542,6 +2542,7 @@ struct SavedWardrobe {
     MaleAppearance                  enforceMaleApp    = {};
     ULONGLONG                       lastEnforceMs     = 0;
     int                             enforceAttempts   = 0;
+    bool                            enforceTugOfWar   = false;
 };
 
 namespace metaped_detail {
@@ -2582,10 +2583,19 @@ inline int stripCategoriesFromPed(const Ped& ped,
         uint32_t ecs = 0;
         std::memcpy(&ecs, reinterpret_cast<const void*>(cped + kEcsOff), 4);
         std::vector<uint32_t> itemHashes;
-        itemHashes.reserve(itemsToRemove.size());
+        itemHashes.reserve(itemsToRemove.size() * 2);
+        auto pushUniqueHash = [&](uint32_t h) {
+            if (h && std::find(itemHashes.begin(), itemHashes.end(), h) == itemHashes.end()) {
+                itemHashes.push_back(h);
+            }
+        };
         for (const auto& sp : itemsToRemove) {
-            if (sp.item && std::find(itemHashes.begin(), itemHashes.end(), sp.item) == itemHashes.end()) {
-                itemHashes.push_back(sp.item);
+            pushUniqueHash(sp.item);
+            if (sp.item && g_canLookup) {
+                uint32_t parent = 0, e56 = 0;
+                if (guardedReadItemSkinTag(sp.item, &parent, &e56) && parent && parent != sp.item) {
+                    pushUniqueHash(parent);
+                }
             }
         }
         if (ecs && !itemHashes.empty() &&
@@ -2772,7 +2782,7 @@ inline int undressPed(Ped ped, uint32_t skyrimSlotMask, bool fullStrip, bool app
     if (catsToRemove.empty() && !needAnatomyPass) {
         if (!isEnforcePass) {
             auto it = g_savedWardrobes.find(mapKey);
-            if (it != g_savedWardrobes.end()) {
+            if (it != g_savedWardrobes.end() && !it->second.enforceTugOfWar) {
                 it->second.enforceActive    = true;
                 it->second.enforceVsu       = false;
                 it->second.enforceFullStrip = it->second.enforceFullStrip || fullStrip;
@@ -2797,7 +2807,7 @@ inline int undressPed(Ped ped, uint32_t skyrimSlotMask, bool fullStrip, bool app
     if (!saved.hasSavedExprs && readAllExprs(ped, saved.savedExprs)) {
         saved.hasSavedExprs = true;
     }
-    if (!isEnforcePass) {
+    if (!isEnforcePass && !saved.enforceTugOfWar) {
         saved.enforceActive    = true;
         saved.enforceVsu       = false;
         saved.enforceFullStrip = saved.enforceFullStrip || fullStrip;
@@ -3009,7 +3019,7 @@ inline int undressPedVsuStage(Ped ped, vsu::UndressStage stage, bool bottomOnly,
     if (catsToRemove.empty() && !needAnatomyPass) {
         if (!isEnforcePass) {
             auto it = g_savedWardrobes.find(mapKey);
-            if (it != g_savedWardrobes.end()) {
+            if (it != g_savedWardrobes.end() && !it->second.enforceTugOfWar) {
                 it->second.enforceActive     = true;
                 it->second.enforceVsu        = true;
                 if (static_cast<uint8_t>(stage) > static_cast<uint8_t>(it->second.enforceVsuStage)) {
@@ -3034,7 +3044,7 @@ inline int undressPedVsuStage(Ped ped, vsu::UndressStage stage, bool bottomOnly,
     if (!saved.hasSavedExprs && readAllExprs(ped, saved.savedExprs)) {
         saved.hasSavedExprs = true;
     }
-    if (!isEnforcePass) {
+    if (!isEnforcePass && !saved.enforceTugOfWar) {
         saved.enforceActive     = true;
         saved.enforceVsu        = true;
         if (static_cast<uint8_t>(stage) > static_cast<uint8_t>(saved.enforceVsuStage)) {
@@ -3292,8 +3302,10 @@ inline int applyPedUndressMask(Ped ped, uint16_t targetStripMask, bool applyAnat
         }
     }
 
-    // Strip requested categories
+    // Strip requested categories (using Kind-3 batch removal on composed outfits so MetaPed
+    // rebuilds from anatomy/expressions never immediately re-equip the stripped garments)
     int changed = 0;
+    bool usedKind3Strip = false;
     if (!catsToRemove.empty()) {
         for (const auto& sp : newlyRemoved) {
             bool exists = false;
@@ -3302,13 +3314,7 @@ inline int applyPedUndressMask(Ped ped, uint16_t targetStripMask, bool applyAnat
             }
             if (!exists) remainingSaved.push_back(sp);
         }
-        uint64_t cped = 0, meta = 0;
-        if (getObjects(ped, &cped, &meta)) {
-            const Slice sl{catsToRemove.data(), static_cast<uint32_t>(catsToRemove.size()), 0};
-            if (guardedRemove(cped, &sl)) {
-                changed += static_cast<int>(catsToRemove.size());
-            }
-        }
+        changed += stripCategoriesFromPed(ped, catsToRemove, newlyRemoved, &usedKind3Strip);
     }
 
     // Restore requested saved items (inner before outer, skip player socks when restoring footwear together)
@@ -3333,11 +3339,61 @@ inline int applyPedUndressMask(Ped ped, uint16_t targetStripMask, bool applyAnat
         }
         const bool skipPlayerSocks = restoringFootwear && isPlayer;
         const uint32_t g = (saved.keyGender == 1u) ? 1u : 0u;
+
+        // On Kind-3 composed outfit peds, restore requested slots via batched Kind-3 add first
+        bool usedKind3Restore = false;
+        if (g_canKind3Req && nat::doesEntityExist(ped)) {
+            uint64_t cped = 0, meta = 0;
+            if (getObjects(ped, &cped, &meta) && guardedHasKind3(meta) && readable(cped + kEcsOff, 4)) {
+                uint32_t ecs = 0;
+                std::memcpy(&ecs, reinterpret_cast<const void*>(cped + kEcsOff), 4);
+                std::vector<ItemPackPair> addPairs;
+                addPairs.reserve(toRestore.size());
+                for (const auto& sp : toRestore) {
+                    if (!sp.item) continue;
+                    if (skipPlayerSocks && inList(kSocksCats, std::size(kSocksCats), sp.cat)) continue;
+                    const uint32_t pk = sp.keyLo ? static_cast<uint32_t>(sp.keyLo >> 32) : kBasePack;
+                    addPairs.push_back(ItemPackPair{sp.item, pk ? pk : kBasePack});
+                }
+                if (ecs && !addPairs.empty() &&
+                    guardedKind3Batch(cped, ecs, nullptr, 0, addPairs.data(), static_cast<uint32_t>(addPairs.size())) > 0) {
+                    usedKind3Restore = true;
+                    const ULONGLONG t0 = GetTickCount64();
+                    std::vector<WornItem> afterWorn;
+                    while ((GetTickCount64() - t0) < 650ULL) {
+                        WAIT(40);
+                        if (!nat::doesEntityExist(ped)) break;
+                        if (readWorn(ped, afterWorn)) {
+                            bool allBack = true;
+                            for (const auto& pr : addPairs) {
+                                bool found = false;
+                                for (const auto& w : afterWorn) {
+                                    if (w.item == pr.item) { found = true; break; }
+                                }
+                                if (!found) { allBack = false; break; }
+                            }
+                            if (allBack) break;
+                        }
+                    }
+                    waitPedReadyToRender(ped, 500);
+                }
+            }
+        }
+        std::vector<WornItem> curWornAfterKind3;
+        if (usedKind3Restore && nat::doesEntityExist(ped)) {
+            readWorn(ped, curWornAfterKind3);
+        }
+
         for (const auto& sp : toRestore) {
             if (!nat::doesEntityExist(ped) || !sp.item) continue;
             if (skipPlayerSocks && inList(kSocksCats, std::size(kSocksCats), sp.cat)) continue;
             bool ok = false;
-            if (sp.hasKey && sp.keyLo && sp.keyHi) {
+            if (usedKind3Restore) {
+                for (const auto& w : curWornAfterKind3) {
+                    if (w.item == sp.item) { ok = true; break; }
+                }
+            }
+            if (!ok && sp.hasKey && sp.keyLo && sp.keyHi) {
                 ok = equipRawPieceKey(ped, sp.keyLo, sp.keyHi, sp.item);
             }
             if (!ok) {
@@ -3433,14 +3489,17 @@ inline void tickUndressEnforcement(bool sceneActive) {
         if (kv.second.enforceActive) keys.push_back(kv.first);
     }
 
-    constexpr int kMaxConsecutiveAttempts = 10;
+    constexpr int kMaxConsecutiveAttempts = 3;
     for (const PedMapKey& mk : keys) {
         auto it = g_savedWardrobes.find(mk);
         if (it == g_savedWardrobes.end() || !it->second.enforceActive) continue;
         SavedWardrobe& sw = it->second;
-        if (sw.enforceAttempts >= kMaxConsecutiveAttempts) continue;
+        if (sw.enforceTugOfWar) {
+            sw.enforceActive = false;
+            continue;
+        }
 
-        const ULONGLONG intervalMs = (sw.enforceAttempts >= 4) ? 2500ULL : 750ULL;
+        const ULONGLONG intervalMs = (sw.enforceAttempts >= 2) ? 1500ULL : 900ULL;
         if ((now - sw.lastEnforceMs) < intervalMs) continue;
 
         const Ped ped{mk.a, mk.b};
@@ -3450,24 +3509,25 @@ inline void tickUndressEnforcement(bool sceneActive) {
         if (!readWorn(ped, worn) || worn.empty()) continue;
 
         const bool isProtag = isProtagonistPed(ped);
+        const bool isFemale = !nat::isPedMale(ped);
         const bool skinBody = hasSkinBody(worn);
         const bool bodySafe = isProtag || hasBodyLayers(worn);
 
         int reappeared = 0;
         if (sw.enforceVsu) {
             const vsu::StageCategoryFlags fl = vsu::computeStageFlags(sw.enforceVsuStage, sw.enforceBottomOnly);
+            bool hasUnderUpper = false;
             bool hasUnderLower = false;
             for (const auto& x : worn) {
-                if (inList(kUnderLowerCats, std::size(kUnderLowerCats), x.cat)) {
-                    hasUnderLower = true;
-                    break;
-                }
+                if (inList(kUnderUpperCats, std::size(kUnderUpperCats), x.cat)) hasUnderUpper = true;
+                if (inList(kUnderLowerCats, std::size(kUnderLowerCats), x.cat)) hasUnderLower = true;
             }
             static constexpr uint32_t kOnePieceCats[] = {
                 0xE067789Fu, 0xF6DA9DB6u, 0x98647411u,
                 0x596DBAB8u, 0x9C8E8332u, 0xA5314752u,
                 0xF6D4976Du, 0xF9DC7A39u, 0xC97D976Au,
             };
+            const bool allowUpperMid = fl.stripMidUpper && (!isFemale || fl.stripUnderUpper || hasUnderUpper);
             const bool allowLowerMid = fl.stripMidLower && (fl.stripUnderLower || hasUnderLower);
             for (const auto& x : worn) {
                 if (fl.stripHeadgear && inList(kHeadgearCats, std::size(kHeadgearCats), x.cat)) { ++reappeared; continue; }
@@ -3477,7 +3537,7 @@ inline void tickUndressEnforcement(bool sceneActive) {
                 if (fl.stripSocks && inList(kSocksCats, std::size(kSocksCats), x.cat)) { ++reappeared; continue; }
                 if (bodySafe) {
                     if (fl.stripOuterUpper && inList(kOuterUpperCats, std::size(kOuterUpperCats), x.cat)) { ++reappeared; continue; }
-                    if (fl.stripMidUpper && inList(kMidUpperCats, std::size(kMidUpperCats), x.cat) &&
+                    if (allowUpperMid && inList(kMidUpperCats, std::size(kMidUpperCats), x.cat) &&
                         (!inList(kOnePieceCats, std::size(kOnePieceCats), x.cat) || fl.stripUnderLower || hasUnderLower)) { ++reappeared; continue; }
                     if (fl.stripUnderUpper && inList(kUnderUpperCats, std::size(kUnderUpperCats), x.cat)) { ++reappeared; continue; }
                     if (allowLowerMid && inList(kMidLowerCats, std::size(kMidLowerCats), x.cat)) { ++reappeared; continue; }
@@ -3518,6 +3578,20 @@ inline void tickUndressEnforcement(bool sceneActive) {
         sw.lastEnforceMs = now;
         if (reappeared == 0) {
             sw.enforceAttempts = 0;
+            continue;
+        }
+
+        if (sw.enforceAttempts >= kMaxConsecutiveAttempts) {
+            sw.enforceTugOfWar = true;
+            sw.enforceActive   = false;
+            char logBuf[256];
+            std::snprintf(logBuf, sizeof(logBuf),
+                          "[OStimGTA] Undress enforce: persistent re-equip loop detected on ped=%016llX:%016llX (reappeared=%d kind3=%d) — pausing enforcement for this scene",
+                          static_cast<unsigned long long>(ped.a),
+                          static_cast<unsigned long long>(ped.b),
+                          reappeared,
+                          hasKind3Layer(ped) ? 1 : 0);
+            logLine(logBuf);
             continue;
         }
 

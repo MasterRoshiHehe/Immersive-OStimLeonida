@@ -356,11 +356,14 @@ enum class Str : uint16_t {
     AlignOffsetY,
     AlignOffsetZ,
     AlignRotation,
+    AlignTiltFwd,
+    AlignTiltSide,
     AlignScale,
     AlignSosBend,
     AlignSosFlaccid,
     AlignReset,
     AlignResetScene,
+    AlignCopyStages,
     AlignSave,
     AlignFooter,
 
@@ -702,6 +705,15 @@ enum class Str : uint16_t {
     SetCumDecals,
     SetCumStrength,
     SetCumJetIntensity,
+    SetCumSprayHeight,
+    SetCumSpraySide,
+    SetCumSprayWidth,
+    SetCumColorRed,
+    SetCumColorGreen,
+    SetCumColorBlue,
+    SetCumOpacity,
+    SetCumThickness,
+    SetCumViscosity,
     SetCumSpurtCount,
     SetCumDuration,
     SetSweat,
@@ -1053,6 +1065,10 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Up / Down (Z)", "Haut / Bas (Z)", "Hoch / Runter (Z)", "Su / Giù (Z)", "Arriba / Abajo (Z)", "Cima / Baixo (Z)", "Góra / Dół (Z)", "Вверх / Вниз (Z)", "위 / 아래 (Z)", "上 / 下 (Z)", "上 / 下 (Z)", "上 / 下 (Z)"},
     /* AlignRotation */
     {"Rotation (°)", "Rotation (°)", "Drehung (°)", "Rotazione (°)", "Rotación (°)", "Rotação (°)", "Obrót (°)", "Поворот (°)", "회전 (°)", "回転 (°)", "旋转 (°)", "旋轉 (°)"},
+    /* AlignTiltFwd */
+    {"Body Tilt Fwd / Back (°)", "Inclin. corps Av / Arr (°)", "Körperneig. Vor / Zur (°)", "Inclin. corpo Av / Ind (°)", "Inclin. cuerpo Ad / At (°)", "Inclin. corpo Fr / Tr (°)", "Pochyl. ciała Prz / Tył (°)", "Наклон тела вперёд/назад (°)", "몸체 앞 / 뒤 기울기 (°)", "体全体の前後傾き (°)", "全身前 / 后倾斜 (°)", "全身前 / 後傾斜 (°)"},
+    /* AlignTiltSide */
+    {"Body Roll Left / Right (°)", "Roulis corps G / D (°)", "Körperneig. L / R (°)", "Rollio corpo S / D (°)", "Ladeo cuerpo Iz / Dr (°)", "Inclin. corpo Esq / Dir (°)", "Przechył ciała L / P (°)", "Крен тела влево/вправо (°)", "몸체 좌 / 우 기울기 (°)", "体全体の左右傾き (°)", "全身左 / 右倾斜 (°)", "全身左 / 右傾斜 (°)"},
     /* AlignScale */
     {"Scale", "Échelle", "Skalierung", "Scala", "Escala", "Escala", "Skala", "Масштаб", "크기", "スケール", "缩放", "縮放"},
     /* AlignSosBend */
@@ -1063,6 +1079,8 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Reset Pose", "Réinitialiser pose", "Pose zurücksetzen", "Ripristina posa", "Restablecer pose", "Redefinir pose", "Resetuj pozę", "Сбросить позу", "포즈 초기화", "ポーズ初期化", "重置姿势", "重置姿勢"},
     /* AlignResetScene */
     {"Reset Scene Position", "Réinit. position scène", "Szenenposition zurücks.", "Ripristina pos. scena", "Restablecer posición", "Redefinir pos. cena", "Resetuj pozycję sceny", "Сбросить позицию сцены", "장면 위치 초기화", "シーン位置をリセット", "重置场景位置", "重設場景位置"},
+    /* AlignCopyStages */
+    {"Copy to All Stages", "Copier à toutes les étapes", "Auf alle Stufen kopieren", "Copia in tutte le fasi", "Copiar a todas las fases", "Copiar p/ todas as fases", "Kopiuj do wszystkich etapów", "Копировать во все стадии", "모든 단계에 복사", "全ステージにコピー", "复制到所有阶段", "複製到所有階段"},
     /* AlignSave */
     {"Save to alignment.json", "Enreg. alignment.json", "In alignment.json sp.", "Salva alignment.json", "Guardar alignment.json", "Salvar alignment.json", "Zapisz alignment.json", "Сохранить в alignment.json", "alignment.json 저장", "alignment.json に保存", "保存到 alignment.json", "儲存到 alignment.json"},
     /* AlignFooter */
@@ -3219,6 +3237,57 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
      "OCum 噴射強度",
      "OCum 喷射强度",
      "OCum 噴射強度"},
+    /* SetCumSprayHeight */
+    {"OCum Spray Height",
+     "Hauteur du Jet OCum",
+     "OCum-Strahlhöhe",
+     "Altezza Getto OCum",
+     "Altura del Chorro OCum",
+     "Altura do Jato OCum",
+     "Wysokość Strumienia OCum",
+     "Высота струи (OCum)",
+     "OCum 분사 높이",
+     "OCum 噴射の高さ",
+     "OCum 喷射高度",
+     "OCum 噴射高度"},
+    /* SetCumSpraySide */
+    {"OCum Spray Left / Right",
+     "Jet OCum Gauche / Droite",
+     "OCum-Strahl Links / Rechts",
+     "Getto OCum Sin. / Des.",
+     "Chorro OCum Izq. / Der.",
+     "Jato OCum Esq. / Dir.",
+     "Strumień OCum Lewo / Prawo",
+     "Струя влево / вправо (OCum)",
+     "OCum 분사 좌/우",
+     "OCum 噴射 左/右",
+     "OCum 喷射 左/右",
+     "OCum 噴射 左/右"},
+    /* SetCumSprayWidth */
+    {"OCum Spray Width",
+     "Largeur du Jet OCum",
+     "OCum-Strahlbreite",
+     "Ampiezza Getto OCum",
+     "Anchura del Chorro OCum",
+     "Largura do Jato OCum",
+     "Szerokość Strumienia OCum",
+     "Ширина струи (OCum)",
+     "OCum 분사 폭",
+     "OCum 噴射の幅",
+     "OCum 喷射宽度",
+     "OCum 噴射寬度"},
+    /* SetCumColorRed */
+    {"OCum Colour: Red", "Couleur OCum : Rouge", "OCum-Farbe: Rot", "Colore OCum: Rosso", "Color OCum: Rojo", "Cor OCum: Vermelho", "Kolor OCum: Czerwony", "Цвет OCum: красный", "OCum 색상: 빨강", "OCum 色: 赤", "OCum 颜色：红", "OCum 顏色：紅"},
+    /* SetCumColorGreen */
+    {"OCum Colour: Green", "Couleur OCum : Vert", "OCum-Farbe: Grün", "Colore OCum: Verde", "Color OCum: Verde", "Cor OCum: Verde", "Kolor OCum: Zielony", "Цвет OCum: зелёный", "OCum 색상: 초록", "OCum 色: 緑", "OCum 颜色：绿", "OCum 顏色：綠"},
+    /* SetCumColorBlue */
+    {"OCum Colour: Blue", "Couleur OCum : Bleu", "OCum-Farbe: Blau", "Colore OCum: Blu", "Color OCum: Azul", "Cor OCum: Azul", "Kolor OCum: Niebieski", "Цвет OCum: синий", "OCum 색상: 파랑", "OCum 色: 青", "OCum 颜色：蓝", "OCum 顏色：藍"},
+    /* SetCumOpacity */
+    {"OCum Opacity", "Opacité OCum", "OCum-Deckkraft", "Opacità OCum", "Opacidad OCum", "Opacidade OCum", "Krycie OCum", "Непрозрачность OCum", "OCum 불투명도", "OCum 不透明度", "OCum 不透明度", "OCum 不透明度"},
+    /* SetCumThickness */
+    {"OCum Thickness", "Épaisseur OCum", "OCum-Dicke", "Spessore OCum", "Grosor OCum", "Espessura OCum", "Grubość OCum", "Толщина OCum", "OCum 두께", "OCum 厚み", "OCum 厚度", "OCum 厚度"},
+    /* SetCumViscosity */
+    {"OCum Viscosity", "Viscosité OCum", "OCum-Zähflüssigkeit", "Viscosità OCum", "Viscosidad OCum", "Viscosidade OCum", "Lepkość OCum", "Вязкость OCum", "OCum 점도", "OCum 粘度", "OCum 粘稠度", "OCum 黏稠度"},
     /* SetCumSpurtCount */
     {"OCum Spurt Count",
      "Nombre de Jets OCum",
@@ -3842,6 +3911,33 @@ inline const char* settingDesc(Str id) {
         case Str::SetCumJetIntensity:
             return ru ? "Напор, скорость, дальность и объём баллистической струи OCum (1.0x = норма)."
                       : "Ballistic pressure, velocity, reach, and volume of OCum ejaculation jets.";
+        case Str::SetCumSprayHeight:
+            return ru ? "Направление струи ниже (−) или выше (+) естественного. 0° = как в оригинале."
+                      : "Aims the spray lower (-) or higher (+) than the natural direction. 0 = original.";
+        case Str::SetCumSpraySide:
+            return ru ? "Направление струи влево (−) или вправо (+). 0° = прямо."
+                      : "Aims the spray left (-) or right (+). 0 = straight ahead.";
+        case Str::SetCumSprayWidth:
+            return ru ? "Разброс направлений между выстрелами. 0° = узкая струя, 45° = максимально широкая."
+                      : "Spreads bursts in different directions. 0 = narrow, 45 = widest.";
+        case Str::SetCumColorRed:
+            return ru ? "Доля красного в цвете. 100% = как в оригинале. Действует сразу."
+                      : "Red share of the fluid colour. 100% = original. Changes at once.";
+        case Str::SetCumColorGreen:
+            return ru ? "Доля зелёного в цвете. 100% = как в оригинале. Действует сразу."
+                      : "Green share of the fluid colour. 100% = original. Changes at once.";
+        case Str::SetCumColorBlue:
+            return ru ? "Доля синего в цвете. Меньше = кремовее. 100% = как в оригинале."
+                      : "Blue share of the fluid colour. Lower = creamier. 100% = original.";
+        case Str::SetCumOpacity:
+            return ru ? "Меньше = прозрачнее, больше = плотнее. 100% = как в оригинале."
+                      : "Lower = clearer, higher = more solid. 100% = original.";
+        case Str::SetCumThickness:
+            return ru ? "Насколько широкой и выпуклой выглядит жидкость. 100% = как в оригинале."
+                      : "How wide, raised and rounded the fluid is. 100% = original.";
+        case Str::SetCumViscosity:
+            return ru ? "Больше = гуще: течёт медленнее, капает позже. 100% = как в оригинале."
+                      : "Higher = thicker: runs slower and drips later. 100% = original.";
         case Str::SetCumSpurtCount:
             return ru ? "Количество выстрелов за оргазм (Авто = по силе OCum, или 1..15 вручную)."
                       : "Number of ejaculation spurts per climax (Auto = by OCum intensity, or 1..15).";

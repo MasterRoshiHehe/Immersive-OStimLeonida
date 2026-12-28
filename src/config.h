@@ -86,6 +86,15 @@ struct OStimConfig {
     bool  enableCumDecals       = true;   // Context-aware body stain layers + ground decals
     float cumStrength           = 1.0f;   // 0.0 .. 2.0
     float cumJetIntensity       = 1.0f;   // 0.2 .. 2.5 (ballistic jet pressure, velocity, reach & stream volume)
+    float cumSprayHeightDeg     = 0.0f;   // -60 .. 60 (aim lower / higher than the natural direction)
+    float cumSpraySideDeg       = 0.0f;   // -60 .. 60 (aim left / right)
+    float cumSprayWidthDeg      = 0.0f;   // 0 .. 45 (random spread between bursts; 0 = original)
+    float cumColorRed           = 1.0f;   // 0.0 .. 1.5 (red share of the fluid colour (1 = original))
+    float cumColorGreen         = 1.0f;   // 0.0 .. 1.5 (green share of the fluid colour (1 = original))
+    float cumColorBlue          = 1.0f;   // 0.0 .. 1.5 (blue share of the fluid colour (1 = original; lower = creamier))
+    float cumOpacity            = 1.0f;   // 0.1 .. 3.0 (how solid the fluid looks (1 = original))
+    float cumThickness          = 1.0f;   // 0.2 .. 3.0 (how wide, raised and rounded the fluid is (1 = original))
+    float cumViscosity          = 1.0f;   // 0.25 .. 4.0 (runs slower and drips later when higher (1 = original))
     int   cumSpurtCount         = 0;      // 0 = Auto (by cumStrength), 1..15 = explicit spurt shots per climax
     float cumDurationSec        = 180.0f; // 30.0 .. 600.0 (drying timer; washed earlier in water)
     bool  enableSweat           = true;   // Continuous sweat & glossy skin wetness driven by arousal/stamina
@@ -102,8 +111,8 @@ struct OStimConfig {
     MaleAppearance   defaultMale{};
 
     // ---- Excitement ----
-    float maleExcitementMult    = 1.0f;   // 0.1 .. 5.0
-    float femaleExcitementMult  = 1.0f;   // 0.1 .. 5.0
+    float maleExcitementMult    = 1.0f;   // 0.0 .. 5.0 (0.0 disables excitement gain)
+    float femaleExcitementMult  = 1.0f;   // 0.0 .. 5.0 (0.0 disables excitement gain)
     float excitementDecayRate   = 0.35f;  // /sec (0.0 .. 5.0)
     float postOrgasmExcitement  = 15.0f;  // 0.0 .. 80.0
     float climaxDurationSec     = 5.0f;   // 1.0 .. 20.0
@@ -232,6 +241,15 @@ struct OStimConfig {
         enableCumDecals             = def.enableCumDecals;
         cumStrength                 = def.cumStrength;
         cumJetIntensity             = def.cumJetIntensity;
+        cumSprayHeightDeg           = def.cumSprayHeightDeg;
+        cumSpraySideDeg             = def.cumSpraySideDeg;
+        cumSprayWidthDeg            = def.cumSprayWidthDeg;
+        cumColorRed                 = def.cumColorRed;
+        cumColorGreen               = def.cumColorGreen;
+        cumColorBlue                = def.cumColorBlue;
+        cumOpacity                  = def.cumOpacity;
+        cumThickness                = def.cumThickness;
+        cumViscosity                = def.cumViscosity;
         cumSpurtCount               = def.cumSpurtCount;
         cumDurationSec              = def.cumDurationSec;
         enableSweat                 = def.enableSweat;
@@ -740,6 +758,15 @@ struct OStimConfig {
                 else if (key == "ENABLECUMDECALS")      enableCumDecals      = parseBool(val, enableCumDecals);
                 else if (key == "CUMSTRENGTH")          cumStrength          = parseFloat(val, cumStrength, 0.0f, 2.0f);
                 else if (key == "CUMJETINTENSITY")      cumJetIntensity      = parseFloat(val, cumJetIntensity, 0.2f, 2.5f);
+                else if (key == "CUMSPRAYHEIGHTDEG")    cumSprayHeightDeg    = parseFloat(val, cumSprayHeightDeg, -60.0f, 60.0f);
+                else if (key == "CUMSPRAYSIDEDEG")      cumSpraySideDeg      = parseFloat(val, cumSpraySideDeg, -60.0f, 60.0f);
+                else if (key == "CUMSPRAYWIDTHDEG")     cumSprayWidthDeg     = parseFloat(val, cumSprayWidthDeg, 0.0f, 45.0f);
+                else if (key == "CUMCOLORRED") cumColorRed = parseFloat(val, cumColorRed, 0.0f, 1.5f);
+                else if (key == "CUMCOLORGREEN") cumColorGreen = parseFloat(val, cumColorGreen, 0.0f, 1.5f);
+                else if (key == "CUMCOLORBLUE") cumColorBlue = parseFloat(val, cumColorBlue, 0.0f, 1.5f);
+                else if (key == "CUMOPACITY") cumOpacity = parseFloat(val, cumOpacity, 0.1f, 3.0f);
+                else if (key == "CUMTHICKNESS") cumThickness = parseFloat(val, cumThickness, 0.2f, 3.0f);
+                else if (key == "CUMVISCOSITY") cumViscosity = parseFloat(val, cumViscosity, 0.25f, 4.0f);
                 else if (key == "CUMSPURTCOUNT")        cumSpurtCount        = parseInt(val, cumSpurtCount, 0, 15);
                 else if (key == "CUMDURATIONSEC")       cumDurationSec       = parseFloat(val, cumDurationSec, 30.0f, 600.0f);
                 else if (key == "ENABLESWEAT")          enableSweat          = parseBool(val, enableSweat);
@@ -759,8 +786,8 @@ struct OStimConfig {
                 else if (key == "MALEGENITALS")       defaultMale.genitals       = parseBool(val, defaultMale.genitals);
                 else if (key == "MALEPUBICSTYLE")     defaultMale.pubicStyle     = parseInt(val, defaultMale.pubicStyle, -1, 2);
             } else if (section == "EXCITEMENT") {
-                if      (key == "MALEEXCITEMENTMULT")   maleExcitementMult   = parseFloat(val, maleExcitementMult, 0.1f, 5.0f);
-                else if (key == "FEMALEEXCITEMENTMULT") femaleExcitementMult = parseFloat(val, femaleExcitementMult, 0.1f, 5.0f);
+                if      (key == "MALEEXCITEMENTMULT")   maleExcitementMult   = parseFloat(val, maleExcitementMult, 0.0f, 5.0f);
+                else if (key == "FEMALEEXCITEMENTMULT") femaleExcitementMult = parseFloat(val, femaleExcitementMult, 0.0f, 5.0f);
                 else if (key == "EXCITEMENTDECAYRATE")  excitementDecayRate  = parseFloat(val, excitementDecayRate, 0.0f, 5.0f);
                 else if (key == "POSTORGASMEXCITEMENT") postOrgasmExcitement = parseFloat(val, postOrgasmExcitement, 0.0f, 80.0f);
                 else if (key == "CLIMAXDURATIONSEC")    climaxDurationSec    = parseFloat(val, climaxDurationSec, 1.0f, 20.0f);
@@ -929,6 +956,24 @@ struct OStimConfig {
         f << "cumStrength="      << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumJetIntensity, 0.2f, 2.5f));
         f << "cumJetIntensity="  << fbuf << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.0f", std::clamp(cumSprayHeightDeg, -60.0f, 60.0f));
+        f << "cumSprayHeightDeg=" << fbuf << " ; -60 = lower, 60 = higher\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.0f", std::clamp(cumSpraySideDeg, -60.0f, 60.0f));
+        f << "cumSpraySideDeg="  << fbuf << " ; -60 = left, 60 = right\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.0f", std::clamp(cumSprayWidthDeg, 0.0f, 45.0f));
+        f << "cumSprayWidthDeg=" << fbuf << " ; 0 = narrow, 45 = widest\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumColorRed, 0.0f, 1.5f));
+        f << "cumColorRed=" << fbuf << " ; red share of the fluid colour (1 = original)\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumColorGreen, 0.0f, 1.5f));
+        f << "cumColorGreen=" << fbuf << " ; green share of the fluid colour (1 = original)\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumColorBlue, 0.0f, 1.5f));
+        f << "cumColorBlue=" << fbuf << " ; blue share of the fluid colour (1 = original; lower = creamier)\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumOpacity, 0.1f, 3.0f));
+        f << "cumOpacity=" << fbuf << " ; how solid the fluid looks (1 = original)\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumThickness, 0.2f, 3.0f));
+        f << "cumThickness=" << fbuf << " ; how wide, raised and rounded the fluid is (1 = original)\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(cumViscosity, 0.25f, 4.0f));
+        f << "cumViscosity=" << fbuf << " ; runs slower and drips later when higher (1 = original)\n";
         f << "cumSpurtCount="    << std::clamp(cumSpurtCount, 0, 15) << " ; 0=Auto, 1..15=explicit spurt count per climax\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.1f", std::clamp(cumDurationSec, 30.0f, 600.0f));
         f << "cumDurationSec="   << fbuf << "\n";
@@ -961,9 +1006,9 @@ struct OStimConfig {
         }
 
         f << "[Excitement]\n";
-        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(maleExcitementMult, 0.1f, 5.0f));
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(maleExcitementMult, 0.0f, 5.0f));
         f << "maleExcitementMult="   << fbuf << "\n";
-        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(femaleExcitementMult, 0.1f, 5.0f));
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(femaleExcitementMult, 0.0f, 5.0f));
         f << "femaleExcitementMult=" << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(excitementDecayRate, 0.0f, 5.0f));
         f << "excitementDecayRate="  << fbuf << "\n";

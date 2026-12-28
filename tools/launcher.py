@@ -87,7 +87,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 APP_TITLE = "OStimGTA Installer"
-APP_VERSION = "5.7.0.6"
+APP_VERSION = "5.8.0"
 VICEHOOK_RELEASES_URL = "https://github.com/0x000NULL/vicehook/releases"
 OSTIMGTA_RELEASES_API = "https://api.github.com/repos/charleskleinman/OStimGTA/releases/latest"
 SUPPORT_FUNDING_YML_URL = "https://raw.githubusercontent.com/charleskleinman/OStimGTA/main/.github/FUNDING.yml"
@@ -1706,34 +1706,65 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
-def is_pack_installed(mods_dir: str, pack_id: str) -> bool:
-    scene_dir = os.path.join(mods_dir, "OStimGTA", "data", "scenes", pack_id)
-    if not os.path.isdir(scene_dir):
-        return False
-    for _, _, files in os.walk(scene_dir):
-        for fn in files:
-            if fn.lower().endswith(".json"):
-                return True
-    return False
+def installed_packs_manifest_file(mods_dir: str) -> str:
+    return os.path.join(mods_dir, "OStimGTA", "data", "installed_packs.json")
 
 
-def get_installed_packs(mods_dir: str) -> Set[str]:
-    """Packs present in <mods>/OStimGTA/data/scenes/ (only if animations/manifest.json exists)."""
+def load_installed_packs_manifest(mods_dir: str) -> Set[str]:
     if not mods_dir:
         return set()
     out_dir = os.path.join(mods_dir, "OStimGTA")
     if not os.path.isfile(os.path.join(out_dir, "animations", "manifest.json")):
         return set()
-    scenes_root = os.path.join(out_dir, "data", "scenes")
-    if not os.path.isdir(scenes_root):
+    path = installed_packs_manifest_file(mods_dir)
+    if not os.path.isfile(path):
         return set()
-    found: Set[str] = set()
     try:
-        for entry in os.listdir(scenes_root):
-            if entry in PACK_BY_ID and is_pack_installed(mods_dir, entry):
-                found.add(entry)
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        packs = data.get("packs", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        return {str(p) for p in packs if str(p) in PACK_BY_ID}
+    except Exception:
+        return set()
+
+
+def save_installed_packs_manifest(out_dir: str, pack_ids: List[str]) -> None:
+    try:
+        data_dir = os.path.join(out_dir, "data")
+        os.makedirs(data_dir, exist_ok=True)
+        path = os.path.join(data_dir, "installed_packs.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"packs": sorted(set(pack_ids))}, f, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
+
+def is_pack_installed(mods_dir: str, pack_id: str) -> bool:
+    scene_dir = os.path.join(mods_dir, "OStimGTA", "data", "scenes", pack_id)
+    if os.path.isdir(scene_dir):
+        for _, _, files in os.walk(scene_dir):
+            for fn in files:
+                if fn.lower().endswith(".json"):
+                    return True
+    return pack_id in load_installed_packs_manifest(mods_dir)
+
+
+def get_installed_packs(mods_dir: str) -> Set[str]:
+    """Packs present in <mods>/OStimGTA/data/scenes/ or data/installed_packs.json (only if animations/manifest.json exists)."""
+    if not mods_dir:
+        return set()
+    out_dir = os.path.join(mods_dir, "OStimGTA")
+    if not os.path.isfile(os.path.join(out_dir, "animations", "manifest.json")):
+        return set()
+    found: Set[str] = load_installed_packs_manifest(mods_dir)
+    scenes_root = os.path.join(out_dir, "data", "scenes")
+    if os.path.isdir(scenes_root):
+        try:
+            for entry in os.listdir(scenes_root):
+                if entry in PACK_BY_ID and entry not in found and is_pack_installed(mods_dir, entry):
+                    found.add(entry)
+        except OSError:
+            pass
     return found
 
 
@@ -3619,12 +3650,16 @@ class OStimLauncherApp:
         self.local_archives.pop(pid, None)
         self.pack_vars.pop(pid, None)
 
-        # 3. Remove installed scene folder from mods\OStimGTA\data\scenes\<pid>
+        # 3. Remove installed scene folder & installed_packs.json entry
         mods_dir = self.mods_dir_var.get().strip()
         if mods_dir:
             scene_dir = os.path.join(mods_dir, "OStimGTA", "data", "scenes", pid)
             if os.path.isdir(scene_dir):
                 shutil.rmtree(scene_dir, ignore_errors=True)
+            mpath = installed_packs_manifest_file(mods_dir)
+            if os.path.isfile(mpath):
+                kept = sorted(load_installed_packs_manifest(mods_dir) - {pid})
+                save_installed_packs_manifest(os.path.join(mods_dir, "OStimGTA"), kept)
 
         # 4. Remove unpacked cache folder & cached zip if present
         cache_root = get_cache_root()
@@ -4015,7 +4050,13 @@ class OStimLauncherApp:
         installed = get_installed_packs(mods_dir)
         self.imported |= installed
         if installed:
-            selected = installed | {"OStim"}
+            # Animation-only dependency packs (0 JSON scenes, e.g. skyrim_osex_se / dualwield)
+            # never create data/scenes/<pack_id>/ folders — never uncheck them on folder switch!
+            anim_only_imported = {
+                pk.pack_id for pk in PACK_CATALOG
+                if pk.generic and pk.scenes == 0 and pk.pack_id in self.imported
+            }
+            selected = installed | anim_only_imported | {"OStim"}
             if self.pack_row_widgets:
                 self._build_pack_rows()
             for pk in PACK_CATALOG:
@@ -4760,6 +4801,7 @@ class OStimLauncherApp:
                 cancel_event=self.cancel_event,
             )
             self._bake_contacts(out_dir)
+            save_installed_packs_manifest(out_dir, selected_ids)
             self._emit("done", (out_dir, result))
 
         except convert_ostim.ConversionCancelled:
