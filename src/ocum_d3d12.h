@@ -2546,6 +2546,170 @@ private:
         return true;
     }
 
+    struct PreparedHdrDraw {
+        FluidFrameCB snap{};
+        FluidCamState camSnap{};
+        int count = 0;
+        float vpW = 0.0f;
+        float vpH = 0.0f;
+        D3D12_BOX copyBox{};
+        D3D12_RECT scissor{};
+        bool useFullCopy = true;
+    };
+
+    static bool computeVisibleScreenBox(const FluidFrameCB& snap, const FluidCamState& camSnap,
+                                        int count, float vpW, float vpH, UINT64 hdrW, UINT hdrH,
+                                        D3D12_BOX& outCopyBox, D3D12_RECT& outScissor, bool& outUseFullCopy) {
+        if (count <= 0 || !camSnap.valid || vpW < 320.0f || vpH < 180.0f) return false;
+        const float fbAspect = vpW / vpH;
+        const float aspect = (std::isfinite(camSnap.aspect) && camSnap.aspect >= 0.45f && camSnap.aspect <= 5.5f)
+                                 ? camSnap.aspect : fbAspect;
+        const float fovDeg = std::clamp(camSnap.fovDeg, 8.0f, 145.0f);
+        const float tanHalfY = std::tan(fovDeg * 0.5f * (3.14159265358979323846f / 180.0f));
+        const float tanHalfX = tanHalfY * aspect;
+        if (tanHalfY <= 1e-4f || tanHalfX <= 1e-4f) return false;
+
+        const float cotX = 1.0f / tanHalfX;
+        const float cotY = 1.0f / tanHalfY;
+        const float shX  = (std::isfinite(camSnap.shearX) && std::fabs(camSnap.shearX) < 0.25f) ? camSnap.shearX : 0.0f;
+        const float shY  = (std::isfinite(camSnap.shearY) && std::fabs(camSnap.shearY) < 0.25f) ? camSnap.shearY : 0.0f;
+        const float nearZ = std::clamp(camSnap.nearClip, 0.005f, 5.0f);
+
+        float minX = vpW, minY = vpH, maxX = 0.0f, maxY = 0.0f;
+        bool anyVis = false;
+        bool fullScreen = false;
+
+        for (int pi = 0; pi < count; ++pi) {
+            const auto& pr = snap.prims[pi];
+            const float kind = pr.rightKind[3];
+            float wx = pr.posRadius[0], wy = pr.posRadius[1], wz = pr.posRadius[2];
+            float rad = 0.15f;
+            float maxDist = 18.0f;
+            if (kind < 0.5f) {
+                rad = std::max(pr.posRadius[3] * 4.0f, 0.06f);
+            } else if (kind > 1.5f && kind < 2.5f) {
+                const float bx = pr.rightKind[0], by = pr.rightKind[1], bz = pr.rightKind[2];
+                const float ex = bx - wx, ey = by - wy, ez = bz - wz;
+                wx = 0.5f * (wx + bx);
+                wy = 0.5f * (wy + by);
+                wz = 0.5f * (wz + bz);
+                const float halfLen = 0.5f * std::sqrt(ex * ex + ey * ey + ez * ez);
+                rad = halfLen + std::max(pr.posRadius[3], pr.upAge[0]) * 2.5f + 0.03f;
+            } else {
+                const float hx = pr.posRadius[3], hy = pr.upAge[3], hz = pr.normAlpha[3];
+                rad = std::sqrt(hx * hx + hy * hy + hz * hz) + 0.02f;
+                if (kind > 2.5f) maxDist = 7.5f;
+            }
+            if (!std::isfinite(wx + wy + wz + rad)) continue;
+
+            const float dx = wx - camSnap.pos[0];
+            const float dy = wy - camSnap.pos[1];
+            const float dz = wz - camSnap.pos[2];
+            const float z  = dx * camSnap.fwd[0] + dy * camSnap.fwd[1] + dz * camSnap.fwd[2];
+            if (z + rad <= nearZ) continue;
+            if (z - rad > maxDist) continue;
+            if (z - rad <= nearZ + 0.02f) {
+                fullScreen = true;
+                anyVis = true;
+                break;
+            }
+
+            const float x = dx * camSnap.right[0] + dy * camSnap.right[1] + dz * camSnap.right[2];
+            const float y = dx * camSnap.up[0]    + dy * camSnap.up[1]    + dz * camSnap.up[2];
+            const float ndcCx = (x * cotX) / z - shX;
+            const float ndcCy = (y * cotY) / z - shY;
+            const float zMin  = std::max(z - rad, 0.05f);
+            const float ndcRx = (rad * cotX) / zMin;
+            const float ndcRy = (rad * cotY) / zMin;
+            if (ndcCx + ndcRx < -1.0f || ndcCx - ndcRx > 1.0f ||
+                ndcCy + ndcRy < -1.0f || ndcCy - ndcRy > 1.0f) {
+                continue;
+            }
+
+            const float px0 = ((ndcCx - ndcRx) * 0.5f + 0.5f) * vpW;
+            const float px1 = ((ndcCx + ndcRx) * 0.5f + 0.5f) * vpW;
+            const float py0 = (0.5f - (ndcCy + ndcRy) * 0.5f) * vpH;
+            const float py1 = (0.5f - (ndcCy - ndcRy) * 0.5f) * vpH;
+            if (px0 < minX) minX = px0;
+            if (px1 > maxX) maxX = px1;
+            if (py0 < minY) minY = py0;
+            if (py1 > maxY) maxY = py1;
+            anyVis = true;
+        }
+
+        if (!anyVis) return false;
+
+        const LONG maxW = static_cast<LONG>(hdrW);
+        const LONG maxH = static_cast<LONG>(hdrH);
+        const LONG vpMaxW = std::min<LONG>(maxW, static_cast<LONG>(std::lround(vpW)));
+        const LONG vpMaxH = std::min<LONG>(maxH, static_cast<LONG>(std::lround(vpH)));
+        if (fullScreen) {
+            outCopyBox     = {0u, 0u, 0u, static_cast<UINT>(hdrW), hdrH, 1u};
+            outScissor     = {0, 0, vpMaxW, vpMaxH};
+            outUseFullCopy = true;
+            return true;
+        }
+
+        constexpr LONG kPadPx = 48;
+        const LONG left   = std::max<LONG>(0, static_cast<LONG>(std::floor(minX)) - kPadPx) & ~7L;
+        const LONG top    = std::max<LONG>(0, static_cast<LONG>(std::floor(minY)) - kPadPx) & ~7L;
+        const LONG right  = std::min<LONG>(maxW, (static_cast<LONG>(std::ceil(maxX)) + kPadPx + 7L) & ~7L);
+        const LONG bottom = std::min<LONG>(maxH, (static_cast<LONG>(std::ceil(maxY)) + kPadPx + 7L) & ~7L);
+        if (right <= left || bottom <= top) return false;
+
+        outCopyBox = {static_cast<UINT>(left), static_cast<UINT>(top), 0u,
+                      static_cast<UINT>(right), static_cast<UINT>(bottom), 1u};
+        outScissor = {left, top, std::min<LONG>(right, vpMaxW), std::min<LONG>(bottom, vpMaxH)};
+        if (outScissor.right <= outScissor.left || outScissor.bottom <= outScissor.top) return false;
+
+        const uint64_t boxArea  = static_cast<uint64_t>(right - left) * static_cast<uint64_t>(bottom - top);
+        const uint64_t fullArea = hdrW * static_cast<uint64_t>(hdrH);
+        outUseFullCopy = (fullArea == 0u || (boxArea * 100u >= fullArea * 82u));
+        return true;
+    }
+
+    bool prepareHdrDrawFrame(UINT64 hdrW, UINT hdrH, uint8_t seamKind, uint64_t recordedRtSeq,
+                             PreparedHdrDraw& out) {
+        if (hdrW < 320 || hdrH < 180) return false;
+        if (!hasActivePrims_.load(std::memory_order_acquire)) return false;
+        if (!shadersReady_.load(std::memory_order_acquire)) return false;
+
+        FluidPrimSyncMeta metaSnap[kMaxFluidPrimitives]{};
+        bool hasMeta = false;
+        {
+            std::lock_guard<std::mutex> lk(frameMtx_);
+            out.count   = pendingCount_;
+            out.snap    = pendingCB_;
+            out.camSnap = pendingCam_;
+            hasMeta     = hasPendingMeta_;
+            if (hasMeta && out.count > 0) {
+                std::memcpy(metaSnap, pendingMeta_, static_cast<size_t>(out.count) * sizeof(FluidPrimSyncMeta));
+            }
+        }
+
+        // Full native render-FPS fluid physics step + exact Frame-K bone/camera sync & primitive repack!
+        if (auto syncFn = presentSyncFn_.load(std::memory_order_acquire)) {
+            syncFn(out.snap, out.camSnap, (hasMeta && out.count > 0) ? metaSnap : nullptr, out.count, recordedRtSeq);
+            out.count = std::clamp(out.count, 0, kMaxFluidPrimitives);
+            out.snap.camPosCount[3] = static_cast<float>(out.count);
+        }
+        if (out.count <= 0) return false;
+
+        const float W = static_cast<float>(hdrW);
+        const float H = static_cast<float>(hdrH);
+        float vpW = activeVpW_.load(std::memory_order_acquire);
+        float vpH = activeVpH_.load(std::memory_order_acquire);
+        if (seamKind != 1u || vpW < W - 32.5f || vpW > W + 0.5f || vpH < H - 32.5f || vpH > H + 0.5f) {
+            vpW = W;
+            vpH = H;
+        }
+        out.vpW = vpW;
+        out.vpH = vpH;
+
+        return computeVisibleScreenBox(out.snap, out.camSnap, out.count, vpW, vpH, hdrW, hdrH,
+                                       out.copyBox, out.scissor, out.useFullCopy);
+    }
+
     // ========================================================================
     //  PRIMARY v7.0 PATH: PRE-DOF LINEAR HDR INJECTION (on main graphics queue)
     // ========================================================================
@@ -2553,38 +2717,16 @@ private:
                              UINT64 hdrW, UINT hdrH, DXGI_FORMAT hdrFmt,
                              uint32_t entryLayout, uint8_t seamKind, uint8_t seamSubTier,
                              UINT splitIdx, UINT totalLists, uint64_t recordedRtSeq,
-                             bool* outEmptyAfterSync = nullptr) {
-        if (outEmptyAfterSync) *outEmptyAfterSync = false;
-        if (!queue || !hdrRT || hdrW < 320 || hdrH < 180) return false;
+                             PreparedHdrDraw& prep) {
+        if (!queue || !hdrRT || hdrW < 320 || hdrH < 180 || prep.count <= 0) return false;
         if (!hasActivePrims_.load(std::memory_order_acquire)) return false;
         if (!shadersReady_.load(std::memory_order_acquire)) return false;
 
-        FluidFrameCB snap{};
-        FluidCamState camSnap{};
-        FluidPrimSyncMeta metaSnap[kMaxFluidPrimitives]{};
-        bool hasMeta = false;
-        int count = 0;
-        {
-            std::lock_guard<std::mutex> lk(frameMtx_);
-            count   = pendingCount_;
-            snap    = pendingCB_;
-            camSnap = pendingCam_;
-            hasMeta = hasPendingMeta_;
-            if (hasMeta && count > 0) {
-                std::memcpy(metaSnap, pendingMeta_, static_cast<size_t>(count) * sizeof(FluidPrimSyncMeta));
-            }
-        }
-
-        // Full native render-FPS fluid physics step + exact Frame-K bone/camera sync & primitive repack!
-        if (auto syncFn = presentSyncFn_.load(std::memory_order_acquire)) {
-            syncFn(snap, camSnap, (hasMeta && count > 0) ? metaSnap : nullptr, count, recordedRtSeq);
-            count = std::clamp(count, 0, kMaxFluidPrimitives);
-            snap.camPosCount[3] = static_cast<float>(count);
-        }
-        if (count <= 0) {
-            if (outEmptyAfterSync) *outEmptyAfterSync = true;
-            return false;
-        }
+        FluidFrameCB& snap = prep.snap;
+        const FluidCamState& camSnap = prep.camSnap;
+        const int count = prep.count;
+        const float vpW = prep.vpW;
+        const float vpH = prep.vpH;
 
         std::lock_guard<std::mutex> glk(gpuMtx_);
         ID3D12Device* qDev = nullptr;
@@ -2633,14 +2775,6 @@ private:
 
         ID3D12Resource* albedoRes = selectLiveAlbedoForFrame(hdrW, hdrH);
         const bool hasAlbedo = (albedoRes != nullptr);
-
-        // Match GTA VI's exact RSSetViewports rect (e.g. 1707x960 inside 1712x960 padded DLSS Quality target!)
-        float vpW = activeVpW_.load(std::memory_order_acquire);
-        float vpH = activeVpH_.load(std::memory_order_acquire);
-        if (seamKind != 1u || vpW < W - 32.5f || vpW > W + 0.5f || vpH < H - 32.5f || vpH > H + 0.5f) {
-            vpW = W;
-            vpH = H;
-        }
 
         if (!prepareCameraRelativeCB(snap, camSnap, count, W, H, vpW, vpH, reversedZ, hasDepth, 2.0f /*Linear HDR*/, hasAlbedo)) {
             return false;
@@ -2745,7 +2879,19 @@ private:
             cmdList_->ResourceBarrier(2, b);
         }
 
-        cmdList_->CopyResource(hdrCopy_, hdrRT);
+        if (prep.useFullCopy) {
+            cmdList_->CopyResource(hdrCopy_, hdrRT);
+        } else {
+            D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+            dstLoc.pResource        = hdrCopy_;
+            dstLoc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dstLoc.SubresourceIndex = 0u;
+            D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+            srcLoc.pResource        = hdrRT;
+            srcLoc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            srcLoc.SubresourceIndex = 0u;
+            cmdList_->CopyTextureRegion(&dstLoc, prep.copyBox.left, prep.copyBox.top, 0u, &srcLoc, &prep.copyBox);
+        }
 
         // Transition `hdrRT` -> RENDER_TARGET (for fluid draw) & `hdrCopy_` -> SHADER_RESOURCE (for t1 Snell refraction + lighting)
         if (hasEnhFn) {
@@ -2785,9 +2931,8 @@ private:
         // ---- 3. Draw 3D Volumetric OCum Fluid into GTA VI's Pre-DoF Linear HDR Scene Color! ----
         cmdList_->OMSetRenderTargets(1, &hdrRtv, FALSE, nullptr);
         D3D12_VIEWPORT vp{0.0f, 0.0f, vpW, vpH, 0.0f, 1.0f};
-        D3D12_RECT sr{0, 0, static_cast<LONG>(std::lround(vpW)), static_cast<LONG>(std::lround(vpH))};
         cmdList_->RSSetViewports(1, &vp);
-        cmdList_->RSSetScissorRects(1, &sr);
+        cmdList_->RSSetScissorRects(1, &prep.scissor);
 
         ID3D12DescriptorHeap* heaps[] = {srvHeap_};
         cmdList_->SetDescriptorHeaps(1, heaps);
@@ -2869,12 +3014,14 @@ private:
                                       : ((seamSubTier == 2u) ? "PRE-DOF-SCENE(T1c-UAV)" : "PRE-DOF-SCENE(T1d-DoF)")))
                                      : ((seamKind == 2u) ? "POST-DLSS-FALLBACK"
                                       : ((seamKind == 3u) ? "PRE-BLOOM-FALLBACK" : "HDR-FALLBACK(T3)"));
-                char msg[480];
+                char msg[512];
                 std::snprintf(msg, sizeof(msg),
-                              "OCumD3D12: v7.24 LINEAR HDR draw active! seam=%s entryLay=%u hdrRT=%p %llux%u(vp=%.0fx%.0f) fmt=%d hasDepth=%d hasAlbedo=%d(%p) split=%u/%u rtRec=%llu cam=(%.2f,%.2f,%.2f) fov=%.1f near=%.3f asp=%.3f(vp=%.3f) sh=(%.5f,%.5f) prims=%d(sweat=%d,cum=%d)",
+                              "OCumD3D12: v7.24 LINEAR HDR draw active! seam=%s entryLay=%u hdrRT=%p %llux%u(vp=%.0fx%.0f) box=(%u,%u,%u,%u,full=%d) fmt=%d hasDepth=%d hasAlbedo=%d(%p) split=%u/%u rtRec=%llu cam=(%.2f,%.2f,%.2f) fov=%.1f near=%.3f asp=%.3f(vp=%.3f) sh=(%.5f,%.5f) prims=%d(sweat=%d,cum=%d)",
                               seamName,
                               entryLayout,
                               static_cast<void*>(hdrRT), static_cast<unsigned long long>(hdrW), hdrH, vpW, vpH,
+                              prep.copyBox.left, prep.copyBox.top, prep.copyBox.right, prep.copyBox.bottom,
+                              prep.useFullCopy ? 1 : 0,
                               static_cast<int>(hdrFmt), hasDepth ? 1 : 0, hasAlbedo ? 1 : 0,
                               static_cast<void*>(albedoRes), splitIdx, totalLists,
                               static_cast<unsigned long long>(recordedRtSeq),
@@ -2996,54 +3143,76 @@ private:
                 if (isTargetQ && wantDraw &&
                     self.findPreDofSplitIndex(num, lists, splitIdx, hdrRes, hdrW, hdrH, hdrFmt,
                                               expectedEntryLay, seamKind, seamSubTier, recordedRtSeq, hasHwEntryProof)) {
-                    // 1. Commit & execute all CLs BEFORE our Pre-DoF seam (also resets drawnInDofCycle_ if prev frame's CL[k] < splitIdx!)
-                    if (splitIdx > 0) {
-                        self.commitExecutedCmdLists(splitIdx, lists);
-                        self.origExec_(q, splitIdx, lists);
-                    }
-                    // 2. GPU-queue-serial per-DoF-cycle deduplication (ZERO cross-frame poisoning!) + D3D12 hardware entry proof:
-                    const bool alreadyDrewCycle = (seamKind == 1u && self.drawnInDofCycle_.load(std::memory_order_acquire));
-                    if (alreadyDrewCycle) {
+                    // 0. Check deduplication & CPU frustum/distance culling BEFORE splitting GTA VI's ExecuteCommandLists batch!
+                    //    NOTE: Never let a fallback tier (seamKind != 1) block PRE-DOF-SCENE(T1) on the same rtRec!
+                    const bool alreadyDrewRt =
+                        (seamKind != 1u && recordedRtSeq > 0u &&
+                         self.lastDrawnRtSeq_.load(std::memory_order_acquire) == recordedRtSeq);
+                    const bool alreadyDrewCycle =
+                        (seamKind == 1u && self.drawnInDofCycle_.load(std::memory_order_acquire));
+                    if (alreadyDrewRt || (alreadyDrewCycle && splitIdx == 0u)) {
                         self.hdrDupSeqSkip_.fetch_add(1u, std::memory_order_relaxed);
+                        self.commitExecutedCmdLists(num, lists);
                     } else {
-                        const uint32_t actualLay = self.queryCommittedHdrLayout(hdrRes);
-                        if (actualLay == expectedEntryLay || hasHwEntryProof) {
-                            if (actualLay != expectedEntryLay) {
-                                self.hdrSavedLayoutMismatch_.fetch_add(1u, std::memory_order_relaxed);
-                                if (self.savedLayLogCount_.fetch_add(1u, std::memory_order_relaxed) < 2u) {
-                                    char smsg[256];
-                                    std::snprintf(smsg, sizeof(smsg),
-                                                  "OCumD3D12: [flicker-fix] saved Pre-DoF frame via CL LayoutBefore=%u proof (sub=%u trackedLay=%u split=%u/%u rtRec=%llu)",
-                                                  expectedEntryLay, static_cast<unsigned>(seamSubTier),
-                                                  actualLay, splitIdx, num, static_cast<unsigned long long>(recordedRtSeq));
-                                    self.log(smsg);
+                        PreparedHdrDraw prep{};
+                        if (!self.prepareHdrDrawFrame(hdrW, hdrH, seamKind, recordedRtSeq, prep)) {
+                            if (seamKind == 1u) {
+                                self.drawnInDofCycle_.store(true, std::memory_order_release);
+                                if (recordedRtSeq > 0u) {
+                                    self.lastDrawnRtSeq_.store(recordedRtSeq, std::memory_order_release);
                                 }
                             }
-                            bool emptyAfterSync = false;
-                            if (self.renderIntoHdrTarget(q, hdrRes, hdrW, hdrH, hdrFmt,
-                                                         expectedEntryLay, seamKind, seamSubTier, splitIdx, num, recordedRtSeq,
-                                                         &emptyAfterSync) ||
-                                (seamKind == 1u && emptyAfterSync)) {
-                                if (seamKind == 1u) {
-                                    self.drawnInDofCycle_.store(true, std::memory_order_release);
+                            self.commitExecutedCmdLists(num, lists);
+                        } else {
+                            // 1. Commit & execute all CLs BEFORE our Pre-DoF seam (also resets drawnInDofCycle_ if prev frame's CL[k] < splitIdx!)
+                            if (splitIdx > 0) {
+                                self.commitExecutedCmdLists(splitIdx, lists);
+                                self.origExec_(q, splitIdx, lists);
+                            }
+                            // 2. GPU-queue-serial per-DoF-cycle deduplication + D3D12 hardware entry proof:
+                            const bool stillDupCycle =
+                                (seamKind == 1u && self.drawnInDofCycle_.load(std::memory_order_acquire));
+                            if (stillDupCycle) {
+                                self.hdrDupSeqSkip_.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                const uint32_t actualLay = self.queryCommittedHdrLayout(hdrRes);
+                                if (actualLay == expectedEntryLay || hasHwEntryProof) {
+                                    if (actualLay != expectedEntryLay) {
+                                        self.hdrSavedLayoutMismatch_.fetch_add(1u, std::memory_order_relaxed);
+                                        if (self.savedLayLogCount_.fetch_add(1u, std::memory_order_relaxed) < 2u) {
+                                            char smsg[256];
+                                            std::snprintf(smsg, sizeof(smsg),
+                                                          "OCumD3D12: [flicker-fix] saved Pre-DoF frame via CL LayoutBefore=%u proof (sub=%u trackedLay=%u split=%u/%u rtRec=%llu)",
+                                                          expectedEntryLay, static_cast<unsigned>(seamSubTier),
+                                                          actualLay, splitIdx, num, static_cast<unsigned long long>(recordedRtSeq));
+                                            self.log(smsg);
+                                        }
+                                    }
+                                    if (self.renderIntoHdrTarget(q, hdrRes, hdrW, hdrH, hdrFmt,
+                                                                 expectedEntryLay, seamKind, seamSubTier, splitIdx, num, recordedRtSeq,
+                                                                 prep)) {
+                                        if (seamKind == 1u) {
+                                            self.drawnInDofCycle_.store(true, std::memory_order_release);
+                                        }
+                                    }
+                                } else if (self.skipDiagCount_.fetch_add(1u, std::memory_order_relaxed) < 4u) {
+                                    char dmsg[256];
+                                    std::snprintf(dmsg, sizeof(dmsg),
+                                                  "OCumD3D12: [diag] skip Pre-DoF seam=%u sub=%u split=%u/%u hdrRT=%p actualLay=%u != expected=%u hdrTrack=%d",
+                                                  static_cast<unsigned>(seamKind), static_cast<unsigned>(seamSubTier),
+                                                  splitIdx, num, static_cast<void*>(hdrRes), actualLay, expectedEntryLay,
+                                                  self.hdrTrackCount_);
+                                    self.log(dmsg);
                                 }
                             }
-                        } else if (self.skipDiagCount_.fetch_add(1u, std::memory_order_relaxed) < 4u) {
-                            char dmsg[256];
-                            std::snprintf(dmsg, sizeof(dmsg),
-                                          "OCumD3D12: [diag] skip Pre-DoF seam=%u sub=%u split=%u/%u hdrRT=%p actualLay=%u != expected=%u hdrTrack=%d",
-                                          static_cast<unsigned>(seamKind), static_cast<unsigned>(seamSubTier),
-                                          splitIdx, num, static_cast<void*>(hdrRes), actualLay, expectedEntryLay,
-                                          self.hdrTrackCount_);
-                            self.log(dmsg);
+                            // 3. Commit & execute ALL remaining CLs (DoF CL[k] resets drawnInDofCycle_ = false for next frame!)
+                            if (splitIdx < num) {
+                                self.commitExecutedCmdLists(num - splitIdx, lists + splitIdx);
+                                self.origExec_(q, num - splitIdx, lists + splitIdx);
+                            }
+                            handledSplit = true;
                         }
                     }
-                    // 3. Commit & execute ALL remaining CLs (DoF CL[k] resets drawnInDofCycle_ = false for next frame!)
-                    if (splitIdx < num) {
-                        self.commitExecutedCmdLists(num - splitIdx, lists + splitIdx);
-                        self.origExec_(q, num - splitIdx, lists + splitIdx);
-                    }
-                    handledSplit = true;
                 } else {
                     if (wantDraw && self.hdrDrawCalls_.load(std::memory_order_relaxed) == 0u) {
                         const uint32_t missN = self.diagNoSplitTicks_.fetch_add(1u, std::memory_order_relaxed);

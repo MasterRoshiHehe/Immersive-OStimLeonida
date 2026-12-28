@@ -1869,7 +1869,7 @@ public:
 #endif
     }
 
-    void onSceneEnded() {
+    void onSceneEnded(bool redressed = true) {
         std::lock_guard<std::mutex> lk(fluidMtx_);
         for (auto& sp : spurts_) sp.stop();
         activeActorsFast_.clear();
@@ -1878,6 +1878,11 @@ public:
         for (auto& kv : records_) {
             kv.second.inSceneCached = false;
             kv.second.actorSlotIdx  = -1;
+            if (redressed) {
+                kv.second.upperUndressed = false;
+                kv.second.outerStripped  = false;
+                kv.second.lowerUndressed = false;
+            }
         }
         publishPostSceneRigTableLocked();
     }
