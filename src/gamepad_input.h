@@ -1022,7 +1022,20 @@ private:
 
     bool pollHardware(PadGamepad& outGp) {
 #if !defined(OSTIM_GAMEPAD_TEST_ONLY) && !defined(OSTIM_PENGVIN)
-        // 1. Dynamic XInput (player 0..3; sticky to active user until disconnect)
+        // 1. Prefer ViceHook 0.3.3+ merged pad (XInput + SDL3/PlayStation pads under larp).
+        //    CRITICAL: getPadState() is NEVER blocked by blockGameInput(VH_BLOCK_PAD_NAV),
+        //    whereas calling XInputGetState() directly while VH_BLOCK_PAD_NAV is active gets
+        //    A, B, and D-Pad stripped by ViceHook's own XInput hook (leaving only Left Stick
+        //    and LB+RB working in OStim menus).
+        if (vhGetPadState_) {
+            PadGamepad vh{};
+            if (vhGetPadState_(&vh) != 0) {
+                outGp = vh;
+                return true;
+            }
+        }
+
+        // 2. Fallback: Dynamic XInput (VISE / older ViceHook <= 0.3.2 without getPadState)
         if (xinputGetState_) {
             PadState st{};
             if (activeUser_ >= 0 && activeUser_ < 4) {
@@ -1038,15 +1051,6 @@ private:
                     outGp       = st.gamepad;
                     return true;
                 }
-            }
-        }
-
-        // 2. Fallback: ViceHook 0.3.3+ merged pad (supports SDL3 / PlayStation pads under larp)
-        if (vhGetPadState_) {
-            PadGamepad vh{};
-            if (vhGetPadState_(&vh) != 0) {
-                outGp = vh;
-                return true;
             }
         }
 #else
