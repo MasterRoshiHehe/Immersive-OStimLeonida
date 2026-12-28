@@ -3262,8 +3262,11 @@ inline int applyPedUndressMask(Ped ped, uint16_t targetStripMask, bool applyAnat
         saved.hasSavedExprs = true;
     }
 
-    // Remove ONLY OStimGTA-added anatomy if we are restoring covering upper or lower garments
-    // (never strip pre-existing female nipples/areolas — GitHub Issue #6)
+    // Remove OStimGTA-added anatomy if we are restoring covering upper or lower garments
+    // (never strip pre-existing female nipples/areolas — GitHub Issue #6).
+    // For males restoring lower garments, ALWAYS strip kCatMaleGenitals (even if not tracked in
+    // saved.addedAnatomyCats, e.g. after a previous scene with redressOnEnd=false) so the penis
+    // never clips through pants/shorts — matching redressPed().
     bool restoringLower = false;
     bool restoringUpper = false;
     for (const auto& sp : toRestore) {
@@ -3272,13 +3275,13 @@ inline int applyPedUndressMask(Ped ped, uint16_t targetStripMask, bool applyAnat
         if (sl == vsu::ClothSlot::MidLower || sl == vsu::ClothSlot::UnderLower) restoringLower = true;
         if (sl == vsu::ClothSlot::OuterUpper || sl == vsu::ClothSlot::MidUpper || sl == vsu::ClothSlot::UnderUpper) restoringUpper = true;
     }
-    if ((restoringLower || restoringUpper) && !saved.addedAnatomyCats.empty()) {
+    if (restoringLower || restoringUpper) {
         auto wasAddedByUs = [&](uint32_t cat) -> bool {
             return std::find(saved.addedAnatomyCats.begin(), saved.addedAnatomyCats.end(), cat) != saved.addedAnatomyCats.end();
         };
         std::vector<uint32_t> anatStrip;
         if (restoringLower) {
-            if (wasAddedByUs(kCatMaleGenitals))   anatStrip.push_back(kCatMaleGenitals);
+            if (!saved.isFemale || wasAddedByUs(kCatMaleGenitals)) anatStrip.push_back(kCatMaleGenitals);
             if (wasAddedByUs(kCatFemaleGenitals)) anatStrip.push_back(kCatFemaleGenitals);
         }
         if (restoringUpper && saved.isFemale) {
