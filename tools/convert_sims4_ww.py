@@ -1515,8 +1515,15 @@ def convert_ww_packages(
     #    XML definitions, and STBL strings across all input packages
     raw_clips_by_name: Dict[str, Tuple[int, bytes, str]] = {}
     raw_clips_by_short: Dict[str, Tuple[int, bytes, str]] = {}
+    raw_clips_by_instance: Dict[int, Tuple[int, bytes, str]] = {}
     stbl_all: Dict[int, str] = {}
     raw_xmls: List[bytes] = []
+
+    def _fnv1_64(s: str) -> int:
+        h = 0xCBF29CE484222325
+        for b in s.lower().encode("utf-8"):
+            h = ((h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF) ^ b
+        return h
 
     for pf in pkg_files:
         if cancel_event is not None and cancel_event.is_set():
@@ -1533,9 +1540,10 @@ def convert_ww_packages(
             elif res.res_type == TYPE_SNIPPET_XML:
                 raw_xmls.append(res.data)
             elif res.res_type == TYPE_CLIP:
-                cname = extract_s4_clip_name(res.data)
+                cname = extract_s4_clip_name(res.data) or f"clip_{res.instance:016x}"
+                entry = (res.instance, res.data, cname)
+                raw_clips_by_instance[res.instance] = entry
                 if cname:
-                    entry = (res.instance, res.data, cname)
                     raw_clips_by_name[cname.lower()] = entry
                     raw_clips_by_short[cname.split(":")[-1].lower()] = entry
 
@@ -1575,7 +1583,15 @@ def convert_ww_packages(
         missing = False
         for ac in anim.actors:
             key = ac.clip_name.lower()
-            entry = raw_clips_by_name.get(key) or raw_clips_by_short.get(key.split(":")[-1])
+            short_key = key.split(":")[-1]
+            entry = (
+                raw_clips_by_name.get(key)
+                or raw_clips_by_short.get(short_key)
+                or raw_clips_by_instance.get(_fnv1_64(key))
+                or raw_clips_by_instance.get(_fnv1_64(key) | (1 << 63))
+                or raw_clips_by_instance.get(_fnv1_64(short_key))
+                or raw_clips_by_instance.get(_fnv1_64(short_key) | (1 << 63))
+            )
             if entry is None:
                 missing = True
                 break

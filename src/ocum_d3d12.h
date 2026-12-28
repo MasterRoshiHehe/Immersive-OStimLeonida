@@ -237,17 +237,21 @@ using PFN_CmdListEnhBarrier = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList
 //      straight to origFn (zero dangling pointers in live heap CLs, zero crash on Insert reload!).
 //   3. When OStimGTA.asi reloads: rediscovers page via env var and atomically rebinds activeHook!
 enum OcD3D12StubSlot : int {
-    kStubPresent        = 0,
-    kStubResizeBuffers  = 1,
-    kStubExecCmdLists   = 2,
-    kStubCmdReset       = 3,
-    kStubCmdCopyRes     = 4,
-    kStubCmdRSSetVps    = 5,
-    kStubCmdUmdRSSetVps = 6,
-    kStubCmdBarrier     = 7,
-    kStubCmdClearDSV    = 8,
-    kStubCmdEnhBarrier  = 9,
-    kStubCount          = 10,
+    kStubPresent           = 0,
+    kStubResizeBuffers     = 1,
+    kStubExecCmdLists      = 2,
+    kStubCmdReset          = 3,
+    kStubCmdCopyRes        = 4,
+    kStubCmdRSSetVps       = 5,
+    kStubCmdUmdRSSetVps    = 6,
+    kStubCmdBarrier        = 7,
+    kStubCmdClearDSV       = 8,
+    kStubCmdEnhBarrier     = 9,
+    kStubCmdUmdCopyRes     = 10,
+    kStubCmdUmdBarrier     = 11,
+    kStubCmdUmdClearDSV    = 12,
+    kStubCmdUmdEnhBarrier  = 13,
+    kStubCount             = 14,
 };
 
 struct alignas(64) OcD3D12StubEntry {
@@ -286,7 +290,7 @@ inline void initOcD3D12StubEntry(OcD3D12StubEntry& e) {
 
 struct OcD3D12StubPage {
     static constexpr uint64_t kMagic   = 0x4F43554D31325354ULL; // "OCUM12ST"
-    static constexpr uint32_t kVersion = 1u;
+    static constexpr uint32_t kVersion = 2u;
     uint64_t         magic;
     uint32_t         version;
     uint32_t         reserved;
@@ -428,11 +432,17 @@ public:
                         resolveOrigOrSlot(queueVtable_[10], kStubExecCmdLists));
                     std::atomic_thread_fence(std::memory_order_release);
 
-                    // Rebind UMD fast-path RSSetViewports stub if populated during an earlier reload
-                    if (stubPage_->entries[kStubCmdUmdRSSetVps].origFn.load(std::memory_order_acquire) != nullptr) {
-                        stubPage_->entries[kStubCmdUmdRSSetVps].activeHook.store(
-                            reinterpret_cast<void*>(&hookCmdUmdRSSetViewports), std::memory_order_release);
-                    }
+                    // Rebind UMD/proxy fast-path stubs if populated during an earlier reload
+                    auto rebindUmd = [&](OcD3D12StubSlot slot, void* fn) {
+                        if (stubPage_->entries[slot].origFn.load(std::memory_order_acquire) != nullptr) {
+                            stubPage_->entries[slot].activeHook.store(fn, std::memory_order_release);
+                        }
+                    };
+                    rebindUmd(kStubCmdUmdRSSetVps,   reinterpret_cast<void*>(&hookCmdUmdRSSetViewports));
+                    rebindUmd(kStubCmdUmdCopyRes,    reinterpret_cast<void*>(&hookCmdUmdCopyRes));
+                    rebindUmd(kStubCmdUmdBarrier,    reinterpret_cast<void*>(&hookCmdUmdBarrier));
+                    rebindUmd(kStubCmdUmdClearDSV,   reinterpret_cast<void*>(&hookCmdUmdClearDSV));
+                    rebindUmd(kStubCmdUmdEnhBarrier, reinterpret_cast<void*>(&hookCmdUmdEnhBarrier));
 
                     ok = bindAndPatchSlot(&scVtable_[8],     kStubPresent,       reinterpret_cast<void*>(&hookPresent),       reinterpret_cast<void**>(&origPresent_)) &&
                          bindAndPatchSlot(&scVtable_[13],    kStubResizeBuffers, reinterpret_cast<void*>(&hookResizeBuffers), reinterpret_cast<void**>(&origResize_)) &&
@@ -802,19 +812,18 @@ private:
                           bool isFullSwapSize) {
         clSpin_.lock();
         ClTrackEntry* slot = getOrAllocClSlotLocked(cl);
-        const bool isWriteToRead =
-            (layBefore == kEnhLayUAV || layBefore == kEnhLayRenderTarget) &&
-            (layAfter  == kEnhLayGenericRead || layAfter == kEnhLayShaderRes);
         const bool isReadableAfter =
-            (layAfter == kEnhLayGenericRead || layAfter == kEnhLayShaderRes);
+            (layAfter == kEnhLayGenericRead || layAfter == kEnhLayShaderRes || layAfter == kEnhLayCommon);
+        const bool isReadableBefore =
+            (layBefore == kEnhLayGenericRead || layBefore == kEnhLayShaderRes || layBefore == kEnhLayCommon);
+        const bool isWriteToRead =
+            (layBefore == kEnhLayUAV || layBefore == kEnhLayRenderTarget) && isReadableAfter;
 
         uint8_t stepBits = 0u;
-        if (layBefore == kEnhLayUAV && isReadableAfter)                              stepBits |= 0x01u; // 3->1
-        if ((layBefore == kEnhLayGenericRead || layBefore == kEnhLayShaderRes) &&
-            layAfter == kEnhLayRenderTarget)                                         stepBits |= 0x02u; // 1->2
-        if (layBefore == kEnhLayRenderTarget && isReadableAfter)                     stepBits |= 0x04u; // 2->1
-        if ((layBefore == kEnhLayGenericRead || layBefore == kEnhLayShaderRes) &&
-            layAfter == kEnhLayUAV)                                                  stepBits |= 0x10u; // 1->3
+        if (layBefore == kEnhLayUAV && isReadableAfter)                  stepBits |= 0x01u; // 3->1/6/0
+        if (isReadableBefore && layAfter == kEnhLayRenderTarget)         stepBits |= 0x02u; // 1/6/0->2
+        if (layBefore == kEnhLayRenderTarget && isReadableAfter)         stepBits |= 0x04u; // 2->1/6/0
+        if (isReadableBefore && layAfter == kEnhLayUAV)                  stepBits |= 0x10u; // 1/6/0->3
 
         bool touchedBeforeInCl = false;
         for (uint32_t i = 0; i < slot->hdrEvCount; ++i) {
@@ -1240,7 +1249,9 @@ private:
                 if (!s) continue;
                 for (uint32_t h = 0; h < s->hdrEvCount; ++h) {
                     if (s->hdrEvRes[h] == hdrA && s->hdrEvEndedWrite[h] &&
-                        (s->hdrEvLayAfter[h] == kEnhLayGenericRead || s->hdrEvLayAfter[h] == kEnhLayShaderRes)) {
+                        (s->hdrEvLayAfter[h] == kEnhLayGenericRead ||
+                         s->hdrEvLayAfter[h] == kEnhLayShaderRes ||
+                         s->hdrEvLayAfter[h] == kEnhLayCommon)) {
                         outSplitIdx            = static_cast<UINT>(k + 1);
                         outHdrRes              = hdrA;
                         outHdrW                = hdrW;
@@ -1388,7 +1399,8 @@ private:
                 for (uint32_t h = 0; h < clJ->hdrEvCount; ++h) {
                     if (clJ->hdrEvRes[h] == cand && clJ->hdrEvEndedWrite[h] &&
                         (clJ->hdrEvLayAfter[h] == kEnhLayGenericRead ||
-                         clJ->hdrEvLayAfter[h] == kEnhLayShaderRes)) {
+                         clJ->hdrEvLayAfter[h] == kEnhLayShaderRes ||
+                         clJ->hdrEvLayAfter[h] == kEnhLayCommon)) {
                         outSplitIdx            = static_cast<UINT>(j + 1);
                         outHdrRes              = cand;
                         outHdrW                = clJ->hdrEvW[h];
@@ -1643,11 +1655,13 @@ private:
         for (int i = 0; i < cnt; ++i) {
             const auto& e = snap[i];
             if (!e.res) continue;
-            // Allow up to 12 Present ticks slack for DLSS-G 2x/3x/4x Multi-Frame Generation pipelining
-            if (e.lastFrameSeq == 0 || curSeq < e.lastFrameSeq || (curSeq - e.lastFrameSeq) > 12u) continue;
-            // Accept ALL pixel-shader-readable Enhanced depth layouts (1=GENERIC_READ, 5=DEPTH_READ, 6=SHADER_RESOURCE,
-            // 19=0x13 RAGE9 combined DEPTH_STENCIL_READ|SHADER_RESOURCE) -> ZERO spurious depth-skip flicker!
-            const bool enhDepthReadable = (e.lastEnhLayout == kEnhLayGenericRead ||
+            // Allow up to 64 Present ticks slack for Kerosene / DLSS-G 2x/3x/4x Multi-Frame Generation pipelining
+            // (scoring below still strongly prioritizes fresh age <= 6u depth buffers!)
+            if (e.lastFrameSeq == 0 || curSeq < e.lastFrameSeq || (curSeq - e.lastFrameSeq) > 64u) continue;
+            // Accept ALL pixel-shader-readable Enhanced depth layouts (0=COMMON on Darner, 1=GENERIC_READ,
+            // 5=DEPTH_READ, 6=SHADER_RESOURCE, 19=0x13 RAGE9 combined DEPTH_STENCIL_READ|SHADER_RESOURCE)
+            const bool enhDepthReadable = (e.lastEnhLayout == kEnhLayCommon ||
+                                           e.lastEnhLayout == kEnhLayGenericRead ||
                                            e.lastEnhLayout == kEnhLayShaderRes ||
                                            e.lastEnhLayout == kEnhLayDepthRead ||
                                            e.lastEnhLayout == 19u);
@@ -1881,68 +1895,75 @@ private:
         void** recVt = *reinterpret_cast<void***>(cl);
         if (!recVt) return;
 
-        void* const stubEnh = stubPage_->codePtr(kStubCmdEnhBarrier);
-        void* const stubBar = stubPage_->codePtr(kStubCmdBarrier);
-        void* const stubVp  = stubPage_->codePtr(kStubCmdRSSetVps);
-        void* const stubUVp = stubPage_->codePtr(kStubCmdUmdRSSetVps);
-        void* const origEnh = reinterpret_cast<void*>(primaryOrigEnhBarrier_.load(std::memory_order_acquire));
-        void* const origBar = reinterpret_cast<void*>(primaryOrigBarrier_.load(std::memory_order_acquire));
+        void* const stubEnh  = stubPage_->codePtr(kStubCmdEnhBarrier);
+        void* const stubUEnh = stubPage_->codePtr(kStubCmdUmdEnhBarrier);
+        void* const stubBar  = stubPage_->codePtr(kStubCmdBarrier);
+        void* const stubUBar = stubPage_->codePtr(kStubCmdUmdBarrier);
+        void* const stubClr  = stubPage_->codePtr(kStubCmdClearDSV);
+        void* const stubUClr = stubPage_->codePtr(kStubCmdUmdClearDSV);
+        void* const stubCpy  = stubPage_->codePtr(kStubCmdCopyRes);
+        void* const stubUCpy = stubPage_->codePtr(kStubCmdUmdCopyRes);
+        void* const stubVp   = stubPage_->codePtr(kStubCmdRSSetVps);
+        void* const stubUVp  = stubPage_->codePtr(kStubCmdUmdRSSetVps);
+        void* const origEnh  = reinterpret_cast<void*>(primaryOrigEnhBarrier_.load(std::memory_order_acquire));
+        void* const origBar  = reinterpret_cast<void*>(primaryOrigBarrier_.load(std::memory_order_acquire));
+        void* const origClr  = reinterpret_cast<void*>(primaryOrigClear_.load(std::memory_order_acquire));
 
-        const bool enhOk = (!origEnh || recVt[80] == stubEnh || recVt[80] != origEnh);
-        const bool barOk = (!origBar || recVt[26] == stubBar || recVt[26] != origBar);
-        const bool vpOk  = (recVt[21] == stubVp || recVt[21] == stubUVp ||
-                            cl->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT);
-        if (enhOk && barOk && vpOk) return;
+        const bool isDirect = (cl->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT);
+        const bool enhOk = (!origEnh || recVt[80] == stubEnh || recVt[80] == stubUEnh);
+        const bool barOk = (!origBar || recVt[26] == stubBar || recVt[26] == stubUBar);
+        const bool clrOk = (!origClr || recVt[47] == stubClr || recVt[47] == stubUClr);
+        const bool vpOk  = (!isDirect || recVt[21] == stubVp || recVt[21] == stubUVp);
+        if (enhOk && barOk && clrOk && vpOk) return;
 
         std::lock_guard<std::mutex> lk(clVtMtx_);
         void* const origRst = reinterpret_cast<void*>(primaryOrigReset_.load(std::memory_order_acquire));
         void* const origCpy = reinterpret_cast<void*>(primaryOrigCopyRes_.load(std::memory_order_acquire));
         void* const origVp  = reinterpret_cast<void*>(primaryOrigRSSetVps_.load(std::memory_order_acquire));
-        void* const origClr = reinterpret_cast<void*>(primaryOrigClear_.load(std::memory_order_acquire));
 
         bool patchedCore = false;
+        uint32_t umdMask = 0u;
+        auto patchOrUmd = [&](void** slotPtr, void* origPrimary, void* stubPrimary,
+                              OcD3D12StubSlot umdSlot, void* umdHookFn, uint32_t bit) {
+            void* cur = *slotPtr;
+            void* stubUmd = stubPage_->codePtr(umdSlot);
+            if (!cur || cur == stubPrimary || cur == stubUmd) return;
+            if (origPrimary && cur == origPrimary) {
+                if (patchVtableSlotSafe(slotPtr, stubPrimary, nullptr)) patchedCore = true;
+            } else {
+                auto& uEntry = stubPage_->entries[umdSlot];
+                void* expectedNull = nullptr;
+                uEntry.origFn.compare_exchange_strong(expectedNull, cur, std::memory_order_acq_rel);
+                if (uEntry.origFn.load(std::memory_order_acquire) == cur) {
+                    uEntry.activeHook.store(umdHookFn, std::memory_order_release);
+                    if (patchVtableSlotSafe(slotPtr, stubUmd, nullptr)) {
+                        patchedCore = true;
+                        umdMask |= bit;
+                    }
+                }
+            }
+        };
+
         if (origRst && recVt[10] == origRst) {
             patchVtableSlotSafe(&recVt[10], stubPage_->codePtr(kStubCmdReset), nullptr);
             patchedCore = true;
         }
-        if (origCpy && recVt[17] == origCpy) {
-            patchVtableSlotSafe(&recVt[17], stubPage_->codePtr(kStubCmdCopyRes), nullptr);
-            patchedCore = true;
+        patchOrUmd(&recVt[17], origCpy, stubCpy, kStubCmdUmdCopyRes,    reinterpret_cast<void*>(&hookCmdUmdCopyRes),    1u);
+        patchOrUmd(&recVt[26], origBar, stubBar, kStubCmdUmdBarrier,    reinterpret_cast<void*>(&hookCmdUmdBarrier),    2u);
+        patchOrUmd(&recVt[47], origClr, stubClr, kStubCmdUmdClearDSV,   reinterpret_cast<void*>(&hookCmdUmdClearDSV),   4u);
+        if (origEnh) {
+            patchOrUmd(&recVt[80], origEnh, stubEnh, kStubCmdUmdEnhBarrier, reinterpret_cast<void*>(&hookCmdUmdEnhBarrier), 8u);
         }
-        if (origBar && recVt[26] == origBar) {
-            patchVtableSlotSafe(&recVt[26], stubBar, nullptr);
-            patchedCore = true;
-        }
-        if (origClr && recVt[47] == origClr) {
-            patchVtableSlotSafe(&recVt[47], stubPage_->codePtr(kStubCmdClearDSV), nullptr);
-            patchedCore = true;
-        }
-        if (origEnh && recVt[80] == origEnh) {
-            patchVtableSlotSafe(&recVt[80], stubEnh, nullptr);
-            patchedCore = true;
-        }
-        if (cl->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            void* curVp = recVt[21];
-            if (origVp && curVp == origVp) {
-                patchVtableSlotSafe(&recVt[21], stubVp, nullptr);
-            } else if (curVp && curVp != stubVp && curVp != stubUVp) {
-                // D3D12Core SetupVTable overwrote recVt[21] with UMD fast-path RSSetViewports!
-                auto& uEntry = stubPage_->entries[kStubCmdUmdRSSetVps];
-                void* expectedNull = nullptr;
-                uEntry.origFn.compare_exchange_strong(expectedNull, curVp, std::memory_order_acq_rel);
-                if (uEntry.origFn.load(std::memory_order_acquire) == curVp) {
-                    uEntry.activeHook.store(reinterpret_cast<void*>(&hookCmdUmdRSSetViewports), std::memory_order_release);
-                    patchVtableSlotSafe(&recVt[21], stubUVp, nullptr);
-                }
-            }
+        if (isDirect) {
+            patchOrUmd(&recVt[21], origVp, stubVp, kStubCmdUmdRSSetVps, reinterpret_cast<void*>(&hookCmdUmdRSSetViewports), 16u);
         }
         if (patchedCore) {
             const uint32_t cnt = patchedRecVtCount_.fetch_add(1u, std::memory_order_relaxed) + 1u;
             if (cnt <= 3u) {
-                char msg[192];
+                char msg[224];
                 std::snprintf(msg, sizeof(msg),
-                              "OCumD3D12: patched pre-init per-CL recording vtable #%u (cl=%p recVt=%p)",
-                              cnt, static_cast<void*>(cl), static_cast<void*>(recVt));
+                              "OCumD3D12: patched pre-init per-CL recording vtable #%u (cl=%p recVt=%p umd=0x%X)",
+                              cnt, static_cast<void*>(cl), static_cast<void*>(recVt), umdMask);
                 log(msg);
             }
         }
@@ -2693,11 +2714,13 @@ private:
         const uint32_t entrySync = (entryLayout == kEnhLayRenderTarget) ? kEnhSyncRenderTarget : kEnhSyncAll;
         const uint32_t entryAcc  = (entryLayout == kEnhLayRenderTarget) ? kEnhAccRenderTarget
                                  : ((entryLayout == kEnhLayUAV)         ? kEnhAccUAV
-                                 : ((entryLayout == kEnhLayGenericRead) ? kEnhAccGenericRead : kEnhAccShaderRes));
+                                 : ((entryLayout == kEnhLayCommon)      ? 0u
+                                 : ((entryLayout == kEnhLayGenericRead) ? kEnhAccGenericRead : kEnhAccShaderRes)));
         const D3D12_RESOURCE_STATES legacyEntryState =
             (entryLayout == kEnhLayRenderTarget) ? D3D12_RESOURCE_STATE_RENDER_TARGET
           : ((entryLayout == kEnhLayUAV)         ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-                                                 : D3D12_RESOURCE_STATE_GENERIC_READ);
+          : ((entryLayout == kEnhLayCommon)      ? D3D12_RESOURCE_STATE_COMMON
+                                                 : D3D12_RESOURCE_STATE_GENERIC_READ));
 
         if (hasEnhFn) {
             const uint32_t copySyncB = (hdrCopyLayout_ == kEnhLayCommon) ? kEnhSyncAll : kEnhSyncPixelShading;
@@ -3046,6 +3069,7 @@ private:
         self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
         const bool isOwn = (cl == self.ownCmdList_.load(std::memory_order_relaxed));
         if (self.active_.load(std::memory_order_acquire) && !isOwn) {
+            self.resetCalls_.fetch_add(1u, std::memory_order_relaxed);
             self.clearClEntry(cl);
         }
         auto orig = self.findOrigReset(cl);
@@ -3057,9 +3081,10 @@ private:
         return hr;
     }
 
-    static void STDMETHODCALLTYPE hookCmdCopyRes(ID3D12GraphicsCommandList* cl,
-                                                 ID3D12Resource* pDst,
-                                                 ID3D12Resource* pSrc) {
+    static void hookCmdCopyResImpl(ID3D12GraphicsCommandList* cl,
+                                   ID3D12Resource* pDst,
+                                   ID3D12Resource* pSrc,
+                                   bool isUmdFastPath) {
         auto& self = instance();
         self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
         if (self.active_.load(std::memory_order_acquire) &&
@@ -3099,9 +3124,26 @@ private:
                 }
             }
         }
-        auto orig = self.findOrigCopyRes(cl);
+        PFN_CmdListCopyResource orig = nullptr;
+        if (isUmdFastPath && self.stubPage_) {
+            orig = reinterpret_cast<PFN_CmdListCopyResource>(
+                self.stubPage_->entries[kStubCmdUmdCopyRes].origFn.load(std::memory_order_acquire));
+        }
+        if (!orig) orig = self.findOrigCopyRes(cl);
         if (orig) orig(cl, pDst, pSrc);
         self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdCopyRes(ID3D12GraphicsCommandList* cl,
+                                                 ID3D12Resource* pDst,
+                                                 ID3D12Resource* pSrc) {
+        hookCmdCopyResImpl(cl, pDst, pSrc, false);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdUmdCopyRes(ID3D12GraphicsCommandList* cl,
+                                                    ID3D12Resource* pDst,
+                                                    ID3D12Resource* pSrc) {
+        hookCmdCopyResImpl(cl, pDst, pSrc, true);
     }
 
     static void hookCmdRSSetViewportsImpl(ID3D12GraphicsCommandList* cl,
@@ -3148,9 +3190,10 @@ private:
         hookCmdRSSetViewportsImpl(cl, numViewports, pViewports, true);
     }
 
-    static void STDMETHODCALLTYPE hookCmdBarrier(ID3D12GraphicsCommandList* cl,
-                                                 UINT num,
-                                                 const D3D12_RESOURCE_BARRIER* barriers) {
+    static void hookCmdBarrierImpl(ID3D12GraphicsCommandList* cl,
+                                   UINT num,
+                                   const D3D12_RESOURCE_BARRIER* barriers,
+                                   bool isUmdFastPath) {
         auto& self = instance();
         self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
         if (self.active_.load(std::memory_order_acquire) &&
@@ -3210,20 +3253,39 @@ private:
                 }
             }
         }
-        auto orig = self.findOrigBarrier(cl);
+        PFN_CmdListResourceBarrier orig = nullptr;
+        if (isUmdFastPath && self.stubPage_) {
+            orig = reinterpret_cast<PFN_CmdListResourceBarrier>(
+                self.stubPage_->entries[kStubCmdUmdBarrier].origFn.load(std::memory_order_acquire));
+        }
+        if (!orig) orig = self.findOrigBarrier(cl);
         if (orig) orig(cl, num, barriers);
         self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
     }
 
-    static void STDMETHODCALLTYPE hookCmdEnhBarrier(ID3D12GraphicsCommandList* cl,
-                                                    UINT32 numGroups,
-                                                    const D3D12BarGroup* groups) {
+    static void STDMETHODCALLTYPE hookCmdBarrier(ID3D12GraphicsCommandList* cl,
+                                                 UINT num,
+                                                 const D3D12_RESOURCE_BARRIER* barriers) {
+        hookCmdBarrierImpl(cl, num, barriers, false);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdUmdBarrier(ID3D12GraphicsCommandList* cl,
+                                                    UINT num,
+                                                    const D3D12_RESOURCE_BARRIER* barriers) {
+        hookCmdBarrierImpl(cl, num, barriers, true);
+    }
+
+    static void hookCmdEnhBarrierImpl(ID3D12GraphicsCommandList* cl,
+                                      UINT32 numGroups,
+                                      const D3D12BarGroup* groups,
+                                      bool isUmdFastPath) {
         auto& self = instance();
         self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
         if (self.active_.load(std::memory_order_acquire) &&
             numGroups > 0 && groups &&
             cl != self.ownCmdList_.load(std::memory_order_relaxed) &&
             cl->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            self.enhCalls_.fetch_add(1u, std::memory_order_relaxed);
             ID3D12Resource* trackedSceneRT = self.lastTier1SceneRT_.load(std::memory_order_relaxed);
             ID3D12Resource* trackedAlb     = self.albedoRes_.load(std::memory_order_relaxed);
             const UINT64 swapW = self.swapChainW_.load(std::memory_order_relaxed);
@@ -3303,8 +3365,52 @@ private:
                 }
             }
         }
-        auto orig = self.findOrigEnhBarrier(cl);
+        PFN_CmdListEnhBarrier orig = nullptr;
+        if (isUmdFastPath && self.stubPage_) {
+            orig = reinterpret_cast<PFN_CmdListEnhBarrier>(
+                self.stubPage_->entries[kStubCmdUmdEnhBarrier].origFn.load(std::memory_order_acquire));
+        }
+        if (!orig) orig = self.findOrigEnhBarrier(cl);
         if (orig) orig(cl, numGroups, groups);
+        self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdEnhBarrier(ID3D12GraphicsCommandList* cl,
+                                                    UINT32 numGroups,
+                                                    const D3D12BarGroup* groups) {
+        hookCmdEnhBarrierImpl(cl, numGroups, groups, false);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdUmdEnhBarrier(ID3D12GraphicsCommandList* cl,
+                                                       UINT32 numGroups,
+                                                       const D3D12BarGroup* groups) {
+        hookCmdEnhBarrierImpl(cl, numGroups, groups, true);
+    }
+
+    static void hookCmdClearDSVImpl(ID3D12GraphicsCommandList* cl,
+                                    D3D12_CPU_DESCRIPTOR_HANDLE dsv,
+                                    D3D12_CLEAR_FLAGS flags,
+                                    FLOAT depth,
+                                    UINT8 stencil,
+                                    UINT numRects,
+                                    const D3D12_RECT* rects,
+                                    bool isUmdFastPath) {
+        auto& self = instance();
+        self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
+        if (self.active_.load(std::memory_order_acquire) &&
+            (flags & D3D12_CLEAR_FLAG_DEPTH) != 0 &&
+            numRects == 0u &&
+            cl != self.ownCmdList_.load(std::memory_order_relaxed)) {
+            if (depth <= 0.001f)      self.clearZeroCount_.fetch_add(1u, std::memory_order_relaxed);
+            else if (depth >= 0.999f) self.clearOneCount_.fetch_add(1u, std::memory_order_relaxed);
+        }
+        PFN_CmdListClearDSV orig = nullptr;
+        if (isUmdFastPath && self.stubPage_) {
+            orig = reinterpret_cast<PFN_CmdListClearDSV>(
+                self.stubPage_->entries[kStubCmdUmdClearDSV].origFn.load(std::memory_order_acquire));
+        }
+        if (!orig) orig = self.findOrigClear(cl);
+        if (orig) orig(cl, dsv, flags, depth, stencil, numRects, rects);
         self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
     }
 
@@ -3315,18 +3421,17 @@ private:
                                                   UINT8 stencil,
                                                   UINT numRects,
                                                   const D3D12_RECT* rects) {
-        auto& self = instance();
-        self.inFlight_.fetch_add(1, std::memory_order_acq_rel);
-        if (self.active_.load(std::memory_order_acquire) &&
-            (flags & D3D12_CLEAR_FLAG_DEPTH) != 0 &&
-            numRects == 0u &&
-            cl != self.ownCmdList_.load(std::memory_order_relaxed)) {
-            if (depth <= 0.001f)      self.clearZeroCount_.fetch_add(1u, std::memory_order_relaxed);
-            else if (depth >= 0.999f) self.clearOneCount_.fetch_add(1u, std::memory_order_relaxed);
-        }
-        auto orig = self.findOrigClear(cl);
-        if (orig) orig(cl, dsv, flags, depth, stencil, numRects, rects);
-        self.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
+        hookCmdClearDSVImpl(cl, dsv, flags, depth, stencil, numRects, rects, false);
+    }
+
+    static void STDMETHODCALLTYPE hookCmdUmdClearDSV(ID3D12GraphicsCommandList* cl,
+                                                     D3D12_CPU_DESCRIPTOR_HANDLE dsv,
+                                                     D3D12_CLEAR_FLAGS flags,
+                                                     FLOAT depth,
+                                                     UINT8 stencil,
+                                                     UINT numRects,
+                                                     const D3D12_RECT* rects) {
+        hookCmdClearDSVImpl(cl, dsv, flags, depth, stencil, numRects, rects, true);
     }
 
     // Lock-free cached verification that a Direct queue belongs to GTA VI's main ID3D12Device
@@ -3376,13 +3481,17 @@ private:
         for (int i = 0; i < dCnt; ++i) dSnap[i] = depthTable_[i];
         depthSpin_.unlock();
 
-        char dmsg[320];
+        char dmsg[360];
         std::snprintf(dmsg, sizeof(dmsg),
-                      "OCumD3D12: [diag] 120 direct execs w/ active prims but 0 HDR draws (isTargetQ=%d lockedRT=%p hdrTrack=%d depthTable=%d num=%u swap=%llux%u seq=%llu)",
+                      "OCumD3D12: [diag] 120 direct execs w/ active prims but 0 HDR draws (isTargetQ=%d lockedRT=%p hdrTrack=%d depthTable=%d num=%u swap=%llux%u seq=%llu rst=%u rb=%u enh=%u clVt=%d)",
                       isTargetQ ? 1 : 0, static_cast<void*>(lockedRT),
                       hCnt, dCnt, num,
                       static_cast<unsigned long long>(swapW), swapH,
-                      static_cast<unsigned long long>(curSeq));
+                      static_cast<unsigned long long>(curSeq),
+                      resetCalls_.load(std::memory_order_relaxed),
+                      rbCalls_.load(std::memory_order_relaxed),
+                      enhCalls_.load(std::memory_order_relaxed),
+                      clVtCountAtom_.load(std::memory_order_relaxed));
         log(dmsg);
 
         if (hCnt > 0) {
@@ -3485,7 +3594,9 @@ private:
     std::atomic<uint32_t> skipDiagCount_{0};
     std::atomic<uint32_t> savedLayLogCount_{0};
     std::atomic<uint32_t> diagNoSplitTicks_{0};
+    std::atomic<uint32_t> resetCalls_{0};
     std::atomic<uint32_t> rbCalls_{0};
+    std::atomic<uint32_t> enhCalls_{0};
     std::atomic<uint32_t> clearZeroCount_{0};
     std::atomic<uint32_t> clearOneCount_{0};
     std::atomic<bool>     lastHadDepth_{false};

@@ -1067,6 +1067,131 @@ public:
         return true;
     }
 
+    // ---- Smooth Analog Gamepad Stick Control for Sliders & Alignment (VISF-style) ----
+    // Called every tick from tickGamepad() while a menu is open.
+    //   - ALIGN_MENU: Right Stick X/Y smoothly move X/Y, LT/RT move Z (or Rot while RB is held),
+    //     and Left Stick X smoothly adjusts the currently highlighted axis row (2..6).
+    //   - Slider/Value menus (BODY_MORPH_MENU, PHOTO_STUDIO_MENU, SETTINGS_MENU, APPEARANCE_MENU,
+    //     ACTORS_MENU): Right Stick X drives proportional smooth stepping (2..26 steps/sec, zero
+    //     initial repeat delay) while D-Pad Left/Right keeps crisp 1-step precision.
+    bool handleGamepadAnalogMenu(float lx, float ly, float rx, float ry,
+                                 float lt, float rt, bool lbHeld, bool rbHeld, float dtSec) {
+        if (dtSec <= 0.0f || dtSec > 0.25f) dtSec = 0.016f;
+        std::lock_guard<std::mutex> lk(stateMtx_);
+        if (panel_ == UiPanel::NONE) return false;
+        if (rebindCapture_ >= 0) return false;
+
+        auto curve = [](float v) -> float {
+            const float a = std::fabs(v);
+            if (a < 0.08f) return 0.0f;
+            return (v >= 0.0f ? 1.0f : -1.0f) * a * a;
+        };
+
+        bool consumed = false;
+
+        if (panel_ == UiPanel::ALIGN_MENU) {
+            const int actorCount  = std::max(1, static_cast<int>(view_.alignSlots.size()));
+            const int targetCount = actorCount + 1;
+            alignActorIdx_ = std::clamp(alignActorIdx_, 0, targetCount - 1);
+            alignStepIdx_  = std::clamp(alignStepIdx_, 0, kAlignStepCount - 1);
+            const bool wholeScene = (alignActorIdx_ == 0);
+            const int  slot       = alignActorIdx_ - 1;
+            const float fineMul   = lbHeld ? 0.30f : 1.0f;
+            // Base continuous speed scales with selected Align Step (10 steps/sec at full stick tilt)
+            const float posRate   = kAlignPosSteps[alignStepIdx_] * 10.0f * fineMul;
+            const float rotRate   = kAlignRotSteps[alignStepIdx_] * 10.0f * fineMul;
+            const float sclRate   = kAlignSclSteps[alignStepIdx_] * 10.0f * fineMul;
+
+            auto emitAxis = [&](int axis, float delta) {
+                if (std::fabs(delta) < 1e-6f) return;
+                UiCommand cmd{};
+                cmd.type     = wholeScene ? UiCommandType::SCENE_SHIFT : UiCommandType::ALIGN_ADJUST;
+                cmd.intArg   = wholeScene ? 0 : slot;
+                cmd.subArg   = axis;
+                cmd.floatArg = delta;
+                pushCommand(std::move(cmd));
+                consumed = true;
+            };
+
+            const float crx = curve(rx);
+            const float cry = curve(ry);
+            if (crx != 0.0f) emitAxis(0, crx * posRate * dtSec);  // X (Left/Right)
+            if (cry != 0.0f) emitAxis(1, cry * posRate * dtSec);  // Y (Fwd/Back)
+
+            const float trig = rt - lt;
+            if (std::fabs(trig) > 0.06f) {
+                if (rbHeld) emitAxis(3, trig * rotRate * dtSec);  // Rotation
+                else        emitAxis(2, trig * posRate * dtSec);  // Z (Up/Down)
+            }
+
+            // Left Stick X smoothly adjusts highlighted axis row (2=X,3=Y,4=Z,5=Rot,6=Scale)
+            if (cursor_ >= 2 && cursor_ <= (wholeScene ? 5 : 6) &&
+                std::fabs(lx) > 0.15f && std::fabs(lx) > std::fabs(ly) * 1.15f) {
+                const int axis = cursor_ - 2;
+                const float rate = (axis == 3) ? rotRate : ((axis == 4) ? sclRate : posRate);
+                emitAxis(axis, curve(lx) * rate * dtSec);
+            }
+            return consumed;
+        }
+
+        // Smooth proportional analog scrolling on slider/value menus via Right Stick X
+        const bool isSliderPanel =
+            (panel_ == UiPanel::BODY_MORPH_MENU   ||
+             panel_ == UiPanel::PHOTO_STUDIO_MENU ||
+             panel_ == UiPanel::SETTINGS_MENU     ||
+             panel_ == UiPanel::APPEARANCE_MENU   ||
+             panel_ == UiPanel::ACTORS_MENU);
+        static float s_sliderAccum = 0.0f;
+        if (!isSliderPanel) {
+            s_sliderAccum = 0.0f;
+            return false;
+        }
+
+        if (std::fabs(rx) > 0.14f && std::fabs(rx) >= std::fabs(ry) * 0.7f) {
+            const float speedMul = lbHeld ? 0.35f : (rbHeld ? 1.8f : 1.0f);
+            const float sign     = (rx >= 0.0f) ? 1.0f : -1.0f;
+            const float mag      = std::pow(std::fabs(rx), 1.6f);
+            // Smooth continuous rate: ~1.5 steps/sec at light tilt up to ~24 steps/sec at full tilt
+            const float stepsPerSec = (1.5f + mag * 22.5f) * speedMul;
+            if ((s_sliderAccum > 0.0f && sign < 0.0f) || (s_sliderAccum < 0.0f && sign > 0.0f)) {
+                s_sliderAccum = 0.0f;
+            }
+            s_sliderAccum += sign * stepsPerSec * dtSec;
+
+            int steps = static_cast<int>(s_sliderAccum);
+            if (steps != 0) {
+                s_sliderAccum -= static_cast<float>(steps);
+                const bool goRight = (steps > 0);
+                const int  n       = std::min(std::abs(steps), 4);
+                for (int i = 0; i < n; ++i) {
+                    switch (panel_) {
+                        case UiPanel::BODY_MORPH_MENU:
+                            handleBodyMorphMenuInputLocked(false, false, !goRight, goRight, false, false, false, false);
+                            break;
+                        case UiPanel::PHOTO_STUDIO_MENU:
+                            handlePhotoStudioMenuInputLocked(false, false, !goRight, goRight, false, false, false, false);
+                            break;
+                        case UiPanel::SETTINGS_MENU:
+                            handleSettingsMenuInputLocked(false, false, !goRight, goRight, false, false, false, false);
+                            break;
+                        case UiPanel::APPEARANCE_MENU:
+                            handleAppearanceMenuInputLocked(false, false, !goRight, goRight, false, false, false, false);
+                            break;
+                        case UiPanel::ACTORS_MENU:
+                            handleActorsMenuInputLocked(false, false, !goRight, goRight, false, false, false, false);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                consumed = true;
+            }
+        } else {
+            s_sliderAccum = 0.0f;
+        }
+        return consumed;
+    }
+
     // ---- Keybind capture bridge (called from the keyboard-handler thread) ----
     // While capturing, the next key press from onKey replaces the selected bind.
     int rebindCaptureIndex() {

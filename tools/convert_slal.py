@@ -172,6 +172,7 @@ def _resolve_slal_clip(
     stage_1based: int,
     available_stems: Set[str],
     by_suffix: Dict[str, str],
+    alias_map: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     candidates: List[str] = []
     if stage_id:
@@ -184,6 +185,10 @@ def _resolve_slal_clip(
     for c in candidates:
         if c in available_stems:
             return c
+        if alias_map:
+            mapped = alias_map.get(c)
+            if mapped and mapped in available_stems:
+                return mapped
         if c in by_suffix:
             return by_suffix[c]
     return None
@@ -194,6 +199,7 @@ def build_slal_scenes(
     pack_root: str,
     available_stems: Set[str],
     *,
+    alias_map: Optional[Dict[str, str]] = None,
     excl: Optional[Callable[[str], bool]] = None,
 ) -> Tuple[List[Tuple[str, str, str, Dict]], List[Tuple[str, str, str, bool]]]:
     """Synthesize OStim scene payloads and clip aliases from SLAL JSONs.
@@ -254,7 +260,9 @@ def build_slal_scenes(
                     st_list = a_obj.get("stages") or []
                     st_obj = st_list[s_idx] if s_idx < len(st_list) and isinstance(st_list[s_idx], dict) else {}
                     stage_id = str(st_obj.get("id") or "").strip()
-                    clip = _resolve_slal_clip(stage_id, anim_id, a_idx + 1, s_idx + 1, available_stems, by_suffix)
+                    clip = _resolve_slal_clip(
+                        stage_id, anim_id, a_idx + 1, s_idx + 1, available_stems, by_suffix, alias_map=alias_map
+                    )
                     if clip is None:
                         ok = False
                         break

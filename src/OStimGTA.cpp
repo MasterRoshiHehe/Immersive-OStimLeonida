@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0.1) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0.4) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -4623,13 +4623,10 @@ static void tickGamepad(uint64_t nowMs) {
     // keys (e.g. Up Arrow -> DPAD_UP -> in-game phone) unless VH_BLOCK_KEYBOARD (1) is requested each tick.
     if (menuOpen) {
         g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
-        if (gf.connected) {
-            nat::disableAllControlActions(0);
-        } else {
-            // Belt-and-suspenders RAGE-level phone suppression (INPUT_PHONE=27, INPUT_CELLPHONE_UP=172)
-            nat::disableControlAction(0, 27, true);
-            nat::disableControlAction(0, 172, true);
-        }
+        // Always suppress RAGE pad actions while OStim menu is open (even without a physical gamepad):
+        // under LMB/LARP/VODKA, keyboard-to-pad presets translate VK_UP -> DPAD_UP -> in-game phone
+        // inside the launcher's own DLL outside game.exe/SDL3.dll IAT.
+        nat::disableAllControlActions(0);
     } else if (inScene && g_freeCam.isActive()) {
         g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
         if (gf.connected) {
@@ -4675,14 +4672,35 @@ static void tickGamepad(uint64_t nowMs) {
 
     // ---- 4. Active Menu Navigation ----
     if (menuOpen) {
+        static uint64_t s_lastGpMenuMs = 0;
+        const float gpDtSec = (s_lastGpMenuMs > 0 && nowMs > s_lastGpMenuMs && (nowMs - s_lastGpMenuMs) < 250ULL)
+                                  ? (static_cast<float>(nowMs - s_lastGpMenuMs) * 0.001f)
+                                  : 0.016f;
+        s_lastGpMenuMs = nowMs;
+
         bool consumed = false;
+        const bool lbHeld = (gf.held & gamepad::kBtnLeftShoulder) != 0;
+        const bool rbHeld = (gf.held & gamepad::kBtnRightShoulder) != 0;
+        const bool inAlignMenu = (g_ui.currentPanel() == ui::UiPanel::ALIGN_MENU);
+
+        // Smooth analog stick control for alignment & menu sliders (VISF-style)
+        const bool analogConsumed = g_ui.handleGamepadAnalogMenu(gf.lx, gf.ly, gf.rx, gf.ry, gf.lt, gf.rt, lbHeld, rbHeld, gpDtSec);
+        if (analogConsumed) {
+            consumed = true;
+        }
+
         auto sendNav = [&](DWORD vk) {
             if (g_ui.handleMenuKey(vk, false)) consumed = true;
         };
         if (gf.navUp)    sendNav(VK_GAMEPAD_DPAD_UP);
         if (gf.navDown)  sendNav(VK_GAMEPAD_DPAD_DOWN);
-        if (gf.navLeft)  sendNav(VK_GAMEPAD_DPAD_LEFT);
-        if (gf.navRight) sendNav(VK_GAMEPAD_DPAD_RIGHT);
+        // In ALIGN_MENU, suppress digital Left-Stick Left/Right while smooth analog Left Stick X is driving an axis
+        const bool suppressStickLR = inAlignMenu && analogConsumed && (std::fabs(gf.lx) > 0.15f) &&
+                                     ((gf.held & (gamepad::kBtnDpadLeft | gamepad::kBtnDpadRight)) == 0);
+        if (!suppressStickLR) {
+            if (gf.navLeft)  sendNav(VK_GAMEPAD_DPAD_LEFT);
+            if (gf.navRight) sendNav(VK_GAMEPAD_DPAD_RIGHT);
+        }
 
         if (gf.justPressed & gamepad::kBtnA) sendNav(VK_GAMEPAD_A);
         if (gf.justPressed & gamepad::kBtnB) sendNav(VK_GAMEPAD_B);
@@ -4691,7 +4709,7 @@ static void tickGamepad(uint64_t nowMs) {
         if (gf.justPressed & gamepad::kBtnLeftShoulder)  sendNav(VK_GAMEPAD_LEFT_SHOULDER);
         if (gf.justPressed & gamepad::kBtnRightShoulder) sendNav(VK_GAMEPAD_RIGHT_SHOULDER);
 
-        if (gf.ltRepeat) {
+        if (gf.ltRepeat && !inAlignMenu) {
             if (g_ui.currentPanel() == ui::UiPanel::SEARCH_MENU) {
                 sendNav(VK_GAMEPAD_LEFT_TRIGGER);
             } else if (inScene) {
@@ -4699,7 +4717,7 @@ static void tickGamepad(uint64_t nowMs) {
                 consumed = true;
             }
         }
-        if (gf.rtRepeat) {
+        if (gf.rtRepeat && !inAlignMenu) {
             if (g_ui.currentPanel() == ui::UiPanel::SEARCH_MENU) {
                 sendNav(VK_GAMEPAD_RIGHT_TRIGGER);
             } else if (inScene) {
@@ -5122,7 +5140,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.7.0.1 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.7.0.4 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),

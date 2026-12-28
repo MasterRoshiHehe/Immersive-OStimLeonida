@@ -1529,6 +1529,7 @@ def discover_all_pack_sources(
                 if fn.lower().startswith("annotations") and fn.lower().endswith(".json"):
                     for k, v in load_timed_annotations_json(os.path.join(dp, fn)).items():
                         g_anns[k].extend(v)
+        pack_alias_map: Dict[str, str] = {}
         for md in layout["meshes"]:
             lm, pm, al = add_animlists_under(md, gexcl)
             g_loop.update(lm)
@@ -1539,6 +1540,7 @@ def discover_all_pack_sources(
             for ev, tgt, lp in al:
                 all_aliases.append((ev, tgt, pack_label, lp))
                 g_aliases.append((ev, tgt, pack_label, lp))
+                pack_alias_map[ev] = tgt
         pack_ostim_scenes = 0
         for od in layout["ostim"]:
             found = collect_scenes_from_dir(pack_label, os.path.join(od, "scenes"), excl=gexcl)
@@ -1555,7 +1557,7 @@ def discover_all_pack_sources(
             try:
                 import convert_slal  # type: ignore
                 slal_scenes, slal_aliases = convert_slal.build_slal_scenes(
-                    pack_label, groot, set(clips.keys()), excl=gexcl
+                    pack_label, groot, set(clips.keys()), alias_map=pack_alias_map, excl=gexcl
                 )
                 for sid, src_jf, rel_sub, sdata in slal_scenes:
                     ss = SceneSource(sid, pack_label, src_jf, rel_sub, sdata)
