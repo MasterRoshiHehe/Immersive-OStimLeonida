@@ -374,6 +374,8 @@ public:
         endOnPlayerOrgasm_           = cfg.endOnPlayerOrgasm;
         endOnAllOrgasm_              = cfg.endOnAllOrgasm;
         autoSpeedControl_            = cfg.autoSpeedControl;
+        autoNextStage_               = cfg.autoNextStage;
+        autoNextLoops_               = std::clamp(cfg.autoNextLoops, 1, 10);
         autoModeAnimDurationSec_     = std::clamp(cfg.autoModeAnimDurationSec, 5.0f, 90.0f);
         autoModeForeplayThreshold_   = std::clamp(cfg.autoModeForeplayThreshold, 10.0f, 90.0f);
         autoModeForeplayDurationSec_ = std::clamp(cfg.autoModeForeplayDurationSec, 4.0f, 90.0f);
@@ -594,6 +596,8 @@ public:
         if (cb_.onNotify) cb_.onNotify(i18n::tr(i18n::Str::MsgThreadSceneEnded));
     }
 
+    void setExternalSequenceActive(bool active) { externalSeqActive_ = active; }
+
     // Must be called every script fiber tick while active.
     void tick(float dtSec) {
         if (!active_ || !currentNode_ || !graph_) return;
@@ -675,7 +679,7 @@ public:
             a.animPhaseSec = actorNext;
         }
 
-        // 4. Transition queue progression
+        // 4. Transition queue & Automatic Next stage progression
         const float nodeDur = std::max(0.15f, sceneDurationSec_);
         if (currentNode_->isTransition) {
             if (phaseSec_ >= nodeDur) {
@@ -684,7 +688,18 @@ public:
         } else if (!nodeQueue_.empty() && phaseSec_ >= std::min(nodeDur, 0.45f)) {
             advanceTransitionQueue();
         } else if (phaseSec_ >= nodeDur) {
-            phaseSec_ = std::fmod(phaseSec_, nodeDur);
+            ++stageLoopCount_;
+            bool advanced = false;
+            if (autoNextStage_ && !externalSeqActive_ && !anyClimaxing() &&
+                stageLoopCount_ >= std::max(1, autoNextLoops_)) {
+                const int nextIdx = graph_->findAutoNextNavIndex(*currentNode_, actorCount());
+                if (nextIdx >= 0) {
+                    advanced = navigateOption(static_cast<size_t>(nextIdx));
+                }
+            }
+            if (!advanced) {
+                phaseSec_ = std::fmod(phaseSec_, nodeDur);
+            }
         }
 
         // 5. Rhythmic stroke peak foley (fallback when clip lacks explicit OStimPeak annotations)
@@ -1612,6 +1627,10 @@ private:
     bool                          endOnPlayerOrgasm_           = false;
     bool                          endOnAllOrgasm_              = false;
     bool                          autoSpeedControl_            = true;
+    bool                          autoNextStage_               = false;
+    int                           autoNextLoops_               = 1;
+    int                           stageLoopCount_              = 0;
+    bool                          externalSeqActive_           = false;
     bool                          userOverrodeSpeedThisScene_  = false;
     float                         sceneEntryMaxExc_            = 0.0f;
     float                         autoSpeedCooldownSec_        = 0.0f;
@@ -2733,6 +2752,7 @@ private:
         }
         sceneEntryMaxExc_           = std::clamp(maxExcNow, 0.0f, 88.0f);
         phaseSec_                   = 0.0f;
+        stageLoopCount_             = 0;
         strokeFoleyAccum_           = 0.0f;
         holdAutoFloorLift();  // keep the previous stage's lift until the new stage has settled
         for (ThreadActorState& a : actors_) {

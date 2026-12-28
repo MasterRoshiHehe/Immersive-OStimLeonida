@@ -1441,18 +1441,63 @@ private:
         linkSequences();
     }
 
-    // "Next" / "Next(climax)" navigation or a next / arrow_right icon.
+    // "Next" / "Next(climax)" / "Next: ..." navigation or a next / arrow_right icon (excluding hub pagination).
     static bool isForwardNav(const NavOption& nav) {
+        const std::string& raw = nav.descriptionKey.empty() ? nav.description : nav.descriptionKey;
         std::string d;
-        d.reserve(nav.descriptionKey.size());
-        for (const char ch : nav.descriptionKey) {
+        d.reserve(raw.size());
+        for (const char ch : raw) {
             if (ch != ' ') d.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
         }
-        if (d == "next" || d == "next(climax)") return true;
+        if (d.rfind("nextpage", 0) == 0 || d.rfind("back", 0) == 0 ||
+            d.rfind("prev", 0) == 0 || d.rfind("return", 0) == 0) {
+            return false;
+        }
+        if (d == "next" || d == "next(climax)" || d.rfind("next:", 0) == 0) return true;
         const size_t slash = nav.icon.find_last_of('/');
         const std::string icon = strutil::toLower(slash == std::string::npos ? nav.icon : nav.icon.substr(slash + 1));
         return icon == "next" || icon == "arrow_right";
     }
+
+public:
+    // Finds the best valid "Next" navigation index on `node` for Automatic Next Navigation:
+    //   1. Exact match for precomputed linear chain `node.seqNext` (preserves routeNodes transitions).
+    //   2. Explicit forward `Next` / `Next(climax)` / `Next: ...` / `arrow_right` navigation.
+    //   3. SLAL multi-stage forward link (`"(Stage N)"` without Back/Prev/Return).
+    // Returns -1 if no valid Next target exists for `actorCount`.
+    int findAutoNextNavIndex(const SceneNode& node, int expectedActorCount) const {
+        auto validDst = [&](const NavOption& opt) -> bool {
+            if (opt.destination.empty() || opt.destination == node.id) return false;
+            const SceneNode* dst = findNode(opt.destination);
+            return dst && dst->hasAnimation && !dst->isTransition &&
+                   dst->actorCount() == expectedActorCount;
+        };
+
+        if (!node.seqNext.empty()) {
+            for (size_t i = 0; i < node.navigations.size(); ++i) {
+                if (node.navigations[i].destination == node.seqNext && validDst(node.navigations[i])) {
+                    return static_cast<int>(i);
+                }
+            }
+        }
+        for (size_t i = 0; i < node.navigations.size(); ++i) {
+            if (isForwardNav(node.navigations[i]) && validDst(node.navigations[i])) {
+                return static_cast<int>(i);
+            }
+        }
+        for (size_t i = 0; i < node.navigations.size(); ++i) {
+            const NavOption& opt = node.navigations[i];
+            if (!validDst(opt)) continue;
+            const std::string low = strutil::toLower(opt.descriptionKey.empty() ? opt.description : opt.descriptionKey);
+            if (low.rfind("back", 0) == 0 || low.rfind("prev", 0) == 0 || low.rfind("return", 0) == 0) continue;
+            if (low.find("(stage ") != std::string::npos) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+private:
 
     // Orders scenes along their forward navigations. Only strict one-to-one links count (a scene with one forward
     // target that no other scene also leads to), so branching or merging graphs stay unordered; every chain is

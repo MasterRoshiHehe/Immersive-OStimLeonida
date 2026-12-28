@@ -1963,6 +1963,8 @@ struct ActorPoseSlot {
     double    anchorQpcSec     = 0.0;
     float     anchorClipTime   = 0.0f;
     float     prevClipTime     = 0.0f;
+    float     prevSpeed        = 1.0f;
+    bool      prevLooping      = true;
     double    fadeStartQpcSec  = 0.0;
     float     fadeDurationSec  = 0.0f;
     float     speed            = 1.0f;
@@ -3958,9 +3960,10 @@ inline bool calcGtaSpineShift(const ActorPoseSlot& a, const PoseT& pose, float o
 }
 
 template <typename PoseT>
-__declspec(noinline) inline void blendPrevClipPose(const ActorPoseSlot& actor, float alpha, PoseT& pose) {
+__declspec(noinline) inline void blendPrevClipPose(const ActorPoseSlot& actor, float elapsed, float alpha, PoseT& pose) {
     PoseT prevPose{};
-    actor.prevClip->sampleInto(actor.prevClipTime, prevPose, actor.prevClip->isLooping());
+    const float prevT = actor.prevClipTime + elapsed * std::max(0.05f, actor.prevSpeed);
+    actor.prevClip->sampleInto(prevT, prevPose, actor.prevLooping);
 
     // Blend the slide, not the raw offset: a lerp of offsets collapses the waist when the pelvis turns ~180 deg
     const bool blendSpine0 = pose.hasSpine0Off || prevPose.hasSpine0Off;
@@ -4018,12 +4021,13 @@ inline void sampleActorPoseInto(const ActorPoseSlot& actor, double nowSec, PoseT
     const float curTime = evalActorClipTime(actor, nowSec);
     actor.clip->sampleInto(curTime, pose, actor.looping);
 
-    // Optional smooth SLERP crossfade from previous clip during scene transitions (noinline keeps hot stack tiny)
+    // Optional smoothstep SLERP crossfade from previous clip during scene transitions (noinline keeps hot stack tiny)
     if (actor.prevClip && actor.fadeDurationSec > 1e-4f) {
         const float elapsed = static_cast<float>(nowSec - actor.fadeStartQpcSec);
         if (elapsed >= 0.0f && elapsed < actor.fadeDurationSec) {
-            const float alpha = std::clamp(elapsed / actor.fadeDurationSec, 0.0f, 1.0f);
-            blendPrevClipPose(actor, alpha, pose);
+            const float u = std::clamp(elapsed / actor.fadeDurationSec, 0.0f, 1.0f);
+            const float alpha = u * u * (3.0f - 2.0f * u);
+            blendPrevClipPose(actor, elapsed, alpha, pose);
         }
     }
     applyActorTilt(actor, pose);
@@ -8142,6 +8146,10 @@ inline void shutdown(bool processTerminating) {
 // ============================================================================
 class SkeletonManager {
 public:
+    void setTransitionBlendSec(float sec) {
+        transitionBlendSec_ = std::clamp(sec, 0.0f, 1.5f);
+    }
+
     bool setActorAnim(int actorSlot,
                       Ped ped,
                       const std::shared_ptr<const OAnimClip>& clip,
@@ -8174,7 +8182,9 @@ public:
 
         const double nowSec = math::qpcSeconds();
         std::shared_ptr<const OAnimClip> prevClip;
-        float prevTime = 0.0f;
+        float prevTime    = 0.0f;
+        float prevSpeed   = 1.0f;
+        bool  prevLooping = true;
         const bool samePed             = ma.occupied && (ma.ped == ped);
         FacialControlState savedFacial = ma.pose.facial;
         const float savedEntityScale   = samePed ? ma.pose.entityScale : 1.0f;
@@ -8193,9 +8203,11 @@ public:
         const contacts::Track* const oldTrack     = samePed ? ma.pose.contactTrack : nullptr;
         const int8_t                 oldSceneSlot = samePed ? ma.pose.sceneSlot : int8_t{-1};
 
-        if (!needBind && crossfade && ma.clip) {
-            prevClip = ma.clip;
-            prevTime = evalActorClipTime(ma.pose, nowSec);
+        if (!needBind && crossfade && transitionBlendSec_ > 1e-4f && ma.clip) {
+            prevClip    = ma.clip;
+            prevTime    = evalActorClipTime(ma.pose, nowSec);
+            prevSpeed   = ma.pose.speed;
+            prevLooping = ma.pose.looping;
         }
 
         if (needBind) {
@@ -8230,10 +8242,12 @@ public:
         ma.pose.clip           = ma.clip.get();
         ma.pose.prevClip       = ma.prevClip ? ma.prevClip.get() : nullptr;
         ma.pose.anchorQpcSec   = nowSec;
-        ma.pose.anchorClipTime = std::max(0.0f, phaseSec);
-        ma.pose.prevClipTime   = prevTime;
+        ma.pose.anchorClipTime  = std::max(0.0f, phaseSec);
+        ma.pose.prevClipTime    = prevTime;
+        ma.pose.prevSpeed       = prevSpeed;
+        ma.pose.prevLooping     = prevLooping;
         ma.pose.fadeStartQpcSec = nowSec;
-        ma.pose.fadeDurationSec = ma.prevClip ? 0.25f : 0.0f;
+        ma.pose.fadeDurationSec = ma.prevClip ? transitionBlendSec_ : 0.0f;
         ma.pose.speed          = std::max(0.05f, speed);
         ma.pose.looping        = looping;
         ma.pose.playing        = true;
@@ -8971,6 +8985,7 @@ private:
 
     ManagedActor  slots_[kMaxActors];
     ActorPoseSlot scratchPose_{};
+    float         transitionBlendSec_ = 0.4f;
 };
 
 }  // namespace ostim::skel

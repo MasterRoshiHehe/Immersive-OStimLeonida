@@ -128,6 +128,9 @@ struct OStimConfig {
     // ---- AutoMode ----
     bool  enableAutoModeDefault       = false;
     bool  autoSpeedControl            = true;
+    bool  autoNextStage               = false;  // auto-advance along "Next" links when each stage finishes
+    int   autoNextLoops               = 1;      // 1 .. 10 full clip loops before advancing to Next
+    float transitionBlendSec          = 0.4f;   // 0.0 .. 1.5 smooth pose crossfade duration on stage switches (0 = off)
     float autoModeAnimDurationSec     = 20.0f;  // 5.0 .. 90.0
     float autoModeForeplayThreshold   = 35.0f;  // 10.0 .. 90.0
     float autoModeForeplayDurationSec = 16.0f;  // 4.0 .. 90.0
@@ -282,6 +285,9 @@ struct OStimConfig {
 
         enableAutoModeDefault       = def.enableAutoModeDefault;
         autoSpeedControl            = def.autoSpeedControl;
+        autoNextStage               = def.autoNextStage;
+        autoNextLoops               = def.autoNextLoops;
+        transitionBlendSec          = def.transitionBlendSec;
         autoModeAnimDurationSec     = def.autoModeAnimDurationSec;
         autoModeForeplayThreshold   = def.autoModeForeplayThreshold;
         autoModeForeplayDurationSec = def.autoModeForeplayDurationSec;
@@ -805,6 +811,9 @@ struct OStimConfig {
             } else if (section == "AUTOMODE") {
                 if      (key == "ENABLEAUTOMODEDEFAULT")       enableAutoModeDefault       = parseBool(val, enableAutoModeDefault);
                 else if (key == "AUTOSPEEDCONTROL")            autoSpeedControl            = parseBool(val, autoSpeedControl);
+                else if (key == "AUTONEXTSTAGE")               autoNextStage               = parseBool(val, autoNextStage);
+                else if (key == "AUTONEXTLOOPS")               autoNextLoops               = parseInt(val, autoNextLoops, 1, 10);
+                else if (key == "TRANSITIONBLENDSEC")          transitionBlendSec          = parseFloat(val, transitionBlendSec, 0.0f, 1.5f);
                 else if (key == "AUTOMODEANIMDURATIONSEC")     autoModeAnimDurationSec     = parseFloat(val, autoModeAnimDurationSec, 5.0f, 90.0f);
                 else if (key == "AUTOMODEFOREPLAYTHRESHOLD")   autoModeForeplayThreshold   = parseFloat(val, autoModeForeplayThreshold, 10.0f, 90.0f);
                 else if (key == "AUTOMODEFOREPLAYDURATIONSEC") autoModeForeplayDurationSec = parseFloat(val, autoModeForeplayDurationSec, 4.0f, 90.0f);
@@ -1033,6 +1042,10 @@ struct OStimConfig {
         f << "[AutoMode]\n";
         f << "enableAutoModeDefault=" << bstr(enableAutoModeDefault) << "\n";
         f << "autoSpeedControl="      << bstr(autoSpeedControl)      << "\n";
+        f << "autoNextStage="         << bstr(autoNextStage)         << "\n";
+        f << "autoNextLoops="         << std::clamp(autoNextLoops, 1, 10) << "\n";
+        std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(transitionBlendSec, 0.0f, 1.5f));
+        f << "transitionBlendSec="    << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.1f", std::clamp(autoModeAnimDurationSec, 5.0f, 90.0f));
         f << "autoModeAnimDurationSec="     << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.1f", std::clamp(autoModeForeplayThreshold, 10.0f, 90.0f));

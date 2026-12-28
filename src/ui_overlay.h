@@ -1727,6 +1727,9 @@ private:
         static const SettingItemDesc kAutoMode[] = {
             {Str::SetAutoModeDefault,  SettingKind::Bool,        &OStimConfig::enableAutoModeDefault,   nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetAutoSpeedControl, SettingKind::Bool,        &OStimConfig::autoSpeedControl,        nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetAutoNextStage,    SettingKind::Bool,        &OStimConfig::autoNextStage,           nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetAutoNextLoops,    SettingKind::IntAutoCount,nullptr, nullptr,                               1.0f, 10.0f, 1.0f, &OStimConfig::autoNextLoops},
+            {Str::SetTransitionBlend,  SettingKind::FloatSec,    nullptr, &OStimConfig::transitionBlendSec,      0.0f,  1.5f, 0.1f},
             {Str::SetAutoAnimDur,      SettingKind::FloatSec,    nullptr, &OStimConfig::autoModeAnimDurationSec,     5.0f, 90.0f, 2.0f},
             {Str::SetAutoForeplayThresh,SettingKind::FloatRawPct,nullptr, &OStimConfig::autoModeForeplayThreshold,  10.0f, 90.0f, 5.0f},
             {Str::SetAutoForeplayDur,  SettingKind::FloatSec,    nullptr, &OStimConfig::autoModeForeplayDurationSec, 4.0f, 90.0f, 2.0f},

@@ -442,6 +442,9 @@ enum class Str : uint16_t {
     // Settings Tab 4: AutoMode
     SetAutoModeDefault,
     SetAutoSpeedControl,
+    SetAutoNextStage,
+    SetAutoNextLoops,
+    SetTransitionBlend,
     SetAutoAnimDur,
     SetAutoForeplayThresh,
     SetAutoForeplayDur,
@@ -1413,6 +1416,12 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Auto-Mode by default", "Mode Auto par défaut", "Auto-Modus als Standard", "Modo Auto predefinito", "Modo Auto por defecto", "Modo Auto padrão", "Tryb Auto domyślnie", "Авто-режим по умолчанию", "기본 자동 모드", "デフォルトでオート", "默认开启自动模式", "預設開啟自動模式"},
     /* SetAutoSpeedControl */
     {"Auto speed control", "Contrôle vitesse auto", "Auto-Tempokontrolle", "Controllo veloc. auto", "Control velocidad auto", "Controle veloc. auto", "Auto-kontrola prędkości", "Авто-контроль скорости", "자동 속도 조절", "自動速度制御", "自动速度控制", "自動速度控制"},
+    /* SetAutoNextStage */
+    {"Auto-Next stage", "Étape suivante auto", "Auto-Weiter (Stufe)", "Avanzamento auto (Next)", "Avance auto (Next)", "Avanço auto (Next)", "Auto-następny etap", "Авто-переход Next", "자동 다음 단계 (Next)", "自動Next進行", "自动下一阶段 (Next)", "自動下一階段 (Next)"},
+    /* SetAutoNextLoops */
+    {"Loops before Auto-Next", "Boucles avant Auto-Next", "Loops vor Auto-Weiter", "Cicli prima di Auto-Next", "Ciclos antes Auto-Next", "Ciclos antes Auto-Next", "Pętle przed Auto-Next", "Циклов до Auto-Next", "자동 전환 전 반복", "自動Next前のループ数", "自动切换前循环次数", "自動切換前循環次數"},
+    /* SetTransitionBlend */
+    {"Stage transition blend", "Fondu de transition", "Übergangs-Blending", "Sfumatura transizione", "Mezcla de transición", "Suavização transição", "Płynność przejść", "Плавность переходов", "단계 전환 블렌딩", "ステージ遷移ブレンド", "阶段过渡平滑", "階段過渡平滑"},
     /* SetAutoAnimDur */
     {"Scene duration (Auto)", "Durée scène (Auto)", "Szenendauer (Auto)", "Durata scena (Auto)", "Duración escena (Auto)", "Duração cena (Auto)", "Czas sceny (Auto)", "Длительность сцены (Авто)", "장면 지속 시간 (자동)", "シーン時間 (オート)", "场景时长 (自动)", "場景時長 (自動)"},
     /* SetAutoForeplayThresh */
@@ -3859,6 +3868,15 @@ inline const char* settingDesc(Str id) {
         case Str::SetAutoSpeedControl:
             return ru ? "Автоматически повышает скорость сцены по фазам возбуждения до климакса (отключается в текущей сцене, если переключить вручную)."
                       : "Automatically ramps scene speed across excitement phases up to climax (disabled for the current scene if you change speed manually).";
+        case Str::SetAutoNextStage:
+            return ru ? "Автоматически переходит к следующей стадии по ссылке Next после завершения текущей анимации (ручные Next/Back сохраняются)."
+                      : "Automatically follows the existing Next link when the current stage finishes playing (manual Next/Back controls remain active).";
+        case Str::SetAutoNextLoops:
+            return ru ? "Сколько полных циклов проигрывается текущая стадия перед автоматическим переходом на Next."
+                      : "Number of full animation loops to play on the current stage before Auto-Next advances.";
+        case Str::SetTransitionBlend:
+            return ru ? "Длительность плавного смешивания поз (smoothstep SLERP) при переключении стадий (0.0с — мгновенно)."
+                      : "Smoothstep pose crossfade duration when switching animation stages (0.0s = instant switch).";
         case Str::SetAutoPullout:
             return ru ? "В авто-режиме сам переходит на финиш снаружи перед оргазмом."
                       : "In Auto-Mode, automatically switches to a pullout finish near climax.";

@@ -2444,6 +2444,7 @@ static void applyAllConfigToEngines() {
     i18n::applyConfigLanguage(g_cfg.language);
     g_keys.loadFrom(g_cfg);
     g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
     g_audio.setMuted(!g_cfg.enableAudio);
     g_audio.setVolume(g_cfg.audioVolume);
     g_audio.setMoanVolume(g_cfg.moanVolume);
@@ -3690,6 +3691,9 @@ static void processUiCommands() {
                 // AutoMode
                 g_cfg.enableAutoModeDefault       = p.enableAutoModeDefault;
                 g_cfg.autoSpeedControl            = p.autoSpeedControl;
+                g_cfg.autoNextStage               = p.autoNextStage;
+                g_cfg.autoNextLoops               = std::clamp(p.autoNextLoops, 1, 10);
+                g_cfg.transitionBlendSec          = std::clamp(p.transitionBlendSec, 0.0f, 1.5f);
                 g_cfg.autoModeAnimDurationSec     = std::clamp(p.autoModeAnimDurationSec, 5.0f, 90.0f);
                 g_cfg.autoModeForeplayThreshold   = std::clamp(p.autoModeForeplayThreshold, 10.0f, 90.0f);
                 g_cfg.autoModeForeplayDurationSec = std::clamp(p.autoModeForeplayDurationSec, 4.0f, 90.0f);
@@ -3809,6 +3813,7 @@ static void processUiCommands() {
                                 g_cfg.defaultMale.clamp();
                             }
                             g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                             g_cfg.saveToIni();
                         }
                     }
@@ -3816,6 +3821,7 @@ static void processUiCommands() {
                     g_cfg.defaultFemale = cmd.femApp;
                     g_cfg.defaultFemale.clamp();
                     g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                     if (g_cfg.rememberAppearance) {
                         g_cfg.saveToIni();
                     }
@@ -3823,6 +3829,7 @@ static void processUiCommands() {
                     g_cfg.defaultMale = cmd.maleApp;
                     g_cfg.defaultMale.clamp();
                     g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                     if (g_cfg.rememberAppearance) {
                         g_cfg.saveToIni();
                     }
@@ -3844,6 +3851,7 @@ static void processUiCommands() {
                             g_cfg.defaultMale.clamp();
                         }
                         g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                         g_cfg.saveToIni();
                     }
                     char msg[128];
@@ -3858,6 +3866,7 @@ static void processUiCommands() {
             case ui::UiCommandType::SET_REMEMBER_APPEARANCE: {
                 g_cfg.rememberAppearance = cmd.boolValue;
                 g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                 g_cfg.saveToIni();
                 publishUiViewState();
                 g_viewDirty = false;
@@ -3878,6 +3887,7 @@ static void processUiCommands() {
                             g_cfg.defaultFemale.clamp();
                             g_cfg.defaultMale.clamp();
                             g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                             g_cfg.saveToIni();
                         }
                     } else {
@@ -3892,6 +3902,7 @@ static void processUiCommands() {
                         g_cfg.defaultFemale.clamp();
                         g_cfg.defaultMale.clamp();
                         g_thread.applyConfig(g_cfg);
+    g_skelMgr.setTransitionBlendSec(g_cfg.transitionBlendSec);
                         if (g_cfg.rememberAppearance) {
                             g_cfg.saveToIni();
                         }
@@ -6132,6 +6143,7 @@ static void scriptMainImpl() {
             if (nat::isCinematicIdleCamRendering() || nat::isCinematicCamRendering()) {
                 nat::triggerCinematicCamExit();
             }
+            g_thread.setExternalSequenceActive(g_seqPlayer.active());
             g_thread.tick(dtSec);
             tickSequences(dtSec);
             g_audio.tick();
