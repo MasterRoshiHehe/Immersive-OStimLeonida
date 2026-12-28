@@ -152,12 +152,72 @@ int main() {
         p.setDurationScale(0.5f);
         FakeHost h;
         CHECK(p.start(reloaded, h));
+        CHECK(std::fabs(p.currentStepDuration() - 2.5f) < 0.05f && !p.currentStepUntilClimax());
         CHECK(std::fabs(h.exc[0] - 20.0f) < 0.5f);
         run(p, h, 1.25f);  // halfway through 2.5s scaled step 0 -> exc[0] ~ 40, cloth event at 2.0*0.5=1.0s already fired
         CHECK(h.events.size() == 1 && h.events[0].kind == seq::EventKind::ClothSlot);
         CHECK(h.exc[0] > 35.0f && h.exc[0] < 45.0f);
         run(p, h, 3.6f);   // finishes step 0 + step 1 (4.2*0.5=2.1s) -> climax event fired!
         CHECK(h.climaxes >= 1);
+    }
+    // Auto-trimming Recorder: armed lead-in, Sequences/Search menu pause, trailing menu trim & idle trim
+    {
+        seq::Recorder r;
+        auto tickFor = [&](const char* id, int speed, float sec, bool menuOpen, bool inPauseMenu, bool isIdle,
+                           float e0 = 10.0f, float e1 = 15.0f) {
+            const int n = static_cast<int>(std::lround(sec * 20.0f));
+            for (int i = 0; i < n; ++i) r.tick(0.05f, id, speed, {e0, e1}, menuOpen, inPauseMenu, isIdle);
+        };
+
+        // Case A: Starts armed in Sequences menu on pose "idle0", browses menus 4s, then picks "a",
+        // watches unobstructed 3s, pauses in Catalog 5s, switches to "b" for 2.5s unobstructed,
+        // then opens Scene menu for 1.5s and Sequences menu for 2s to hit Stop.
+        r.start("idle0", 0, /*startArmed=*/true);
+        CHECK(r.armed());
+        tickFor("idle0", 0, 2.0f, true, true, true);    // inside Sequences menu -> trimmed lead-in
+        tickFor("idle0", 0, 2.0f, true, false, true);   // browsing Scene menu on initial pose -> still armed!
+        CHECK(r.armed() && r.totalSec() < 1e-4f);
+        tickFor("a", 1, 3.0f, false, false, false, 30.0f, 35.0f);  // pose changed -> disarmed & recorded!
+        CHECK(!r.armed());
+        tickFor("a", 1, 5.0f, true, true, false, 30.0f, 35.0f);    // searching Catalog -> paused!
+        tickFor("b", 1, 2.5f, false, false, false, 70.0f, 75.0f);  // unobstructed play on "b"
+        tickFor("b", 1, 1.5f, true, false, false, 80.0f, 85.0f);   // opened menu to reach Stop -> trimmed tail!
+        tickFor("b", 1, 2.0f, true, true, false, 85.0f, 90.0f);    // inside Sequences menu -> paused/trimmed!
+        const std::vector<seq::Step> stepsA = r.finish();
+        CHECK(stepsA.size() == 2);
+        CHECK(stepsA[0].sceneId == "a" && std::fabs(stepsA[0].durationSec - 3.0f) < 0.06f);
+        CHECK(stepsA[1].sceneId == "b" && std::fabs(stepsA[1].durationSec - 2.5f) < 0.06f);
+        CHECK(stepsA[1].excitementEnd.size() == 2 && std::fabs(stepsA[1].excitementEnd[0] - 70.0f) < 0.5f);
+        CHECK(r.lastTrimmedSec() > 12.0f);
+
+        // Case B: User starts armed on desired pose "a", closes menus to watch "a" -> immediately starts recording "a"
+        r.start("a", 1, /*startArmed=*/true);
+        tickFor("a", 1, 1.5f, true, true, false);       // still closing Sequences menu
+        CHECK(r.armed());
+        tickFor("a", 1, 4.0f, false, false, false);     // menus closed -> disarmed and recorded!
+        CHECK(!r.armed());
+        const std::vector<seq::Step> stepsB = r.finish();
+        CHECK(stepsB.size() == 1 && stepsB[0].sceneId == "a" && std::fabs(stepsB[0].durationSec - 4.0f) < 0.06f);
+
+        // Case C: Leading & trailing empty idle steps are trimmed; active middle steps & events are preserved
+        r.start("idle0", 0, /*startArmed=*/false);
+        tickFor("idle0", 0, 2.0f, false, false, true);   // leading empty idle -> trimmed
+        tickFor("a", 1, 3.0f, false, false, false);      // active
+        r.recordEvent(seq::EventKind::Climax, 0, -1, 0, true);
+        tickFor("a", 1, 1.0f, false, false, false);
+        tickFor("idle1", 0, 2.5f, false, false, true);   // trailing empty idle -> trimmed
+        const std::vector<seq::Step> stepsC = r.finish();
+        CHECK(stepsC.size() == 1 && stepsC[0].sceneId == "a" && std::fabs(stepsC[0].durationSec - 4.0f) < 0.06f);
+        CHECK(stepsC[0].events.size() == 1);
+
+        // Case D: Trailing menu trim NEVER cuts before a recorded event
+        r.start("a", 1, /*startArmed=*/false);
+        tickFor("a", 1, 2.0f, false, false, false);
+        tickFor("a", 1, 1.0f, true, false, false);
+        r.recordEvent(seq::EventKind::Climax, 0, -1, 0, false);  // event at t=3.0 resets trailingMenuSec_
+        tickFor("a", 1, 0.5f, true, false, false);               // menu still open after event -> trimmed back to >=3.1
+        const std::vector<seq::Step> stepsD = r.finish();
+        CHECK(stepsD.size() == 1 && stepsD[0].durationSec >= 3.05f && stepsD[0].events.size() == 1);
     }
     fs::remove_all(root);
     std::printf(g_fail == 0 ? "test_sequences: OK\n" : "test_sequences: %d FAILED\n", g_fail);

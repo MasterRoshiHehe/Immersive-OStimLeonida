@@ -244,8 +244,10 @@ struct FurnitureSpotView {
 };
 
 // SEQUENCES_MENU rows before the list of sequences
-inline constexpr int kSeqFirstRow     = 7;
-inline constexpr int kSeqEditFirstRow = 3;
+inline constexpr int kSeqFirstRow     = 8;
+inline constexpr int kSeqEditFirstRow = 4;
+inline constexpr int kSeqEditNone     = -2;
+inline constexpr int kSeqEditDraft    = -1;
 
 struct SequenceStepView {
     std::string sceneName;
@@ -394,18 +396,29 @@ struct UiViewState {
     // Outbound navigation items for current scene
     std::vector<NavItemView>       navItems;
 
-    // Sequence packs (SEQUENCES_MENU)
+    // Sequence packs & Queue Builder (SEQUENCES_MENU / SEARCH_MENU)
     std::shared_ptr<const std::vector<SequenceEntryView>> sequences;
-    int                            seqPlayingIdx = -1;  // -1 = nothing is playing
-    int                            seqStep       = 0;   // 1-based
-    int                            seqStepCount  = 0;
-    bool                           seqPaused     = false;
-    bool                           seqLoop          = false;
-    bool                           seqRecording     = false;
-    int                            seqRecSteps      = 0;
-    int                            seqRecEvents     = 0;
-    int                            seqRecSec        = 0;
-    float                          seqDurationScale = 1.0f;
+    SequenceEntryView              seqDraft{};
+    int                            seqPlayingIdx      = -1;  // -1 = nothing is playing
+    int                            seqStep            = 0;   // 1-based
+    int                            seqStepCount       = 0;
+    bool                           seqPaused          = false;
+    bool                           seqLoop            = false;
+    float                          seqStepElapsedSec  = 0.0f;
+    float                          seqStepDurationSec = 0.0f;
+    bool                           seqStepUntilClimax = false;
+    bool                           seqRecording       = false;
+    bool                           seqRecArmed        = false;
+    int                            seqRecSteps        = 0;
+    int                            seqRecEvents       = 0;
+    int                            seqRecSec          = 0;
+    float                          seqDurationScale   = 1.0f;
+
+    // Live animation clip loop progress (HUD indicator for recording & playback)
+    float                          clipElapsedRealSec  = 0.0f;
+    float                          clipDurationRealSec = 0.0f;
+    float                          clipProgress        = 0.0f;
+    int                            clipLoopCount       = 0;
 
     // Discovered voice packs for Settings UI ("default", custom folders, optional "random")
     std::vector<std::string>       voicePacksFemale;
@@ -545,9 +558,14 @@ enum class UiCommandType : uint8_t {
     SEQ_DELETE,                 // intArg = sequence index (deletes editable file)
     SEQ_EDIT_LOOP,              // intArg = sequence index (toggles & saves loop)
     SEQ_EDIT_SCALE_ALL,         // intArg = sequence index, floatArg = multiplier (0.9 / 1.1)
-    SEQ_EDIT_STEP_DUR,          // intArg = sequence index, subArg = step index, floatArg = deltaSec
-    SEQ_EDIT_STEP_CLIMAX,       // intArg = sequence index, subArg = step index (toggle until:climax)
-    SEQ_EDIT_STEP_DEL,          // intArg = sequence index, subArg = step index (delete step)
+    SEQ_EDIT_STEP_DUR,          // intArg = sequence index (-1=draft), subArg = step index, floatArg = deltaSec
+    SEQ_EDIT_STEP_CLIMAX,       // intArg = sequence index (-1=draft), subArg = step index (toggle until:climax)
+    SEQ_EDIT_STEP_DEL,          // intArg = sequence index (-1=draft), subArg = step index (delete step)
+    SEQ_QUEUE_ADD,              // intArg = target (-1=draft, >=0=seq idx), strArg = sceneId, intValue = 1 for whole chain
+    SEQ_QUEUE_UNDO,             // intArg = target (-1=draft, >=0=seq idx) — remove last step
+    SEQ_QUEUE_MOVE,             // intArg = target (-1=draft, >=0=seq idx), subArg = stepIdx, intValue = -1 up / +1 down
+    SEQ_QUEUE_CLEAR,            // clear draft queue
+    SEQ_QUEUE_SAVE,             // intValue = 1 save & play, 0 save only
     TOGGLE_CLOTH_SLOT,          // intArg = actorSlot, intValue = ClothSlot (0..9)
     APPLY_UNDRESS_PRESET,       // intArg = actorSlot, intValue = presetIdx
     SAVE_UNDRESS_PRESET,        // intArg = actorSlot
@@ -899,6 +917,7 @@ public:
 
     void openPanel(UiPanel p) {
         std::lock_guard<std::mutex> lk(stateMtx_);
+        searchQueueTarget_ = kSeqEditNone;
         setPanelLocked(p);
     }
 
@@ -917,7 +936,8 @@ public:
 
     void closeMenu() {
         std::lock_guard<std::mutex> lk(stateMtx_);
-        rebindCapture_ = -1;
+        rebindCapture_     = -1;
+        searchQueueTarget_ = kSeqEditNone;
         leaveSearchPanelLocked();
         setRenamingSavedLocked(false);
         panel_ = (view_.sceneActive && view_.hudVisible) ? UiPanel::HUD_ONLY : UiPanel::NONE;
@@ -929,7 +949,8 @@ public:
         view_.sceneActive = false;
         allUiHidden_ = false;
         allUiHiddenAtomic_.store(false, std::memory_order_relaxed);
-        rebindCapture_ = -1;
+        rebindCapture_     = -1;
+        searchQueueTarget_ = kSeqEditNone;
         leaveSearchPanelLocked();
         setRenamingSavedLocked(false);
         panel_ = UiPanel::NONE;
@@ -938,6 +959,7 @@ public:
 
     void toggleMainMenu() {
         std::lock_guard<std::mutex> lk(stateMtx_);
+        searchQueueTarget_ = kSeqEditNone;
         if (panel_ != UiPanel::NONE && panel_ != UiPanel::HUD_ONLY) {
             leaveSearchPanelLocked();
             setRenamingSavedLocked(false);
@@ -1043,6 +1065,11 @@ public:
         if (isSearchPanel && vk == VK_DELETE) {
             if (searchQueryLen_ > 0) {
                 clearSearchQueryLocked();
+            } else if (searchQueueTarget_ != kSeqEditNone) {
+                UiCommand cmd{};
+                cmd.type   = UiCommandType::SEQ_QUEUE_UNDO;
+                cmd.intArg = searchQueueTarget_;
+                pushCommand(std::move(cmd));
             }
             return true;
         }
@@ -1054,6 +1081,9 @@ public:
             toggleSearchExpandLocked();
             return true;
         }
+        const bool isSearchQuickAdd  = isSearchPanel && (vk == VK_OEM_PLUS || vk == VK_ADD || vk == VK_INSERT);
+        const bool isSearchQueueUndo = isSearchPanel && (searchQueueTarget_ != kSeqEditNone) && (vk == 'Z');
+        const bool isSearchPreview   = isSearchPanel && (searchQueueTarget_ != kSeqEditNone) && (vk == 'P');
 
         const bool isSettingsPanel = (panel_ == UiPanel::SETTINGS_MENU);
         const bool isTabPrev       = isSettingsPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
@@ -1077,6 +1107,10 @@ public:
         const bool isWardrobeDel     = isWardrobePanel && (vk == VK_DELETE);
         const bool isFluidDel        = (panel_ == UiPanel::FLUIDS_MENU) && (vk == VK_DELETE);
         const bool isSeqDel          = (panel_ == UiPanel::SEQUENCES_MENU) && (vk == VK_DELETE);
+        const bool isSeqMoveUp       = (panel_ == UiPanel::SEQUENCES_MENU) && (seqEditIdx_ != kSeqEditNone) &&
+                                       (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
+        const bool isSeqMoveDown     = (panel_ == UiPanel::SEQUENCES_MENU) && (seqEditIdx_ != kSeqEditNone) &&
+                                       (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
 
         const bool isPackPrev    = isSearchPanel && (vk == 'Q' || vk == VK_GAMEPAD_LEFT_SHOULDER);
         const bool isPackNext    = isSearchPanel && (vk == 'E' || vk == VK_GAMEPAD_RIGHT_SHOULDER);
@@ -1087,17 +1121,25 @@ public:
 
         if (!isNavUp && !isNavDown && !isNavLeft && !isNavRight && !isSelect && !isBack &&
             !isPackPrev && !isPackNext && !isPageUp && !isPageDown && !isJumpHome && !isJumpEnd &&
+            !isSearchQuickAdd && !isSearchQueueUndo && !isSearchPreview &&
             !isTabPrev && !isTabNext && !isAppPrev && !isAppNext && !isActorsPrev && !isActorsNext &&
             !isPhotoPrev && !isPhotoNext &&
-            !isWardrobePrev && !isWardrobeNext && !isWardrobeDel && !isFluidDel && !isSeqDel) {
+            !isWardrobePrev && !isWardrobeNext && !isWardrobeDel && !isFluidDel && !isSeqDel &&
+            !isSeqMoveUp && !isSeqMoveDown) {
             return false;
         }
 
         if (isBack) {
             if (panel_ == UiPanel::BODY_MORPH_MENU) {
                 setPanelLocked(UiPanel::APPEARANCE_MENU);
-            } else if (panel_ == UiPanel::SEQUENCES_MENU && seqEditIdx_ >= 0) {
-                seqEditIdx_ = -1;
+            } else if (panel_ == UiPanel::SEARCH_MENU && searchQueueTarget_ != kSeqEditNone) {
+                const int retTarget = searchQueueTarget_;
+                setPanelLocked(UiPanel::SEQUENCES_MENU);
+                seqEditIdx_ = retTarget;
+                cursor_     = 0;
+                scroll_     = 0;
+            } else if (panel_ == UiPanel::SEQUENCES_MENU && seqEditIdx_ != kSeqEditNone) {
+                seqEditIdx_ = kSeqEditNone;
                 cursor_     = seqSavedCursor_;
                 scroll_     = seqSavedScroll_;
             } else if (panel_ == UiPanel::ALIGN_MENU || panel_ == UiPanel::SEARCH_MENU ||
@@ -1126,7 +1168,8 @@ public:
                 break;
             case UiPanel::SEARCH_MENU:
                 handleSearchMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
-                                            isPackPrev, isPackNext, isPageUp, isPageDown, isJumpHome, isJumpEnd);
+                                            isPackPrev, isPackNext, isPageUp, isPageDown, isJumpHome, isJumpEnd,
+                                            shiftDown, isSearchQuickAdd, isSearchQueueUndo, isSearchPreview);
                 break;
             case UiPanel::FURNITURE_MENU:
                 handleFurnitureMenuInputLocked(isNavUp, isNavDown, isSelect);
@@ -1155,7 +1198,8 @@ public:
                                                  isPhotoPrev, isPhotoNext, shiftDown);
                 break;
             case UiPanel::SEQUENCES_MENU:
-                handleSequencesMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect, isSeqDel, shiftDown);
+                handleSequencesMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect, isSeqDel,
+                                               shiftDown, isSeqMoveUp, isSeqMoveDown);
                 break;
             case UiPanel::WARDROBE_MENU:
                 handleWardrobeMenuInputLocked(isNavUp, isNavDown, isNavLeft, isNavRight, isSelect,
@@ -1469,9 +1513,10 @@ public:
         int         wardrobeAct  = 0;
         int         fluidAct     = 0;
         int         fluidAmt     = 0;
-        int         seqEdit      = -1;
+        int         seqEdit      = kSeqEditNone;
         int         seqDelIdx    = -1;
         ULONGLONG   seqDelMs     = 0;
+        int         searchQueueT = kSeqEditNone;
         char        renameBuf[kRenameBufCap] = {};
 
         {
@@ -1516,6 +1561,7 @@ public:
             seqEdit       = seqEditIdx_;
             seqDelIdx     = seqDelConfirmIdx_;
             seqDelMs      = seqDelConfirmMs_;
+            searchQueueT  = searchQueueTarget_;
             std::memcpy(renameBuf, renameBuf_, sizeof(renameBuf));
         }
 
@@ -1565,7 +1611,7 @@ public:
                 break;
             case UiPanel::SEARCH_MENU:
                 drawSearchMenu(st, cursor, scroll, searchCat, searchPack, searchQ, searchQLen, searchType, nowMs,
-                               searchStg, searchExp);
+                               searchStg, searchExp, searchQueueT);
                 break;
             case UiPanel::FURNITURE_MENU:
                 drawFurnitureMenu(st, cursor, scroll);
@@ -2085,6 +2131,21 @@ private:
     // long forms. If expandedIdx is the first scene of an ordered sequence, the whole sequence follows it in order
     // whatever the filters, and its other scenes are not listed anywhere else. outMatched receives the number of
     // scenes that pass the filters (each once, however the list is unfolded).
+    static const SequenceEntryView* queueTargetView(const UiViewState& st, int targetIdx) {
+        if (targetIdx == kSeqEditDraft) return &st.seqDraft;
+        if (targetIdx >= 0 && st.sequences && targetIdx < static_cast<int>(st.sequences->size())) {
+            return &(*st.sequences)[static_cast<size_t>(targetIdx)];
+        }
+        return nullptr;
+    }
+
+    static int queueForceActorCount(const UiViewState& st, int targetIdx) {
+        if (const SequenceEntryView* q = queueTargetView(st, targetIdx)) {
+            if (q->actorCount > 0) return q->actorCount;
+        }
+        return 0;
+    }
+
     static std::vector<const SceneEntryView*> filterScenes(const UiViewState& st,
                                                            SceneCategory cat,
                                                            int packIdx,
@@ -2092,14 +2153,17 @@ private:
                                                            int queryLen = 0,
                                                            SceneStage stage = SceneStage::ALL,
                                                            int expandedIdx = -1,
-                                                           int* outMatched = nullptr) {
+                                                           int* outMatched = nullptr,
+                                                           int forceActorCount = 0) {
         if (outMatched != nullptr) *outMatched = 0;
         std::vector<const SceneEntryView*> out;
         if (!st.allScenes || st.allScenes->empty()) return out;
         const std::vector<SceneEntryView>& all = *st.allScenes;
         const int n = static_cast<int>(all.size());
         const uint32_t bit = (cat == SceneCategory::ALL) ? 0u : (1u << static_cast<uint8_t>(cat));
-        const int targetActors = (cat == SceneCategory::SOLO) ? 1 : (st.sceneActive ? st.actorCount : 0);
+        const int targetActors = (forceActorCount > 0)
+                                     ? forceActorCount
+                                     : ((cat == SceneCategory::SOLO) ? 1 : (st.sceneActive ? st.actorCount : 0));
         const bool hasQuery = (query != nullptr && queryLen > 0);
         scene_search::QueryWord words[scene_search::kMaxQueryWords];
         const int nWords = hasQuery ? scene_search::parseQuery(query, queryLen, words, scene_search::kMaxQueryWords)
@@ -2111,6 +2175,7 @@ private:
         for (int i = 0; i < n; ++i) {
             const SceneEntryView& sc = all[static_cast<size_t>(i)];
             if (packIdx > 0 && sc.packIndex != packIdx) continue;
+            if (forceActorCount > 0 && sc.actorCount != forceActorCount) continue;
             if (cat == SceneCategory::SOLO) {
                 if (sc.actorCount != 1) continue;
             } else {
@@ -2144,8 +2209,11 @@ private:
     }
 
     std::vector<const SceneEntryView*> filterSearchRowsLocked() const {
+        const int forceActors = (searchQueueTarget_ != kSeqEditNone)
+                                    ? queueForceActorCount(view_, searchQueueTarget_)
+                                    : 0;
         return filterScenes(view_, searchCategory_, searchPackIdx_, searchQuery_, searchQueryLen_,
-                            searchStage_, searchExpandedIdx_);
+                            searchStage_, searchExpandedIdx_, nullptr, forceActors);
     }
 
     void resetSearchListLocked() {
@@ -2256,6 +2324,12 @@ private:
     void setPanelLocked(UiPanel p) {
         leaveSearchPanelLocked();
         setRenamingSavedLocked(false);
+        if (p != UiPanel::SEARCH_MENU) {
+            searchQueueTarget_ = kSeqEditNone;
+        }
+        if (p != UiPanel::SEQUENCES_MENU) {
+            seqEditIdx_ = kSeqEditNone;
+        }
         panel_ = p;
         if (p == UiPanel::SEARCH_MENU) {
             cursor_ = searchCursor_;
@@ -2477,19 +2551,28 @@ private:
         return (i18n::getLang() == i18n::Lang::RU) ? "Последовательности" : "Sequences";
     }
 
+    void openSearchQueuePickerLocked(int targetIdx) {
+        searchQueueTarget_ = targetIdx;
+        searchExpandedIdx_ = -1;
+        setPanelLocked(UiPanel::SEARCH_MENU);
+    }
+
     void handleSequencesMenuInputLocked(bool up, bool down, bool left, bool right, bool select,
-                                        bool delKey, bool shiftDown) {
+                                        bool delKey, bool shiftDown, bool moveUp, bool moveDown) {
         const int listCount = view_.sequences ? static_cast<int>(view_.sequences->size()) : 0;
 
-        // Inline step editor mode for a selected sequence
-        if (seqEditIdx_ >= 0) {
-            if (seqEditIdx_ >= listCount) {
-                seqEditIdx_ = -1;
-                cursor_ = 0;
-                scroll_ = 0;
+        // Inline step editor / Draft Queue Builder mode
+        if (seqEditIdx_ != kSeqEditNone) {
+            const bool isDraft = (seqEditIdx_ == kSeqEditDraft);
+            if (!isDraft && (seqEditIdx_ < 0 || seqEditIdx_ >= listCount)) {
+                seqEditIdx_ = kSeqEditNone;
+                cursor_     = 0;
+                scroll_     = 0;
                 return;
             }
-            const SequenceEntryView& e = (*view_.sequences)[static_cast<size_t>(seqEditIdx_)];
+            const SequenceEntryView& e = isDraft ? view_.seqDraft
+                                                 : (*view_.sequences)[static_cast<size_t>(seqEditIdx_)];
+            const bool editable = isDraft || e.editable;
             const int stepCount = static_cast<int>(e.stepViews.size());
             const int total     = kSeqEditFirstRow + stepCount;
             if (up || down) {
@@ -2499,45 +2582,125 @@ private:
             }
             cursor_ = std::clamp(cursor_, 0, std::max(0, total - 1));
             UiCommand cmd{};
-            switch (cursor_) {
-                case 0:
-                    if (!select || e.playable <= 0) return;
-                    cmd.type   = UiCommandType::SEQ_PLAY;
-                    cmd.intArg = seqEditIdx_;
-                    break;
-                case 1:
-                    if (!(select || left || right) || !e.editable) return;
-                    cmd.type   = UiCommandType::SEQ_EDIT_LOOP;
-                    cmd.intArg = seqEditIdx_;
-                    break;
-                case 2:
-                    if (!(left || right) || !e.editable) return;
-                    cmd.type     = UiCommandType::SEQ_EDIT_SCALE_ALL;
-                    cmd.intArg   = seqEditIdx_;
-                    cmd.floatArg = left ? (shiftDown ? 0.75f : 0.9f) : (shiftDown ? 1.25f : 1.1f);
-                    break;
-                default: {
-                    const int sIdx = cursor_ - kSeqEditFirstRow;
-                    if (sIdx < 0 || sIdx >= stepCount || !e.editable) return;
-                    if (left || right) {
-                        const float step = shiftDown ? 5.0f : 1.0f;
-                        cmd.type     = UiCommandType::SEQ_EDIT_STEP_DUR;
-                        cmd.intArg   = seqEditIdx_;
-                        cmd.subArg   = sIdx;
-                        cmd.floatArg = left ? -step : +step;
-                    } else if (select) {
-                        cmd.type   = UiCommandType::SEQ_EDIT_STEP_CLIMAX;
-                        cmd.intArg = seqEditIdx_;
-                        cmd.subArg = sIdx;
-                    } else if (delKey) {
-                        if (stepCount <= 1) return;
-                        cmd.type   = UiCommandType::SEQ_EDIT_STEP_DEL;
-                        cmd.intArg = seqEditIdx_;
-                        cmd.subArg = sIdx;
-                    } else {
+            if (isDraft) {
+                switch (cursor_) {
+                    case 0:
+                        if (!select) return;
+                        openSearchQueuePickerLocked(kSeqEditDraft);
                         return;
+                    case 1:
+                        if (!select || e.playable <= 0) return;
+                        cmd.type     = UiCommandType::SEQ_QUEUE_SAVE;
+                        cmd.intValue = 1;  // Save & Play
+                        seqEditIdx_  = kSeqEditNone;
+                        cursor_      = 0;
+                        scroll_      = 0;
+                        break;
+                    case 2:
+                        if (delKey && stepCount > 0) {
+                            cmd.type = UiCommandType::SEQ_QUEUE_CLEAR;
+                            break;
+                        }
+                        if (!select || stepCount <= 0) return;
+                        cmd.type     = UiCommandType::SEQ_QUEUE_SAVE;
+                        cmd.intValue = 0;  // Save only
+                        seqEditIdx_  = kSeqEditNone;
+                        cursor_      = 0;
+                        scroll_      = 0;
+                        break;
+                    case 3:
+                        if (!(select || left || right)) return;
+                        cmd.type   = UiCommandType::SEQ_EDIT_LOOP;
+                        cmd.intArg = kSeqEditDraft;
+                        break;
+                    default: {
+                        const int sIdx = cursor_ - kSeqEditFirstRow;
+                        if (sIdx < 0 || sIdx >= stepCount) return;
+                        if (moveUp || moveDown) {
+                            const int dir = moveUp ? -1 : +1;
+                            if (sIdx + dir < 0 || sIdx + dir >= stepCount) return;
+                            cmd.type     = UiCommandType::SEQ_QUEUE_MOVE;
+                            cmd.intArg   = kSeqEditDraft;
+                            cmd.subArg   = sIdx;
+                            cmd.intValue = dir;
+                            cursor_     += dir;
+                            clampScroll(cursor_, scroll_, total);
+                        } else if (left || right) {
+                            const float step = shiftDown ? 5.0f : 1.0f;
+                            cmd.type     = UiCommandType::SEQ_EDIT_STEP_DUR;
+                            cmd.intArg   = kSeqEditDraft;
+                            cmd.subArg   = sIdx;
+                            cmd.floatArg = left ? -step : +step;
+                        } else if (select) {
+                            cmd.type   = UiCommandType::SEQ_EDIT_STEP_CLIMAX;
+                            cmd.intArg = kSeqEditDraft;
+                            cmd.subArg = sIdx;
+                        } else if (delKey) {
+                            cmd.type   = UiCommandType::SEQ_EDIT_STEP_DEL;
+                            cmd.intArg = kSeqEditDraft;
+                            cmd.subArg = sIdx;
+                            if (sIdx == stepCount - 1 && cursor_ > kSeqEditFirstRow) --cursor_;
+                        } else {
+                            return;
+                        }
+                        break;
                     }
-                    break;
+                }
+            } else {
+                switch (cursor_) {
+                    case 0:
+                        if (!select || e.playable <= 0) return;
+                        cmd.type   = UiCommandType::SEQ_PLAY;
+                        cmd.intArg = seqEditIdx_;
+                        break;
+                    case 1:
+                        if (!select || !editable) return;
+                        openSearchQueuePickerLocked(seqEditIdx_);
+                        return;
+                    case 2:
+                        if (!(select || left || right) || !editable) return;
+                        cmd.type   = UiCommandType::SEQ_EDIT_LOOP;
+                        cmd.intArg = seqEditIdx_;
+                        break;
+                    case 3:
+                        if (!(left || right) || !editable) return;
+                        cmd.type     = UiCommandType::SEQ_EDIT_SCALE_ALL;
+                        cmd.intArg   = seqEditIdx_;
+                        cmd.floatArg = left ? (shiftDown ? 0.75f : 0.9f) : (shiftDown ? 1.25f : 1.1f);
+                        break;
+                    default: {
+                        const int sIdx = cursor_ - kSeqEditFirstRow;
+                        if (sIdx < 0 || sIdx >= stepCount || !editable) return;
+                        if (moveUp || moveDown) {
+                            const int dir = moveUp ? -1 : +1;
+                            if (sIdx + dir < 0 || sIdx + dir >= stepCount) return;
+                            cmd.type     = UiCommandType::SEQ_QUEUE_MOVE;
+                            cmd.intArg   = seqEditIdx_;
+                            cmd.subArg   = sIdx;
+                            cmd.intValue = dir;
+                            cursor_     += dir;
+                            clampScroll(cursor_, scroll_, total);
+                        } else if (left || right) {
+                            const float step = shiftDown ? 5.0f : 1.0f;
+                            cmd.type     = UiCommandType::SEQ_EDIT_STEP_DUR;
+                            cmd.intArg   = seqEditIdx_;
+                            cmd.subArg   = sIdx;
+                            cmd.floatArg = left ? -step : +step;
+                        } else if (select) {
+                            cmd.type   = UiCommandType::SEQ_EDIT_STEP_CLIMAX;
+                            cmd.intArg = seqEditIdx_;
+                            cmd.subArg = sIdx;
+                        } else if (delKey) {
+                            if (stepCount <= 1) return;
+                            cmd.type   = UiCommandType::SEQ_EDIT_STEP_DEL;
+                            cmd.intArg = seqEditIdx_;
+                            cmd.subArg = sIdx;
+                            if (sIdx == stepCount - 1 && cursor_ > kSeqEditFirstRow) --cursor_;
+                        } else {
+                            return;
+                        }
+                        break;
+                    }
                 }
             }
             pushCommand(std::move(cmd));
@@ -2560,28 +2723,45 @@ private:
                 cmd.type = UiCommandType::SEQ_RECORD;
                 break;
             case 1:
+                if (delKey && view_.seqDraft.steps > 0) {
+                    cmd.type = UiCommandType::SEQ_QUEUE_CLEAR;
+                    break;
+                }
+                if (!(select || right)) return;
+                seqSavedCursor_   = cursor_;
+                seqSavedScroll_   = scroll_;
+                seqDelConfirmIdx_ = -1;
+                if (select && view_.seqDraft.steps == 0) {
+                    openSearchQueuePickerLocked(kSeqEditDraft);
+                } else {
+                    seqEditIdx_ = kSeqEditDraft;
+                    cursor_     = 0;
+                    scroll_     = 0;
+                }
+                return;
+            case 2:
                 if (!select || !playing) return;
                 cmd.type = UiCommandType::SEQ_PAUSE;
                 break;
-            case 2:
+            case 3:
                 if (!playing || !(left || right)) return;
                 cmd.type   = UiCommandType::SEQ_SKIP;
                 cmd.intArg = left ? -1 : +1;
                 break;
-            case 3:
+            case 4:
                 if (!(left || right || select)) return;
                 cmd.type     = UiCommandType::SEQ_DURATION_SCALE;
                 cmd.floatArg = select ? 0.0f : (left ? -0.25f : +0.25f);
                 break;
-            case 4:
+            case 5:
                 if (!playing) return;
                 cmd.type = UiCommandType::SEQ_LOOP;
                 break;
-            case 5:
+            case 6:
                 if (!select || !playing) return;
                 cmd.type = UiCommandType::SEQ_STOP;
                 break;
-            case 6:
+            case 7:
                 if (!select) return;
                 cmd.type = UiCommandType::SEQ_RELOAD;
                 break;
@@ -3127,7 +3307,16 @@ private:
 
     void handleSearchMenuInputLocked(bool up, bool down, bool left, bool right, bool select,
                                      bool packPrev, bool packNext,
-                                     bool pageUp, bool pageDown, bool jumpHome, bool jumpEnd) {
+                                     bool pageUp, bool pageDown, bool jumpHome, bool jumpEnd,
+                                     bool shiftDown, bool quickAdd, bool queueUndo, bool preview) {
+        if (queueUndo && searchQueueTarget_ != kSeqEditNone) {
+            UiCommand cmd{};
+            cmd.type   = UiCommandType::SEQ_QUEUE_UNDO;
+            cmd.intArg = searchQueueTarget_;
+            pushCommand(std::move(cmd));
+            return;
+        }
+
         if (packPrev || packNext) {
             const int nPacks = view_.availablePacks ? static_cast<int>(view_.availablePacks->size()) : 1;
             if (nPacks > 1) {
@@ -3176,16 +3365,36 @@ private:
         searchCursor_ = cursor_;
         searchScroll_ = scroll_;
 
-        if (select && cursor_ >= 0 && cursor_ < total) {
-            UiCommand cmd;
-            cmd.type   = UiCommandType::JUMP_TO_SCENE;
-            cmd.strArg = filtered[static_cast<size_t>(cursor_)]->sceneId;
-            pushCommand(std::move(cmd));
-            if (view_.sceneActive) {
-                setPanelLocked(UiPanel::SCENE_MENU);
+        if (cursor_ >= 0 && cursor_ < total) {
+            const SceneEntryView* picked = filtered[static_cast<size_t>(cursor_)];
+            const bool queueMode = (searchQueueTarget_ != kSeqEditNone);
+            if ((queueMode && select) || quickAdd) {
+                UiCommand cmd{};
+                cmd.type     = UiCommandType::SEQ_QUEUE_ADD;
+                cmd.intArg   = queueMode ? searchQueueTarget_ : kSeqEditDraft;
+                cmd.strArg   = picked->sceneId;
+                cmd.intValue = (shiftDown && picked->stage == SceneStage::FIRST && picked->seqLen >= 2) ? 1 : 0;
+                pushCommand(std::move(cmd));
+                return;
             }
-            // When idle, stay in SEARCH_MENU until setViewState observes sceneActive==true
-            // (so missing-NPC toasts don't drop the user into an empty SCENE_MENU).
+            if (queueMode && preview && view_.sceneActive) {
+                UiCommand cmd{};
+                cmd.type   = UiCommandType::JUMP_TO_SCENE;
+                cmd.strArg = picked->sceneId;
+                pushCommand(std::move(cmd));
+                return;
+            }
+            if (!queueMode && select) {
+                UiCommand cmd{};
+                cmd.type   = UiCommandType::JUMP_TO_SCENE;
+                cmd.strArg = picked->sceneId;
+                pushCommand(std::move(cmd));
+                if (view_.sceneActive) {
+                    setPanelLocked(UiPanel::SCENE_MENU);
+                }
+                // When idle, stay in SEARCH_MENU until setViewState observes sceneActive==true
+                // (so missing-NPC toasts don't drop the user into an empty SCENE_MENU).
+            }
         }
     }
 
@@ -4219,14 +4428,16 @@ private:
     void drawExcitementHud(const UiViewState& st, ULONGLONG nowMs, bool compactHud = false) {
         const int nActors = std::min<int>(static_cast<int>(st.actors.size()), 8);
         const bool compact = (nActors >= 4);
+        const bool showClipStrip = st.seqRecording || (st.seqPlayingIdx >= 0);
         const float w = panelWidth(compactHud ? 0.195f : 0.290f);
         const float x = 1.0f - w - panelWidth(0.014f);
         const float y = 0.028f;
-        const float headerH = 0.052f;
-        const float rowH    = compact ? 0.028f : 0.034f;
-        const float padB    = 0.008f;
-        const float h       = headerH + static_cast<float>(std::max(1, nActors)) * rowH + padB;
-        const float padX    = panelWidth(0.008f);
+        const float headerH    = 0.052f;
+        const float rowH       = compact ? 0.028f : 0.034f;
+        const float clipStripH = showClipStrip ? 0.033f : 0.0f;
+        const float padB       = 0.008f;
+        const float h          = headerH + static_cast<float>(std::max(1, nActors)) * rowH + clipStripH + padB;
+        const float padX       = panelWidth(0.008f);
 
         drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
         drawRect(x, y, w, 0.0032f, col::kAccentPink);
@@ -4307,7 +4518,16 @@ private:
             drawText(st.furnitureLabel.c_str(), badgeX, y + 0.027f, 0.0108f, col::kAccentAmber, 2);
         }
 
-        drawRect(x + padX, y + headerH - 0.004f, w - padX * 2.0f, 0.0014f, col::kSeparator);
+        drawRect(x + padX, y + headerH - 0.004f, w - padX * 2.0f, 0.0018f, col::kSeparator);
+        // Subtle live animation clip loop progress hairline along the header divider
+        if (st.clipDurationRealSec > 0.05f) {
+            const float cp    = std::clamp(st.clipProgress, 0.0f, 1.0f);
+            const float cpCol = cp;
+            const uint32_t hairCol = (st.seqRecording && cpCol >= 0.94f)
+                                         ? col::kAccentGreen
+                                         : ((st.seqRecording && cpCol >= 0.80f) ? col::kAccentAmber : col::kAccentTeal);
+            drawRect(x + padX, y + headerH - 0.0042f, (w - padX * 2.0f) * cp, 0.0022f, hairCol);
+        }
 
         // Actor Excitement Bars (OstimBar)
         const float pulse   = 0.5f + 0.5f * std::sin(static_cast<float>(nowMs % 100000ULL) * 0.009f);
@@ -4359,6 +4579,68 @@ private:
                     drawRect(bx - 0.0015f, by - 0.0020f, fillW + 0.0030f, bh + 0.0040f,
                              (barCol & 0xFFFFFF00u) | ((glowAlpha / 2u) & 0xFFu));
                 }
+            }
+        }
+
+        // Dedicated Recording / Sequence Playback + Live Clip Loop Progress Bar strip
+        if (showClipStrip) {
+            const bool ru = (i18n::getLang() == i18n::Lang::RU);
+            const float sy = y + headerH + static_cast<float>(std::max(1, nActors)) * rowH + 0.001f;
+            const float bw = w - padX * 2.0f;
+            drawRect(x + padX, sy, bw, 0.0014f, col::kSeparator);
+
+            if (st.seqRecording) {
+                char leftBuf[96], rightBuf[64];
+                const bool blinkOn = ((nowMs / 450ULL) % 2ULL) == 0ULL;
+                if (st.seqRecArmed) {
+                    std::snprintf(leftBuf, sizeof(leftBuf), "%s %s",
+                                  blinkOn ? "●" : "○",
+                                  ru ? "ОЖИДАНИЕ (выберите позу)" : "ARMED (pick pose / close menu)");
+                } else {
+                    std::snprintf(leftBuf, sizeof(leftBuf), "%s REC %s (%d)",
+                                  blinkOn ? "●" : "○",
+                                  formatMinSec(st.seqRecSec).c_str(), st.seqRecSteps);
+                }
+                const float clipDur = std::max(0.1f, st.clipDurationRealSec);
+                const float clipEl  = std::clamp(st.clipElapsedRealSec, 0.0f, clipDur);
+                std::snprintf(rightBuf, sizeof(rightBuf), "%.1f/%.1fs · L%d",
+                              clipEl, clipDur, st.clipLoopCount + 1);
+
+                const uint32_t recCol = st.seqRecArmed ? col::kAccentAmber : col::kAccentRed;
+                drawText(leftBuf, x + padX, sy + 0.0035f, 0.0108f, recCol, 0);
+                const float cp = std::clamp(st.clipProgress, 0.0f, 1.0f);
+                const uint32_t barCol = (cp >= 0.94f) ? col::kAccentGreen
+                                                      : (cp >= 0.80f ? col::kAccentAmber : col::kAccentTeal);
+                drawText(rightBuf, x + w - padX, sy + 0.0035f, 0.0104f, barCol, 2);
+
+                const float by = sy + 0.0195f;
+                drawRect(x + padX, by, bw, 0.0075f, col::kBarTrackBg);
+                drawRect(x + padX, by, bw * cp, 0.0075f, barCol);
+                // Subtle 80% transition-window tick mark
+                drawRect(x + padX + bw * 0.80f, by - 0.001f, 0.0014f, 0.0095f, 0xFFFFFF55u);
+            } else if (st.seqPlayingIdx >= 0) {
+                char leftBuf[64], rightBuf[64];
+                std::snprintf(leftBuf, sizeof(leftBuf), "%s %s %d/%d",
+                              st.seqPaused ? "II" : "▶",
+                              ru ? "Очередь" : "Seq",
+                              st.seqStep, std::max(1, st.seqStepCount));
+                float frac = 0.0f;
+                if (st.seqStepUntilClimax) {
+                    std::snprintf(rightBuf, sizeof(rightBuf), "%s", ru ? "[до пика]" : "[climax]");
+                    frac = std::clamp(st.clipProgress, 0.0f, 1.0f);
+                } else {
+                    const float sd = std::max(0.1f, st.seqStepDurationSec);
+                    const float se = std::clamp(st.seqStepElapsedSec, 0.0f, sd);
+                    std::snprintf(rightBuf, sizeof(rightBuf), "%.1f/%.1fs", se, sd);
+                    frac = std::clamp(se / sd, 0.0f, 1.0f);
+                }
+                const uint32_t seqCol = st.seqPaused ? col::kAccentAmber : col::kAccentGreen;
+                drawText(leftBuf, x + padX, sy + 0.0035f, 0.0108f, seqCol, 0);
+                drawText(rightBuf, x + w - padX, sy + 0.0035f, 0.0104f, col::kTextSecondary, 2);
+
+                const float by = sy + 0.0195f;
+                drawRect(x + padX, by, bw, 0.0075f, col::kBarTrackBg);
+                drawRect(x + padX, by, bw * frac, 0.0075f, st.seqStepUntilClimax ? col::kAccentPink : seqCol);
             }
         }
     }
@@ -4637,11 +4919,29 @@ private:
 
         const int  total         = compactActive ? navCount : (navCount + kSceneQuickActionCount);
         clampScroll(cursor, scroll, total);
+        const bool ru            = (i18n::getLang() == i18n::Lang::RU);
+        const char* descLine1    = nullptr;
+        const char* descLine2    = nullptr;
+        if (!compactActive && cursor >= navCount) {
+            const int actIdx = cursor - navCount;
+            if (actIdx == 12) {
+                descLine1 = ru ? "Авто-режим: ИИ сам выбирает позы, темп и развитие по возбуждению."
+                               : "Auto-Mode: AI picks poses, speed & pacing based on arousal.";
+                descLine2 = ru ? "Отличается от «Авто-переход Next» в Настройках (тот идёт строго по Next)."
+                               : "Unlike Auto-Next Stage in Settings, which only follows each stage's Next link.";
+            } else if (actIdx == 13) {
+                descLine1 = ru ? "Последовательности: запуск, запись с авто-обрезкой и конструктор очереди."
+                               : "Sequences: play, auto-trimmed recording & direct animation queue builder.";
+                descLine2 = ru ? "Можно набрать анимации из каталога сразу без ожидания проигрывания."
+                               : "Pick animations from the catalog straight into a queue without waiting.";
+            }
+        }
+        const float descH        = (descLine1 != nullptr) ? 0.034f : 0.0f;
         const int  visible       = std::min(total, kMaxVisibleRows);
         const bool hasDivider    = (!compactActive && navCount > 0 && scroll < navCount && (scroll + visible) > navCount);
         constexpr float sepGap   = 0.009f;
         const float listH        = static_cast<float>(std::max(1, visible)) * rowH + (hasDivider ? sepGap : 0.0f) + 0.010f;
-        const float h            = headerH + listH + footerH;
+        const float h            = headerH + listH + descH + footerH;
 
         drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
 
@@ -4733,7 +5033,6 @@ private:
                         break;
                     }
                     case 2: {
-                        const bool ru = (i18n::getLang() == i18n::Lang::RU);
                         label = tr(Str::SceneUndressToggle);
                         rightTxt = std::string(st.actorsUndressed ? tr(Str::StateUndressed) : tr(Str::StateDressed)) +
                                    (ru ? "  |  → Слоты/Пресеты ▸" : "  |  → Slots/Presets ▸");
@@ -4781,7 +5080,6 @@ private:
                         }
                         break;
                     case 8: {
-                        const bool ru = (i18n::getLang() == i18n::Lang::RU);
                         label = ru ? "Фоторежим и Свет (Студия)" : "PhotoMode & Studio Lighting";
                         if (st.photoFrozen) {
                             rightTxt = "FREEZE (" + k.photoMode + ") ▸";
@@ -4820,12 +5118,15 @@ private:
                     case 13:
                         label = sequencesTitle();
                         if (st.seqRecording) {
-                            rightTxt = "● REC ▸";
-                            rightCol = col::kAccentRed;
+                            rightTxt = st.seqRecArmed ? "● ARMED ▸" : "● REC ▸";
+                            rightCol = st.seqRecArmed ? col::kAccentAmber : col::kAccentRed;
                         } else if (st.seqPlayingIdx >= 0) {
                             rightTxt = std::string(st.seqPaused ? "II " : "") + std::to_string(st.seqStep) + "/" +
                                        std::to_string(st.seqStepCount) + " ▸";
                             rightCol = col::kAccentGreen;
+                        } else if (st.seqDraft.steps > 0) {
+                            rightTxt = "+" + std::to_string(st.seqDraft.steps) + " ▸";
+                            rightCol = col::kAccentTeal;
                         } else {
                             rightTxt = "▸";
                             rightCol = col::kAccentGreen;
@@ -4857,9 +5158,18 @@ private:
 
         drawScrollbar(x + w - 0.006f, listY, listH - 0.010f, scroll, visible, total);
 
+        if (descLine1 != nullptr) {
+            const float dy = y + h - footerH - descH;
+            drawRect(x, dy, w, descH, 0x0F172AE6u);
+            drawRect(x, dy, w, 0.0014f, col::kSeparator);
+            drawText(descLine1, x + 0.010f, dy + 0.0045f, 0.0102f, col::kTextPrimary, 0);
+            if (descLine2 != nullptr) {
+                drawText(descLine2, x + 0.010f, dy + 0.0180f, 0.0098f, col::kTextSecondary, 0);
+            }
+        }
+
         const float fy = y + h - footerH;
         drawRect(x, fy, w, footerH, col::kFooterBg);
-        const bool ru = (i18n::getLang() == i18n::Lang::RU);
         char foot[128];
         if (compactActive) {
             std::snprintf(foot, sizeof(foot),
@@ -5003,13 +5313,19 @@ private:
                  x + 0.010f, fy + 0.007f, 0.0115f, col::kTextDim, 0);
     }
 
-    // 5. SEARCH_MENU (5,000+ Scene Categorized, Pack-Filtered & Text-Searchable Browser)
+    // 5. SEARCH_MENU (5,000+ Scene Categorized, Pack-Filtered & Text-Searchable Browser + Queue Picker)
     void drawSearchMenu(const UiViewState& st, int cursor, int scroll, SceneCategory cat, int packIdx,
                         const char* searchQuery, int searchQueryLen, bool searchTyping, ULONGLONG nowMs,
-                        SceneStage stage = SceneStage::ALL, int expandedIdx = -1) {
+                        SceneStage stage = SceneStage::ALL, int expandedIdx = -1,
+                        int queueTarget = kSeqEditNone) {
+        const bool ru = (i18n::getLang() == i18n::Lang::RU);
+        const bool queueMode = (queueTarget != kSeqEditNone);
+        const SequenceEntryView* qView = queueMode ? queueTargetView(st, queueTarget) : nullptr;
+        const int forceActors = queueMode ? queueForceActorCount(st, queueTarget) : 0;
+
         const float x = panelWidth(0.018f);
         constexpr float y = 0.045f;
-        const float w = panelWidth(0.320f);
+        const float w = panelWidth(queueMode ? 0.355f : 0.320f);
         constexpr float headerH    = 0.052f;
         constexpr float searchBarH = 0.028f;
         constexpr float tabsH      = 0.028f;
@@ -5023,7 +5339,7 @@ private:
 
         int found = 0;  // scenes matching the filters (rows of an unfolded sequence that do not match excluded)
         const auto filtered = filterScenes(st, cat, safePackIdx, searchQuery, searchQueryLen, stage, expandedIdx,
-                                           &found);
+                                           &found, forceActors);
         const int total   = static_cast<int>(filtered.size());
         clampScroll(cursor, scroll, total);
         const int visible = std::min(std::max(1, total), kMaxVisibleRows);
@@ -5034,15 +5350,37 @@ private:
         using i18n::tr;
         drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
 
-        char sub[160];
-        if (st.sceneActive) {
-            std::snprintf(sub, sizeof(sub), tr(Str::SearchSubActiveFmt),
-                          categoryLabel(cat), found, std::max(1, st.actorCount));
+        char sub[192];
+        if (queueMode) {
+            const int qSteps = qView ? qView->steps : 0;
+            if (qSteps > 0 && qView) {
+                const std::string lastNm = qView->stepViews.empty()
+                                               ? std::string()
+                                               : truncateUtf8(qView->stepViews.back().sceneName, 18);
+                std::snprintf(sub, sizeof(sub),
+                              ru ? "Очередь: %d шаг. (%dP · ~%s)  Посл.: %s"
+                                 : "Queue: %d st. (%dP · ~%s)  Last: %s",
+                              qSteps, std::max(1, qView->actorCount),
+                              formatMinSec(qView->totalSec).c_str(), lastNm.c_str());
+            } else {
+                std::snprintf(sub, sizeof(sub), "%s",
+                              ru ? "Очередь пуста — жмите Enter, чтобы добавить анимации"
+                                 : "Queue empty — press Enter to add animations (1 pass each)");
+            }
+            const char* qTitle = (queueTarget == kSeqEditDraft)
+                                     ? (ru ? "Конструктор очереди: выбор анимаций" : "Queue Builder: Pick Animations")
+                                     : (ru ? "Добавить шаги в последовательность" : "Add Steps to Sequence");
+            drawPanelHeader(x, y, w, headerH, qTitle, sub, col::kAccentGreen);
         } else {
-            std::snprintf(sub, sizeof(sub), tr(Str::SearchSubIdleFmt),
-                          categoryLabel(cat), found);
+            if (st.sceneActive) {
+                std::snprintf(sub, sizeof(sub), tr(Str::SearchSubActiveFmt),
+                              categoryLabel(cat), found, std::max(1, st.actorCount));
+            } else {
+                std::snprintf(sub, sizeof(sub), tr(Str::SearchSubIdleFmt),
+                              categoryLabel(cat), found);
+            }
+            drawPanelHeader(x, y, w, headerH, tr(Str::SearchTitle), sub, col::kAccentPurple);
         }
-        drawPanelHeader(x, y, w, headerH, tr(Str::SearchTitle), sub, col::kAccentPurple);
 
         // Text Search Bar right under Header
         const float sy = y + headerH + 0.004f;
@@ -5168,8 +5506,10 @@ private:
                     drawRect(x + 0.019f, ry, 0.0016f, rowH, col::kAccentTeal);
                 }
                 if (sel) {
-                    drawRect(x + 0.006f, ry + 0.0015f, w - 0.016f, rowH - 0.003f, 0xA855F738u);
-                    drawRect(x + 0.006f, ry + 0.0015f, 0.0032f, rowH - 0.003f, col::kAccentPurple);
+                    drawRect(x + 0.006f, ry + 0.0015f, w - 0.016f, rowH - 0.003f,
+                             queueMode ? 0x22C55E34u : 0xA855F738u);
+                    drawRect(x + 0.006f, ry + 0.0015f, 0.0032f, rowH - 0.003f,
+                             queueMode ? col::kAccentGreen : col::kAccentPurple);
                 }
 
                 const int tex = iconCache_.get(sc.iconPath);
@@ -5268,9 +5608,14 @@ private:
 
         const float fy = y + h - footerH;
         drawRect(x, fy, w, footerH, col::kFooterBg);
-        char foot[160];
+        char foot[192];
         if (searchTyping) {
             std::snprintf(foot, sizeof(foot), "%s", tr(Str::SearchFooterTyping));
+        } else if (queueMode) {
+            std::snprintf(foot, sizeof(foot),
+                          ru ? "Enter +Очередь  Shift+Enter Цепочка  Z Отмена  P Предпр.  Bksp Готово  %d/%d"
+                             : "Enter +Queue  Shift+Enter Chain  Z Undo  P Preview  Bksp Done  %d/%d",
+                          total > 0 ? (cursor + 1) : 0, total);
         } else if (searchQueryLen > 0) {
             std::snprintf(foot, sizeof(foot), tr(Str::SearchFooterQueryFmt),
                           total > 0 ? (cursor + 1) : 0, total);
@@ -5278,7 +5623,8 @@ private:
             std::snprintf(foot, sizeof(foot), tr(Str::SearchFooterDefaultFmt),
                           total > 0 ? (cursor + 1) : 0, total);
         }
-        drawText(foot, x + 0.008f, fy + 0.0065f, 0.0096f, searchTyping ? col::kAccentPink : col::kTextDim, 0);
+        drawText(foot, x + 0.008f, fy + 0.0065f, 0.0094f,
+                 searchTyping ? col::kAccentPink : (queueMode ? col::kAccentGreen : col::kTextDim), 0);
     }
 
     // 6. FURNITURE_MENU
@@ -6717,30 +7063,37 @@ private:
         const bool ru        = (i18n::getLang() == i18n::Lang::RU);
         const int  listCount = st.sequences ? static_cast<int>(st.sequences->size()) : 0;
 
-        // Inline step editor view
-        if (editIdx >= 0 && editIdx < listCount) {
-            const SequenceEntryView& e = (*st.sequences)[static_cast<size_t>(editIdx)];
+        // Inline step editor / Draft Queue Builder view
+        if (editIdx == kSeqEditDraft || (editIdx >= 0 && editIdx < listCount)) {
+            const bool isDraft = (editIdx == kSeqEditDraft);
+            const SequenceEntryView& e = isDraft ? st.seqDraft
+                                                 : (*st.sequences)[static_cast<size_t>(editIdx)];
+            const bool editable = isDraft || e.editable;
             const int stepCount = static_cast<int>(e.stepViews.size());
             const int total     = kSeqEditFirstRow + stepCount;
             clampScroll(cursor, scroll, total);
 
             const float x = panelWidth(0.018f);
             constexpr float y       = 0.045f;
-            const float w = panelWidth(0.365f);
+            const float w = panelWidth(0.380f);
             constexpr float headerH = 0.056f;
             constexpr float rowH    = 0.034f;
             constexpr float footerH = 0.030f;
             const int   visible = std::min(total, kMaxVisibleRows);
             const float listH   = static_cast<float>(visible) * rowH + 0.010f;
-            const float h       = headerH + listH + footerH;
+            const float h       = headerH + listH + footerH + (stepCount == 0 ? rowH : 0.0f);
 
-            const std::string title = (ru ? "Шаги: " : "Steps: ") + truncateUtf8(e.name, 22);
+            const std::string title = isDraft
+                                          ? (ru ? "Конструктор очереди" : "Sequence Queue Builder")
+                                          : ((ru ? "Шаги: " : "Steps: ") + truncateUtf8(e.name, 22));
             const std::string sub   = std::to_string(e.steps) + (ru ? " шаг. · " : " steps · ") +
+                                      (e.actorCount > 0 ? (std::to_string(e.actorCount) + "P · ") : "") +
                                       formatMinSec(e.totalSec) +
                                       (e.eventCount > 0 ? (" · " + std::to_string(e.eventCount) + (ru ? " соб." : " ev")) : "") +
-                                      (e.editable ? "" : (ru ? " (только чтение)" : " (read-only)"));
+                                      (editable ? "" : (ru ? " (только чтение)" : " (read-only)"));
             drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
-            drawPanelHeader(x, y, w, headerH, title.c_str(), sub.c_str(), col::kAccentGreen);
+            drawPanelHeader(x, y, w, headerH, title.c_str(), sub.c_str(),
+                            isDraft ? col::kAccentTeal : col::kAccentGreen);
 
             const float listY = y + headerH + 0.005f;
             for (int i = 0; i < visible; ++i) {
@@ -6756,56 +7109,111 @@ private:
                 std::string lbl, val;
                 uint32_t vc = col::kTextSecondary;
                 bool     on = true;
-                switch (idx) {
-                    case 0:
-                        on  = e.playable > 0;
-                        lbl = ru ? "Запустить последовательность" : "Play sequence";
-                        val = on ? "[Enter]" : "—";
-                        vc  = col::kAccentGreen;
-                        break;
-                    case 1:
-                        on  = e.editable;
-                        lbl = ru ? "Повторять (сохранить в файл)" : "Loop (saved to file)";
-                        val = e.loop ? i18n::tr(i18n::Str::On) : i18n::tr(i18n::Str::Off);
-                        vc  = e.loop ? col::kAccentGreen : col::kTextDim;
-                        break;
-                    case 2:
-                        on  = e.editable;
-                        lbl = ru ? "Длительность всех шагов" : "Scale all step durations";
-                        val = on ? "◄ -10% | +10% ►" : "—";
-                        vc  = col::kAccentBlue;
-                        break;
-                    default: {
-                        const int sIdx = idx - kSeqEditFirstRow;
-                        const SequenceStepView& sv = e.stepViews[static_cast<size_t>(sIdx)];
-                        on = sv.playable;
-                        lbl = std::to_string(sIdx + 1) + ". " + truncateUtf8(sv.sceneName, 22);
-                        if (sv.speed >= 0) lbl += " [v" + std::to_string(sv.speed + 1) + "]";
-                        char durBuf[32];
-                        if (sv.durationSec <= 0.05f) {
-                            std::snprintf(durBuf, sizeof(durBuf), "%s", ru ? "1 цикл" : "1 pass");
-                        } else {
-                            std::snprintf(durBuf, sizeof(durBuf), "%.1fs", sv.durationSec);
+                if (isDraft) {
+                    switch (idx) {
+                        case 0:
+                            lbl = ru ? "+ Добавить анимации из каталога" : "+ Add animations from Catalog";
+                            val = "[Enter] ▸";
+                            vc  = col::kAccentGreen;
+                            break;
+                        case 1:
+                            on  = e.playable > 0;
+                            lbl = ru ? "Сохранить и запустить" : "Save & Play";
+                            val = on ? "[Enter]" : "—";
+                            vc  = col::kAccentTeal;
+                            break;
+                        case 2:
+                            on  = stepCount > 0;
+                            lbl = ru ? "Сохранить в My Sequences (Del: очистить)" : "Save to My Sequences (Del: clear)";
+                            val = on ? "[Enter]" : "—";
+                            vc  = col::kAccentBlue;
+                            break;
+                        case 3:
+                            lbl = ru ? "Повторять очередь" : "Loop queue";
+                            val = e.loop ? i18n::tr(i18n::Str::On) : i18n::tr(i18n::Str::Off);
+                            vc  = e.loop ? col::kAccentGreen : col::kTextDim;
+                            break;
+                        default: {
+                            const int sIdx = idx - kSeqEditFirstRow;
+                            const SequenceStepView& sv = e.stepViews[static_cast<size_t>(sIdx)];
+                            on = sv.playable;
+                            lbl = std::to_string(sIdx + 1) + ". " + truncateUtf8(sv.sceneName, 22);
+                            if (sv.speed >= 0) lbl += " [v" + std::to_string(sv.speed + 1) + "]";
+                            char durBuf[32];
+                            if (sv.durationSec <= 0.05f) {
+                                std::snprintf(durBuf, sizeof(durBuf), "%s", ru ? "1 цикл" : "1 pass");
+                            } else {
+                                std::snprintf(durBuf, sizeof(durBuf), "%.1fs", sv.durationSec);
+                            }
+                            val = "◄ " + std::string(durBuf) + " ►";
+                            if (sv.untilClimax) val += (ru ? " [до пика]" : " [climax]");
+                            vc = !on ? col::kTextDim : (sv.untilClimax ? col::kAccentPink : col::kAccentTeal);
+                            break;
                         }
-                        val = (e.editable ? "◄ " : "") + std::string(durBuf) + (e.editable ? " ►" : "");
-                        if (sv.untilClimax) val += (ru ? " [до пика]" : " [climax]");
-                        else if (sv.hasClimaxEv) val += " ★";
-                        if (sv.eventCount > 0) val += " +" + std::to_string(sv.eventCount);
-                        vc = !on ? col::kTextDim : (sv.untilClimax || sv.hasClimaxEv ? col::kAccentPink : col::kAccentTeal);
-                        break;
+                    }
+                } else {
+                    switch (idx) {
+                        case 0:
+                            on  = e.playable > 0;
+                            lbl = ru ? "Запустить последовательность" : "Play sequence";
+                            val = on ? "[Enter]" : "—";
+                            vc  = col::kAccentGreen;
+                            break;
+                        case 1:
+                            on  = editable;
+                            lbl = ru ? "+ Добавить анимации из каталога" : "+ Add animations from Catalog";
+                            val = on ? "[Enter] ▸" : "—";
+                            vc  = col::kAccentTeal;
+                            break;
+                        case 2:
+                            on  = editable;
+                            lbl = ru ? "Повторять (сохранить в файл)" : "Loop (saved to file)";
+                            val = e.loop ? i18n::tr(i18n::Str::On) : i18n::tr(i18n::Str::Off);
+                            vc  = e.loop ? col::kAccentGreen : col::kTextDim;
+                            break;
+                        case 3:
+                            on  = editable;
+                            lbl = ru ? "Длительность всех шагов" : "Scale all step durations";
+                            val = on ? "◄ -10% | +10% ►" : "—";
+                            vc  = col::kAccentBlue;
+                            break;
+                        default: {
+                            const int sIdx = idx - kSeqEditFirstRow;
+                            const SequenceStepView& sv = e.stepViews[static_cast<size_t>(sIdx)];
+                            on = sv.playable;
+                            lbl = std::to_string(sIdx + 1) + ". " + truncateUtf8(sv.sceneName, 22);
+                            if (sv.speed >= 0) lbl += " [v" + std::to_string(sv.speed + 1) + "]";
+                            char durBuf[32];
+                            if (sv.durationSec <= 0.05f) {
+                                std::snprintf(durBuf, sizeof(durBuf), "%s", ru ? "1 цикл" : "1 pass");
+                            } else {
+                                std::snprintf(durBuf, sizeof(durBuf), "%.1fs", sv.durationSec);
+                            }
+                            val = (editable ? "◄ " : "") + std::string(durBuf) + (editable ? " ►" : "");
+                            if (sv.untilClimax) val += (ru ? " [до пика]" : " [climax]");
+                            else if (sv.hasClimaxEv) val += " ★";
+                            if (sv.eventCount > 0) val += " +" + std::to_string(sv.eventCount);
+                            vc = !on ? col::kTextDim : (sv.untilClimax || sv.hasClimaxEv ? col::kAccentPink : col::kAccentTeal);
+                            break;
+                        }
                     }
                 }
-                drawText(lbl.c_str(), x + 0.012f, ry + 0.009f, 0.0128f,
+                drawText(lbl.c_str(), x + 0.012f, ry + 0.009f, 0.0126f,
                          !on ? col::kTextDim : (sel ? col::kTextPrimary : col::kTextSecondary), 0);
-                drawText(val.c_str(), x + w - 0.012f, ry + 0.0095f, 0.0112f, on ? vc : col::kTextDim, 2);
+                drawText(val.c_str(), x + w - 0.012f, ry + 0.0095f, 0.0110f, on ? vc : col::kTextDim, 2);
+            }
+            if (stepCount == 0) {
+                drawText(ru ? "Очередь пуста — нажмите «+ Добавить анимации из каталога»."
+                            : "Queue is empty — select '+ Add animations from Catalog'.",
+                         x + 0.012f, listY + static_cast<float>(visible) * rowH + 0.009f, 0.0114f, col::kTextDim, 0);
             }
             drawScrollbar(x + w - 0.006f, listY, listH - 0.010f, scroll, visible, total);
 
             const float fy = y + h - footerH;
             drawRect(x, fy, w, footerH, col::kFooterBg);
-            drawText(ru ? "◄/► Длительность (Shift ±5s)  Enter До пика  Del Удал.  Backspace Назад"
-                        : "◄/► Duration (Shift ±5s)  Enter Until Climax  Del Remove  Backspace Back",
-                     x + 0.010f, fy + 0.007f, 0.0104f, col::kTextDim, 0);
+            drawText(ru ? "◄/► Длит.(0=1 цикл)  Q/E Порядок  Enter Пик  Del Удал.  Bksp Назад"
+                        : "◄/► Dur.(0=1 pass)  Q/E Reorder  Enter Climax  Del Remove  Bksp Back",
+                     x + 0.010f, fy + 0.007f, 0.0100f, col::kTextDim, 0);
             return;
         }
 
@@ -6815,7 +7223,7 @@ private:
 
         const float x = panelWidth(0.018f);
         constexpr float y       = 0.045f;
-        const float w = panelWidth(0.355f);
+        const float w = panelWidth(0.365f);
         constexpr float headerH = 0.056f;
         constexpr float rowH    = 0.034f;
         constexpr float footerH = 0.030f;
@@ -6830,7 +7238,8 @@ private:
             sub = std::string(st.seqPaused ? (ru ? "Пауза: " : "Paused: ") : (ru ? "Играет: " : "Playing: ")) +
                   truncateUtf8(nm, 24) + "  " + std::to_string(st.seqStep) + "/" + std::to_string(st.seqStepCount);
         } else {
-            sub = ru ? "Позы, темп, возбуждение и события по таймеру" : "Poses, speed, arousal & events on a timer";
+            sub = ru ? "Запись (с авто-обрезкой), конструктор очереди и плейлисты"
+                     : "Auto-trimmed recording, queue builder & playlists";
         }
         drawFrameBox(x, y, w, h, col::kPanelBg, col::kBorder);
         drawPanelHeader(x, y, w, headerH, sequencesTitle(), sub.c_str(), col::kAccentGreen);
@@ -6854,28 +7263,45 @@ private:
                     on = st.sceneActive || st.seqRecording;
                     if (st.seqRecording) {
                         lbl = ru ? "Остановить и сохранить запись" : "Stop and save recording";
-                        val = "● " + formatMinSec(st.seqRecSec) + " (" + std::to_string(st.seqRecSteps) +
-                              (st.seqRecEvents > 0 ? (" / +" + std::to_string(st.seqRecEvents)) : "") + ")";
-                        vc  = col::kAccentRed;
+                        if (st.seqRecArmed) {
+                            val = ru ? "● ОЖИДАНИЕ" : "● ARMED";
+                            vc  = col::kAccentAmber;
+                        } else {
+                            val = "● " + formatMinSec(st.seqRecSec) + " (" + std::to_string(st.seqRecSteps) +
+                                  (st.seqRecEvents > 0 ? (" / +" + std::to_string(st.seqRecEvents)) : "") + ")";
+                            vc  = col::kAccentRed;
+                        }
                     } else {
-                        lbl = ru ? "Записать новую" : "Record a new one";
+                        lbl = ru ? "Записать новую (авто-обрезка)" : "Record a new one (auto-trim)";
                         val = on ? "●" : (ru ? "нужна сцена" : "start a scene first");
                         vc  = on ? col::kAccentRed : col::kTextDim;
                     }
                     break;
                 case 1:
+                    if (st.seqDraft.steps > 0) {
+                        lbl = ru ? "Конструктор очереди (черновик)" : "Sequence queue builder (draft)";
+                        val = std::to_string(st.seqDraft.steps) + (ru ? " шаг. · " : " st. · ") +
+                              formatMinSec(st.seqDraft.totalSec) + " ▸";
+                        vc  = col::kAccentTeal;
+                    } else {
+                        lbl = ru ? "Собрать очередь из каталога" : "Build queue from Catalog";
+                        val = ru ? "[+ Выбор] ▸" : "[+ Pick] ▸";
+                        vc  = col::kAccentGreen;
+                    }
+                    break;
+                case 2:
                     on  = playing;
                     lbl = st.seqPaused ? (ru ? "Продолжить" : "Resume") : (ru ? "Пауза" : "Pause");
                     val = on ? "[Enter]" : "—";
                     vc  = col::kAccentAmber;
                     break;
-                case 2:
+                case 3:
                     on  = playing;
                     lbl = ru ? "Предыдущий / следующий шаг" : "Previous / next step";
                     val = on ? "◄ " + std::to_string(st.seqStep) + "/" + std::to_string(st.seqStepCount) + " ►" : "—";
                     vc  = col::kAccentBlue;
                     break;
-                case 3: {
+                case 4: {
                     char scBuf[24];
                     std::snprintf(scBuf, sizeof(scBuf), "◄ %.2fx ►", st.seqDurationScale);
                     lbl = ru ? "Множитель длительности" : "Duration scale";
@@ -6883,19 +7309,19 @@ private:
                     vc  = (std::fabs(st.seqDurationScale - 1.0f) < 0.01f) ? col::kAccentTeal : col::kAccentAmber;
                     break;
                 }
-                case 4:
+                case 5:
                     on  = playing;
                     lbl = ru ? "Повторять" : "Repeat";
                     val = on ? (st.seqLoop ? i18n::tr(i18n::Str::On) : i18n::tr(i18n::Str::Off)) : "—";
                     vc  = st.seqLoop ? col::kAccentGreen : col::kTextDim;
                     break;
-                case 5:
+                case 6:
                     on  = playing;
                     lbl = ru ? "Остановить (сцена продолжится)" : "Stop (scene carries on)";
                     val = on ? "[Enter]" : "—";
                     vc  = col::kAccentAmber;
                     break;
-                case 6:
+                case 7:
                     lbl = ru ? "Перечитать файлы" : "Reload files";
                     val = "[Enter]";
                     vc  = col::kAccentTeal;
@@ -7191,7 +7617,8 @@ private:
     int                   photoLightSlot_              = 0;
     int                   fluidActorIdx_               = 0;
     int                   fluidAmount_                 = 1;  // 0=Light, 1=Medium, 2=Heavy
-    int                   seqEditIdx_                  = -1; // >=0: inline step editor for this sequence
+    int                   seqEditIdx_                  = kSeqEditNone; // kSeqEditDraft or >=0: step/queue editor
+    int                   searchQueueTarget_           = kSeqEditNone; // != kSeqEditNone: Catalog Queue Picker Mode
     int                   seqSavedCursor_              = 0;
     int                   seqSavedScroll_              = 0;
     int                   seqDelConfirmIdx_            = -1;

@@ -739,8 +739,11 @@ public:
         return true;
     }
 
-    // One pass of the current scene in real seconds, and how often anyone has climaxed (sequence player).
+    // One pass of the current scene in real seconds, live clip progress, and how often anyone has climaxed.
     float sceneClipRealSec() const { return sceneDurationSec_ / std::max(0.05f, currentPlaybackSpeed()); }
+    float sceneClipElapsedRealSec() const { return phaseSec_ / std::max(0.05f, currentPlaybackSpeed()); }
+    float sceneClipProgress() const { return std::clamp(phaseSec_ / std::max(0.15f, sceneDurationSec_), 0.0f, 1.0f); }
+    int   stageLoopCount() const { return stageLoopCount_; }
     int totalClimaxCount() const {
         int n = 0;
         for (const auto& a : actors_) n += a.climaxCount;

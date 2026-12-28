@@ -183,6 +183,8 @@ static std::string                  g_alignPath;
 static seq::Player                  g_seqPlayer;
 static seq::Recorder                g_seqRecorder;
 static std::vector<seq::Sequence>   g_sequences;
+static seq::Sequence                g_seqDraft;
+static ui::SequenceEntryView        g_seqDraftView;
 static int                          g_seqPlayingIdx = -1;
 static std::string                  g_seqDir;
 static std::string                  g_seqRecLastScene;
@@ -2629,37 +2631,41 @@ static void stopSequence() {
     g_seqPlayingIdx = -1;
 }
 
+static ui::SequenceEntryView buildSequenceEntryView(const seq::Sequence& s, bool forceEditable = false) {
+    ui::SequenceEntryView e{};
+    e.name       = s.name;
+    e.pack       = s.pack;
+    e.furniture  = s.furniture;
+    e.actorCount = s.actorCount;
+    e.steps      = static_cast<int>(s.steps.size());
+    e.playable   = s.playable;
+    e.totalSec   = static_cast<int>(std::lround(s.totalSec));
+    e.loop       = s.loop;
+    e.editable   = forceEditable || (!s.path.empty() && !s.multiInFile);
+    e.stepViews.reserve(s.steps.size());
+    for (const seq::Step& st : s.steps) {
+        ui::SequenceStepView sv{};
+        const SceneNode* n = g_graph.findNode(st.sceneId);
+        sv.sceneName   = (n && !n->displayName.empty()) ? n->displayName : st.sceneId;
+        sv.durationSec = st.durationSec;
+        sv.speed       = st.speed;
+        sv.untilClimax = st.untilClimax;
+        sv.eventCount  = static_cast<int>(st.events.size());
+        sv.playable    = st.playable;
+        for (const seq::StepEvent& ev : st.events) {
+            if (ev.kind == seq::EventKind::Climax) { sv.hasClimaxEv = true; break; }
+        }
+        e.eventCount += sv.eventCount;
+        e.stepViews.push_back(std::move(sv));
+    }
+    return e;
+}
+
 static void rebuildSequenceViews() {
     auto views = std::make_shared<std::vector<ui::SequenceEntryView>>();
     views->reserve(g_sequences.size());
     for (const seq::Sequence& s : g_sequences) {
-        ui::SequenceEntryView e{};
-        e.name       = s.name;
-        e.pack       = s.pack;
-        e.furniture  = s.furniture;
-        e.actorCount = s.actorCount;
-        e.steps      = static_cast<int>(s.steps.size());
-        e.playable   = s.playable;
-        e.totalSec   = static_cast<int>(std::lround(s.totalSec));
-        e.loop       = s.loop;
-        e.editable   = !s.path.empty() && !s.multiInFile;
-        e.stepViews.reserve(s.steps.size());
-        for (const seq::Step& st : s.steps) {
-            ui::SequenceStepView sv{};
-            const SceneNode* n = g_graph.findNode(st.sceneId);
-            sv.sceneName   = (n && !n->displayName.empty()) ? n->displayName : st.sceneId;
-            sv.durationSec = st.durationSec;
-            sv.speed       = st.speed;
-            sv.untilClimax = st.untilClimax;
-            sv.eventCount  = static_cast<int>(st.events.size());
-            sv.playable    = st.playable;
-            for (const seq::StepEvent& ev : st.events) {
-                if (ev.kind == seq::EventKind::Climax) { sv.hasClimaxEv = true; break; }
-            }
-            e.eventCount += sv.eventCount;
-            e.stepViews.push_back(std::move(sv));
-        }
-        views->push_back(std::move(e));
+        views->push_back(buildSequenceEntryView(s, false));
     }
     g_seqViews = views;
 }
@@ -2675,6 +2681,29 @@ static void resolveSingleSequence(seq::Sequence& s) {
         }
         return i;
     });
+}
+
+static void rebuildSequenceDraftView() {
+    resolveSingleSequence(g_seqDraft);
+    g_seqDraftView = buildSequenceEntryView(g_seqDraft, true);
+}
+
+static seq::Sequence* resolveEditableSequenceTarget(int idx) {
+    if (idx == ui::kSeqEditDraft) return &g_seqDraft;
+    if (idx < 0 || idx >= static_cast<int>(g_sequences.size())) return nullptr;
+    seq::Sequence& s = g_sequences[static_cast<size_t>(idx)];
+    if (s.path.empty() || s.multiInFile) return nullptr;
+    return &s;
+}
+
+static void commitEditableSequenceTarget(int idx, seq::Sequence& s) {
+    if (idx == ui::kSeqEditDraft) {
+        rebuildSequenceDraftView();
+    } else {
+        resolveSingleSequence(s);
+        seq::saveSequence(s);
+        rebuildSequenceViews();
+    }
 }
 
 static void reloadSequences() {
@@ -2757,8 +2786,11 @@ static void pauseSequenceForUser() {
 
 static void finishRecording() {
     const std::vector<seq::Step> steps = g_seqRecorder.finish();
+    const float trimmedSec = g_seqRecorder.lastTrimmedSec();
     if (steps.empty()) {
-        setBanner(seqRu() ? "Записывать нечего" : "Nothing was recorded", 2500ULL, true);
+        setBanner(seqRu() ? "Записывать нечего (нет смен поз или воспроизведения)"
+                          : "Nothing was recorded (no pose changes or playback)",
+                  2800ULL, true);
         return;
     }
     const std::time_t now = std::time(nullptr);
@@ -2773,10 +2805,26 @@ static void finishRecording() {
                   t.tm_hour, t.tm_min, t.tm_sec);
     const std::string path = pjoin(pjoin(g_seqDir, "My Sequences"), (std::string(name) + ".json").c_str());
     const bool ok = !g_seqDir.empty() && seq::save(path, name, steps);
-    logf("Sequences: recording with %zu steps -> %s (%s)", steps.size(), path.c_str(), ok ? "saved" : "FAILED");
+    logf("Sequences: recording with %zu steps (trimmed %.1fs idle) -> %s (%s)",
+         steps.size(), trimmedSec, path.c_str(), ok ? "saved" : "FAILED");
     if (ok) reloadSequences();
-    setBanner(ok ? (seqRu() ? "Сохранено: " : "Saved: ") + std::string(name)
-                 : std::string(seqRu() ? "Не удалось сохранить запись" : "Could not save the recording"), 4000ULL, true);
+    if (ok) {
+        char msg[192];
+        if (trimmedSec >= 0.3f) {
+            std::snprintf(msg, sizeof(msg),
+                          seqRu() ? "Сохранено: %s (%zu шаг., обрезано %.1fс пауз)"
+                                  : "Saved: %s (%zu steps, trimmed %.1fs idle)",
+                          name, steps.size(), trimmedSec);
+        } else {
+            std::snprintf(msg, sizeof(msg),
+                          seqRu() ? "Сохранено: %s (%zu шаг.)"
+                                  : "Saved: %s (%zu steps)",
+                          name, steps.size());
+        }
+        setBanner(msg, 4000ULL, true);
+    } else {
+        setBanner(seqRu() ? "Не удалось сохранить запись" : "Could not save the recording", 4000ULL, true);
+    }
 }
 
 static void tickSequences(float dtSec) {
@@ -2793,7 +2841,15 @@ static void tickSequences(float dtSec) {
         const auto& acts = g_thread.actors();
         excVec.reserve(acts.size());
         for (const auto& a : acts) excVec.push_back(a.excitement);
-        g_seqRecorder.tick(dtSec, g_seqRecLastScene, g_thread.speedIndex(), excVec);
+        const ui::UiPanel curPanel = g_ui.currentPanel();
+        const bool menuOpen        = g_ui.isMenuOpen();
+        const bool inPauseMenu     = (curPanel == ui::UiPanel::SEQUENCES_MENU ||
+                                      curPanel == ui::UiPanel::SEARCH_MENU ||
+                                      curPanel == ui::UiPanel::SETTINGS_MENU ||
+                                      curPanel == ui::UiPanel::KEYBINDS_MENU);
+        const bool isIdleScene     = (n != nullptr && !n->isTransition && n->isIdle());
+        g_seqRecorder.tick(dtSec, g_seqRecLastScene, g_thread.speedIndex(), excVec,
+                           menuOpen, inPauseMenu, isIdleScene);
         // Detect natural (auto) climax that wasn't already recorded by manual TRIGGER_PULLOUT
         const int curClimaxTotal = g_thread.totalClimaxCount();
         if (curClimaxTotal > g_seqRecLastClimaxTotal) {
@@ -3105,10 +3161,10 @@ static void processUiCommands() {
                     g_seqRecLastScene       = g_thread.currentNode() ? g_thread.currentNode()->id : std::string();
                     g_seqRecLastClimaxTotal = g_thread.totalClimaxCount();
                     g_seqRecManualClimax    = false;
-                    g_seqRecorder.start();
-                    setBanner(seqRu() ? "Запись: позы, скорость, возбуждение, события и кульминации"
-                                      : "Recording: poses, speed, arousal, events & climaxes",
-                              3000ULL, false);
+                    g_seqRecorder.start(g_seqRecLastScene, g_thread.speedIndex(), /*startArmed=*/true);
+                    setBanner(seqRu() ? "Запись наготове — выберите первую позу или закройте меню (паузы обрежутся авто)"
+                                      : "Recording armed — pick your first pose or close menu (idle pauses auto-trimmed)",
+                              3500ULL, false);
                 }
                 g_viewDirty = true;
                 break;
@@ -3137,22 +3193,19 @@ static void processUiCommands() {
             }
 
             case ui::UiCommandType::SEQ_EDIT_LOOP: {
-                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
-                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
-                if (s.path.empty() || s.multiInFile) break;
-                s.loop = !s.loop;
-                if (g_seqPlayingIdx == cmd.intArg) g_seqPlayer.setLoop(s.loop);
-                seq::saveSequence(s);
-                rebuildSequenceViews();
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr) break;
+                target->loop = !target->loop;
+                if (cmd.intArg >= 0 && g_seqPlayingIdx == cmd.intArg) g_seqPlayer.setLoop(target->loop);
+                commitEditableSequenceTarget(cmd.intArg, *target);
                 g_viewDirty = true;
                 break;
             }
 
             case ui::UiCommandType::SEQ_EDIT_SCALE_ALL: {
-                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
-                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
-                if (s.path.empty() || s.multiInFile || !(cmd.floatArg > 0.1f)) break;
-                for (seq::Step& st : s.steps) {
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr || !(cmd.floatArg > 0.1f)) break;
+                for (seq::Step& st : target->steps) {
                     if (st.durationSec > 0.0f) {
                         st.durationSec = std::clamp(std::round(st.durationSec * cmd.floatArg * 10.0f) / 10.0f, 0.5f, 3600.0f);
                         for (seq::StepEvent& ev : st.events) {
@@ -3160,19 +3213,15 @@ static void processUiCommands() {
                         }
                     }
                 }
-                resolveSingleSequence(s);
-                seq::saveSequence(s);
-                rebuildSequenceViews();
+                commitEditableSequenceTarget(cmd.intArg, *target);
                 g_viewDirty = true;
                 break;
             }
 
             case ui::UiCommandType::SEQ_EDIT_STEP_DUR: {
-                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
-                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
-                if (s.path.empty() || s.multiInFile) break;
-                if (cmd.subArg < 0 || cmd.subArg >= static_cast<int>(s.steps.size())) break;
-                seq::Step& st = s.steps[static_cast<size_t>(cmd.subArg)];
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr || cmd.subArg < 0 || cmd.subArg >= static_cast<int>(target->steps.size())) break;
+                seq::Step& st = target->steps[static_cast<size_t>(cmd.subArg)];
                 const float oldDur = st.durationSec;
                 float newDur = std::round((oldDur + cmd.floatArg) * 10.0f) / 10.0f;
                 if (newDur < 0.0f) newDur = 0.0f;
@@ -3184,36 +3233,176 @@ static void processUiCommands() {
                         ev.atSec = std::clamp(ev.atSec * ratio, 0.0f, newDur);
                     }
                 }
-                resolveSingleSequence(s);
-                seq::saveSequence(s);
-                rebuildSequenceViews();
+                commitEditableSequenceTarget(cmd.intArg, *target);
                 g_viewDirty = true;
                 break;
             }
 
             case ui::UiCommandType::SEQ_EDIT_STEP_CLIMAX: {
-                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
-                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
-                if (s.path.empty() || s.multiInFile) break;
-                if (cmd.subArg < 0 || cmd.subArg >= static_cast<int>(s.steps.size())) break;
-                s.steps[static_cast<size_t>(cmd.subArg)].untilClimax = !s.steps[static_cast<size_t>(cmd.subArg)].untilClimax;
-                resolveSingleSequence(s);
-                seq::saveSequence(s);
-                rebuildSequenceViews();
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr || cmd.subArg < 0 || cmd.subArg >= static_cast<int>(target->steps.size())) break;
+                target->steps[static_cast<size_t>(cmd.subArg)].untilClimax =
+                    !target->steps[static_cast<size_t>(cmd.subArg)].untilClimax;
+                commitEditableSequenceTarget(cmd.intArg, *target);
                 g_viewDirty = true;
                 break;
             }
 
             case ui::UiCommandType::SEQ_EDIT_STEP_DEL: {
-                if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(g_sequences.size())) break;
-                seq::Sequence& s = g_sequences[static_cast<size_t>(cmd.intArg)];
-                if (s.path.empty() || s.multiInFile || s.steps.size() <= 1) break;
-                if (cmd.subArg < 0 || cmd.subArg >= static_cast<int>(s.steps.size())) break;
-                s.steps.erase(s.steps.begin() + cmd.subArg);
-                resolveSingleSequence(s);
-                seq::saveSequence(s);
-                rebuildSequenceViews();
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr || cmd.subArg < 0 || cmd.subArg >= static_cast<int>(target->steps.size())) break;
+                if (cmd.intArg != ui::kSeqEditDraft && target->steps.size() <= 1) break;
+                target->steps.erase(target->steps.begin() + cmd.subArg);
+                commitEditableSequenceTarget(cmd.intArg, *target);
                 g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_QUEUE_ADD: {
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                const SceneNode* node = g_graph.findNode(cmd.strArg);
+                if (target == nullptr || node == nullptr || !node->hasAnimation) break;
+
+                // Validate actor count & furniture compatibility with existing steps in this sequence/queue
+                if (target->actorCount > 0 && node->actorCount() != target->actorCount) {
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg),
+                                  seqRu() ? "Очередь на %d акт. — выберите сцену на %d акт."
+                                          : "Queue is %dP — pick a %dP animation",
+                                  target->actorCount, target->actorCount);
+                    setBanner(msg, 2600ULL, true);
+                    break;
+                }
+                const std::string nodeFurn = strutil::canonicalFurniture(node->furnitureType);
+                if (!target->furniture.empty() && !nodeFurn.empty() &&
+                    !strutil::furnitureMatches(target->furniture, nodeFurn)) {
+                    char msg[160];
+                    std::snprintf(msg, sizeof(msg),
+                                  seqRu() ? "Несовместимая мебель (нужна: %s)"
+                                          : "Incompatible furniture (queue uses: %s)",
+                                  target->furniture.c_str());
+                    setBanner(msg, 2600ULL, true);
+                    break;
+                }
+
+                std::vector<const SceneNode*> toAdd;
+                if (cmd.intValue == 1 && !node->seqNext.empty()) {
+                    const SceneNode* cur = node;
+                    std::unordered_set<std::string> seen;
+                    while (cur != nullptr && toAdd.size() < 64 && seen.insert(cur->id).second) {
+                        if (cur->hasAnimation && cur->actorCount() == node->actorCount()) {
+                            toAdd.push_back(cur);
+                        }
+                        cur = cur->seqNext.empty() ? nullptr : g_graph.findNode(cur->seqNext);
+                    }
+                } else {
+                    toAdd.push_back(node);
+                }
+
+                int added = 0;
+                for (const SceneNode* cn : toAdd) {
+                    if (target->steps.size() >= 500) break;
+                    seq::Step st{};
+                    st.sceneId     = strutil::toLower(cn->id);
+                    st.durationSec = 0.0f;  // 0 = play 1 full animation pass seamlessly
+                    st.speed       = -1;
+                    st.untilClimax = false;
+                    target->steps.push_back(std::move(st));
+                    ++added;
+                }
+                if (added > 0) {
+                    commitEditableSequenceTarget(cmd.intArg, *target);
+                    const std::string disp = !node->displayName.empty() ? node->displayName : node->id;
+                    char msg[192];
+                    if (added > 1) {
+                        std::snprintf(msg, sizeof(msg),
+                                      seqRu() ? "+Очередь (+%d шаг., всего %zu): %s"
+                                              : "+Queue (+%d steps, total %zu): %s",
+                                      added, target->steps.size(), disp.c_str());
+                    } else {
+                        std::snprintf(msg, sizeof(msg),
+                                      seqRu() ? "+Очередь (#%zu): %s (1 цикл)"
+                                              : "+Queue (#%zu): %s (1 pass)",
+                                      target->steps.size(), disp.c_str());
+                    }
+                    setBanner(msg, 2200ULL, false);
+                    g_viewDirty = true;
+                }
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_QUEUE_UNDO: {
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr || target->steps.empty()) break;
+                if (cmd.intArg != ui::kSeqEditDraft && target->steps.size() <= 1) break;
+                target->steps.pop_back();
+                commitEditableSequenceTarget(cmd.intArg, *target);
+                char msg[128];
+                std::snprintf(msg, sizeof(msg),
+                              seqRu() ? "Убран последний шаг (осталось %zu)"
+                                      : "Removed last step (%zu left)",
+                              target->steps.size());
+                setBanner(msg, 1800ULL, false);
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_QUEUE_MOVE: {
+                seq::Sequence* target = resolveEditableSequenceTarget(cmd.intArg);
+                if (target == nullptr) break;
+                const int sIdx = cmd.subArg;
+                const int nIdx = sIdx + (cmd.intValue < 0 ? -1 : +1);
+                if (sIdx < 0 || sIdx >= static_cast<int>(target->steps.size()) ||
+                    nIdx < 0 || nIdx >= static_cast<int>(target->steps.size())) break;
+                std::swap(target->steps[static_cast<size_t>(sIdx)], target->steps[static_cast<size_t>(nIdx)]);
+                commitEditableSequenceTarget(cmd.intArg, *target);
+                g_viewDirty = true;
+                break;
+            }
+
+            case ui::UiCommandType::SEQ_QUEUE_CLEAR:
+                g_seqDraft = seq::Sequence{};
+                rebuildSequenceDraftView();
+                setBanner(seqRu() ? "Черновик очереди очищен" : "Draft queue cleared", 1800ULL, false);
+                g_viewDirty = true;
+                break;
+
+            case ui::UiCommandType::SEQ_QUEUE_SAVE: {
+                if (g_seqDraft.steps.empty()) break;
+                const std::time_t now = std::time(nullptr);
+                std::tm t{};
+#if defined(OSTIM_PENGVIN)
+                localtime_r(&now, &t);
+#else
+                localtime_s(&t, &now);
+#endif
+                char name[64];
+                std::snprintf(name, sizeof(name), "Queue %04d-%02d-%02d %02d-%02d-%02d",
+                              t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+                const std::string path = pjoin(pjoin(g_seqDir, "My Sequences"), (std::string(name) + ".json").c_str());
+                const bool ok = !g_seqDir.empty() && seq::save(path, name, g_seqDraft.steps, g_seqDraft.loop);
+                logf("Sequences: saved queue with %zu steps -> %s (%s)",
+                     g_seqDraft.steps.size(), path.c_str(), ok ? "saved" : "FAILED");
+                if (ok) {
+                    const bool wantPlay = (cmd.intValue != 0);
+                    g_seqDraft = seq::Sequence{};
+                    rebuildSequenceDraftView();
+                    reloadSequences();
+                    int savedIdx = -1;
+                    for (size_t i = 0; i < g_sequences.size(); ++i) {
+                        if (g_sequences[i].name == name) { savedIdx = static_cast<int>(i); break; }
+                    }
+                    if (wantPlay && savedIdx >= 0) {
+                        playSequence(savedIdx);
+                    } else {
+                        setBanner((seqRu() ? "Очередь сохранена: " : "Queue saved: ") + std::string(name),
+                                  3200ULL, false);
+                    }
+                } else {
+                    setBanner(seqRu() ? "Не удалось сохранить очередь" : "Could not save the queue", 3500ULL, true);
+                }
+                publishUiViewState();
+                g_viewDirty = false;
                 break;
             }
 
@@ -4679,18 +4868,29 @@ static void processUiCommands() {
 // ============================================================================
 static void publishUiViewState() {
     ui::UiViewState v{};
-    v.dataDir          = g_cfg.dataDir;
-    v.sequences        = g_seqViews;
-    v.seqPlayingIdx    = g_seqPlayer.active() ? g_seqPlayingIdx : -1;
-    v.seqStep          = g_seqPlayer.step() + 1;
-    v.seqStepCount     = g_seqPlayer.active() ? static_cast<int>(g_seqPlayer.sequence().steps.size()) : 0;
-    v.seqPaused        = g_seqPlayer.paused();
-    v.seqLoop          = g_seqPlayer.active() && g_seqPlayer.loop();
-    v.seqRecording     = g_seqRecorder.active();
-    v.seqRecSteps      = g_seqRecorder.steps();
-    v.seqRecEvents     = g_seqRecorder.eventCount();
-    v.seqRecSec        = static_cast<int>(g_seqRecorder.totalSec());
-    v.seqDurationScale = g_seqPlayer.durationScale();
+    v.dataDir            = g_cfg.dataDir;
+    v.sequences          = g_seqViews;
+    v.seqDraft           = g_seqDraftView;
+    v.seqPlayingIdx      = g_seqPlayer.active() ? g_seqPlayingIdx : -1;
+    v.seqStep            = g_seqPlayer.step() + 1;
+    v.seqStepCount       = g_seqPlayer.active() ? static_cast<int>(g_seqPlayer.sequence().steps.size()) : 0;
+    v.seqPaused          = g_seqPlayer.paused();
+    v.seqLoop            = g_seqPlayer.active() && g_seqPlayer.loop();
+    v.seqStepElapsedSec  = g_seqPlayer.active() ? g_seqPlayer.elapsed() : 0.0f;
+    v.seqStepDurationSec = g_seqPlayer.active() ? g_seqPlayer.currentStepDuration() : 0.0f;
+    v.seqStepUntilClimax = g_seqPlayer.active() && g_seqPlayer.currentStepUntilClimax();
+    v.seqRecording       = g_seqRecorder.active();
+    v.seqRecArmed        = g_seqRecorder.armed();
+    v.seqRecSteps        = g_seqRecorder.steps();
+    v.seqRecEvents       = g_seqRecorder.eventCount();
+    v.seqRecSec          = static_cast<int>(g_seqRecorder.totalSec());
+    v.seqDurationScale   = g_seqPlayer.durationScale();
+    if (g_thread.isActive()) {
+        v.clipElapsedRealSec  = g_thread.sceneClipElapsedRealSec();
+        v.clipDurationRealSec = g_thread.sceneClipRealSec();
+        v.clipProgress        = g_thread.sceneClipProgress();
+        v.clipLoopCount       = g_thread.stageLoopCount();
+    }
     v.engineReady      = g_engineReady;
     v.poseHookActive   = g_poseHookInstalled;
     v.loadedSceneCount = static_cast<int>(g_graph.playableSceneCount());

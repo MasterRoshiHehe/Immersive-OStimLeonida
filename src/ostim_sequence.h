@@ -278,6 +278,14 @@ public:
     void            setDurationScale(float s) {
         if (std::isfinite(s)) durationScale_ = std::clamp(s, 0.25f, 3.0f);
     }
+    float           currentStepDuration() const {
+        if (!active_ || idx_ < 0 || idx_ >= static_cast<int>(seq_.steps.size())) return 0.0f;
+        return effectiveStepDuration(seq_.steps[static_cast<size_t>(idx_)]);
+    }
+    bool            currentStepUntilClimax() const {
+        if (!active_ || idx_ < 0 || idx_ >= static_cast<int>(seq_.steps.size())) return false;
+        return seq_.steps[static_cast<size_t>(idx_)].untilClimax;
+    }
     void            stop() { active_ = false; paused_ = false; idx_ = -1; nextEventIdx_ = 0; }
     void            pause() { if (active_) paused_ = true; }
 
@@ -415,39 +423,101 @@ private:
 
 // Writes down what is played: a new step whenever the scene or the speed changes,
 // plus excitement curves and all in-scene events (climax, swap, undress, fluids, facial).
+// Supports armed auto-start and automatic trimming of inactive lead-in/lead-out periods
+// (menu navigation time and empty leading/trailing idle steps).
 class Recorder {
 public:
     static constexpr float kMinStepSec = 0.7f;  // shorter event-free steps are only passed through
 
     bool  active() const { return active_; }
+    bool  armed() const { return active_ && armed_; }
     int   steps() const { return static_cast<int>(steps_.size()) + (cur_.sceneId.empty() ? 0 : 1); }
     int   eventCount() const { return eventCount_; }
     float totalSec() const { return total_; }
-    void  start() { *this = Recorder{}; active_ = true; }
-    void  cancel() { active_ = false; }
+    float lastTrimmedSec() const { return lastTrimmedSec_; }
 
-    void tick(float dt, const std::string& sceneId, int speed, const std::vector<float>& excitement = {}) {
+    void start(const std::string& initialSceneId = {}, int initialSpeed = -1, bool startArmed = false) {
+        *this          = Recorder{};
+        active_        = true;
+        armed_         = startArmed && !initialSceneId.empty();
+        startSceneId_  = initialSceneId;
+        startSpeed_    = initialSpeed;
+    }
+
+    void cancel() { active_ = false; armed_ = false; }
+
+    void tick(float dt, const std::string& sceneId, int speed,
+              const std::vector<float>& excitement = {},
+              bool menuOpen = false, bool inSeqMenu = false, bool isIdleScene = false) {
         if (!active_ || sceneId.empty() || !(dt > 0.0f)) return;
+
+        // Armed lead-in: do not record dead time while still inside Sequences menu or before the user
+        // either switches pose/speed, triggers an event, or closes menus to watch the current pose.
+        if (armed_) {
+            if (inSeqMenu) {
+                trimmedLeadSec_ += dt;
+                return;
+            }
+            const bool poseOrSpeedChanged = (sceneId != startSceneId_) || (startSpeed_ >= 0 && speed != startSpeed_);
+            if (!poseOrSpeedChanged && menuOpen) {
+                trimmedLeadSec_ += dt;
+                return;
+            }
+            armed_ = false;
+        }
+
+        // Pause clock while the user is inside the Sequences menu (e.g. navigating to Stop).
+        if (inSeqMenu) {
+            trimmedPauseSec_ += dt;
+            return;
+        }
+
         total_ += dt;
         if (cur_.sceneId != sceneId || cur_.speed != speed) {
             const float carry = close();
-            cur_              = Step{};
-            cur_.sceneId      = sceneId;
-            cur_.speed        = speed;
-            cur_.durationSec  = carry;
+            cur_                   = Step{};
+            cur_.sceneId           = sceneId;
+            cur_.speed             = speed;
+            cur_.durationSec       = carry;
+            curIsIdle_             = isIdleScene;
+            curHadUnobstructed_    = !menuOpen;
+            trailingMenuSec_       = 0.0f;
+            lastActiveExcitement_.clear();
             if (!excitement.empty()) {
                 cur_.excitement    = excitement;
                 cur_.excitementEnd = excitement;
+                if (!menuOpen) lastActiveExcitement_ = excitement;
             }
-        } else if (!excitement.empty()) {
-            if (cur_.excitement.empty()) cur_.excitement = excitement;
-            cur_.excitementEnd = excitement;
+        } else {
+            if (!excitement.empty()) {
+                if (cur_.excitement.empty()) cur_.excitement = excitement;
+                cur_.excitementEnd = excitement;
+                if (!menuOpen) lastActiveExcitement_ = excitement;
+            }
+            if (!menuOpen) {
+                curHadUnobstructed_ = true;
+                trailingMenuSec_    = 0.0f;
+            } else if (curHadUnobstructed_) {
+                // User was watching unobstructed and just opened a menu without making changes (e.g. to stop).
+                trailingMenuSec_ += dt;
+            }
         }
         cur_.durationSec += dt;
     }
 
     void recordEvent(EventKind kind, int actor = 0, int zone = -1, int value = 0, bool flag = false) {
         if (!active_) return;
+        // Any intentional in-scene event disarms lead-in wait immediately.
+        if (armed_) {
+            armed_ = false;
+            if (cur_.sceneId.empty() && !startSceneId_.empty()) {
+                cur_             = Step{};
+                cur_.sceneId     = startSceneId_;
+                cur_.speed       = startSpeed_;
+                cur_.durationSec = 0.0f;
+            }
+        }
+        trailingMenuSec_ = 0.0f;
         StepEvent ev{};
         ev.atSec = std::max(0.0f, cur_.durationSec);
         ev.kind  = kind;
@@ -467,19 +537,73 @@ public:
     }
 
     std::vector<Step> finish() {
+        float trimmed = trimmedLeadSec_ + trimmedPauseSec_;
+
+        // Trim trailing menu-opening time from the active step (never cutting past its last event).
+        if (!cur_.sceneId.empty() && trailingMenuSec_ > 0.0f && curHadUnobstructed_) {
+            float minKeep = kMinStepSec;
+            for (const StepEvent& ev : cur_.events) {
+                minKeep = std::max(minKeep, ev.atSec + 0.1f);
+            }
+            const float newDur = std::max(minKeep, cur_.durationSec - trailingMenuSec_);
+            const float cut    = std::max(0.0f, cur_.durationSec - newDur);
+            if (cut > 0.0f) {
+                cur_.durationSec = newDur;
+                total_           = std::max(0.0f, total_ - cut);
+                trimmed         += cut;
+                if (!lastActiveExcitement_.empty()) cur_.excitementEnd = lastActiveExcitement_;
+            }
+        }
+
         const float carry = close();
-        if (carry > 0.0f && !steps_.empty()) steps_.back().durationSec += carry;
-        active_ = false;
-        cur_    = Step{};
+        if (carry > 0.0f) {
+            if (!steps_.empty()) steps_.back().durationSec += carry;
+            else trimmed += carry;
+        }
+
+        // Trim empty leading/trailing idle steps when at least one non-idle step was recorded.
+        bool hasActiveStep = false;
+        for (size_t i = 0; i < steps_.size(); ++i) {
+            if (!stepIsIdle_[i] || !steps_[i].events.empty()) { hasActiveStep = true; break; }
+        }
+        if (hasActiveStep) {
+            while (!steps_.empty() && stepIsIdle_.front() && steps_.front().events.empty()) {
+                trimmed += steps_.front().durationSec;
+                steps_.erase(steps_.begin());
+                stepIsIdle_.erase(stepIsIdle_.begin());
+            }
+            while (!steps_.empty() && stepIsIdle_.back() && steps_.back().events.empty()) {
+                trimmed += steps_.back().durationSec;
+                steps_.pop_back();
+                stepIsIdle_.pop_back();
+            }
+        }
+
+        lastTrimmedSec_ = trimmed;
+        active_         = false;
+        armed_          = false;
+        cur_            = Step{};
+        stepIsIdle_.clear();
         return std::move(steps_);
     }
 
 private:
-    bool              active_     = false;
-    float             total_      = 0.0f;
-    int               eventCount_ = 0;
-    Step              cur_{};
-    std::vector<Step> steps_;
+    bool               active_             = false;
+    bool               armed_              = false;
+    std::string        startSceneId_;
+    int                startSpeed_         = -1;
+    float              total_              = 0.0f;
+    float              trimmedLeadSec_     = 0.0f;
+    float              trimmedPauseSec_    = 0.0f;
+    float              trailingMenuSec_    = 0.0f;
+    float              lastTrimmedSec_     = 0.0f;
+    bool               curIsIdle_          = false;
+    bool               curHadUnobstructed_ = false;
+    std::vector<float> lastActiveExcitement_;
+    int                eventCount_         = 0;
+    Step               cur_{};
+    std::vector<Step>  steps_;
+    std::vector<bool>  stepIsIdle_;
 
     float close() {
         if (cur_.sceneId.empty()) return 0.0f;
@@ -493,8 +617,10 @@ private:
             }
             steps_.back().durationSec += cur_.durationSec;
             if (!cur_.excitementEnd.empty()) steps_.back().excitementEnd = cur_.excitementEnd;
+            stepIsIdle_.back() = stepIsIdle_.back() && curIsIdle_;
         } else {
             steps_.push_back(std::move(cur_));
+            stepIsIdle_.push_back(curIsIdle_);
         }
         return 0.0f;
     }
