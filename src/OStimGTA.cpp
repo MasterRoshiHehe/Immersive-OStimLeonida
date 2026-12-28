@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0.5) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.7.0.6) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -5148,7 +5148,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.7.0.5 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.7.0.6 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),
