@@ -4620,18 +4620,26 @@ static void tickGamepad(uint64_t nowMs) {
 
     // ---- 1. Suppress conflicting GTA native & launcher-layer controls when OStim UI or FreeCam is active ----
     // Must run even when no gamepad is connected: under LARP/LMB/VODKA, the layer translates keyboard
-    // keys (e.g. Up Arrow -> DPAD_UP -> in-game phone) unless VH_BLOCK_KEYBOARD (1) is requested each tick.
+    // keys (e.g. Up Arrow -> DPAD_UP -> in-game phone, WASD -> move, Enter/B -> melee) into pad actions
+    // outside game.exe/SDL3.dll IAT. Hold suppression for a brief 150ms grace window after menu close so
+    // the closing key/button press cannot bleed into a punch or phone open on the exit frame.
+    static bool s_wasMenuOpenForBlock = false;
+    static uint64_t s_menuCloseBlockUntilMs = 0;
     if (menuOpen) {
+        s_wasMenuOpenForBlock = true;
+        s_menuCloseBlockUntilMs = 0;
+    } else if (s_wasMenuOpenForBlock) {
+        s_wasMenuOpenForBlock = false;
+        s_menuCloseBlockUntilMs = nowMs + 150ULL;
+    }
+    const bool inCloseGrace = (!menuOpen && s_menuCloseBlockUntilMs != 0 && nowMs < s_menuCloseBlockUntilMs);
+
+    if (menuOpen || inCloseGrace) {
         g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
-        // Always suppress RAGE pad actions while OStim menu is open (even without a physical gamepad):
-        // under LMB/LARP/VODKA, keyboard-to-pad presets translate VK_UP -> DPAD_UP -> in-game phone
-        // inside the launcher's own DLL outside game.exe/SDL3.dll IAT.
         nat::disableAllControlActions(0);
     } else if (inScene && g_freeCam.isActive()) {
         g_gamepad.blockViceHookInput(1u | 2u);  // VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV
-        if (gf.connected) {
-            nat::disableAllControlActions(0);
-        }
+        nat::disableAllControlActions(0);
     }
 
     if (!gf.connected) {

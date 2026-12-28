@@ -204,6 +204,7 @@ constexpr uint64_t DISABLE_ALL_CONTROL_ACTIONS_VI        = swapInvertHash(0x5F4B
 constexpr uint64_t DISABLE_ALL_CONTROL_ACTIONS_V         = 0x5F4B6931816E599Bull;
 constexpr uint64_t DISABLE_CONTROL_ACTION_VI             = swapInvertHash(0xFE99B66D079CF6BCull);
 constexpr uint64_t DISABLE_CONTROL_ACTION_V              = 0xFE99B66D079CF6BCull;
+constexpr uint64_t SET_INPUT_EXCLUSIVE_VI                = 0x11D6124E121B891Aull;  // PAD::SET_INPUT_EXCLUSIVE (verified 1.0.2.1)
 
 // ---- HUD / Waypoint & 3D World Blip Suppression During Scenes (GTA VI 1.0.2.1 verified) ----
 constexpr uint64_t IS_WAYPOINT_ACTIVE                    = 0x3954A11BDFD4E440ull;  // HUD::IS_WAYPOINT_ACTIVE
@@ -1251,19 +1252,106 @@ inline int getClockHours() {
 }
 
 // ---- PAD / Control Suppression (guarded by nativeExists; strictly scriptMain fiber only!) ----
-inline bool disableAllControlActions(int padIndex = 0) {
-    static const uint64_t h = phys_nat_detail::resolveOne(nid::DISABLE_ALL_CONTROL_ACTIONS_VI,
-                                                          nid::DISABLE_ALL_CONTROL_ACTIONS_V);
+inline bool disableControlActionHash(int padIndex, uint32_t controlHash, bool disableRelated = false) {
+    static const uint64_t h = phys_nat_detail::resolveOne(nid::DISABLE_CONTROL_ACTION_VI,
+                                                          nid::DISABLE_CONTROL_ACTION_V);
     if (!h) return false;
-    vh::invoke<void>(h, padIndex);
+    vh::invoke<void>(h, padIndex, controlHash, disableRelated ? TRUE : FALSE);
     return true;
 }
 
 inline bool disableControlAction(int padIndex, int control, bool disableRelated = true) {
-    static const uint64_t h = phys_nat_detail::resolveOne(nid::DISABLE_CONTROL_ACTION_VI,
-                                                          nid::DISABLE_CONTROL_ACTION_V);
-    if (!h) return false;
-    vh::invoke<void>(h, padIndex, control, disableRelated ? TRUE : FALSE);
+    return disableControlActionHash(padIndex, static_cast<uint32_t>(control), disableRelated);
+}
+
+inline bool disableAllControlActions(int padIndex = 0) {
+    static const uint64_t hAll = phys_nat_detail::resolveOne(nid::DISABLE_ALL_CONTROL_ACTIONS_VI,
+                                                             nid::DISABLE_ALL_CONTROL_ACTIONS_V);
+    if (hAll) {
+        vh::invoke<void>(hAll, padIndex);
+        return true;
+    }
+    // GTA VI 1.0.2.1 has no PAD::DISABLE_ALL_CONTROL_ACTIONS native; instead PAD::DISABLE_CONTROL_ACTION
+    // (0xF863094301664992) takes RDR2/GTA6 JOAAT INPUT_* action hashes (verified from VISE ui_kit_game.luau).
+    static const uint64_t hOne = phys_nat_detail::resolveOne(nid::DISABLE_CONTROL_ACTION_VI,
+                                                             nid::DISABLE_CONTROL_ACTION_V);
+    if (!hOne) return false;
+
+    // Claim exclusive ownership of DPAD_UP/DPAD_DOWN via verified GTA VI SCRIPT_PAD_* actions
+    // so ANY other action mapped to DPAD_DOWN (including GTA VI's map-markers/radar expand) is suppressed.
+    static const uint64_t hExcl = nativeExists(nid::SET_INPUT_EXCLUSIVE_VI) ? nid::SET_INPUT_EXCLUSIVE_VI : 0ull;
+    if (hExcl) {
+        vh::invoke<void>(hExcl, padIndex, 0x0DC15ADDu);  // INPUT_SCRIPT_PAD_UP
+        vh::invoke<void>(hExcl, padIndex, 0xB1DA5574u);  // INPUT_SCRIPT_PAD_DOWN
+    }
+
+    // Phone & DPAD_DOWN HUD/radar/map-marker actions with disableRelated=true on both
+    // pad 0 (PLAYER_CONTROL) and pad 2 (FRONTEND_CONTROL). Verified against GTA VI 1.0.2.1
+    // CControl action hash table (0x061900E0..0x0619025C in game_scarlett_master.exe).
+    static constexpr uint32_t kDisableRelatedActions[] = {
+        0x4CF871D0u, // INPUT_PHONE (DPAD_UP; matches VISE phone_comms.luau)
+        0xCF8A4ECAu, // INPUT_REVEAL_HUD (verified 1.0.2.1 DPAD_DOWN HUD/radar/markers reveal!)
+        0x0F39B3D4u, // INPUT_SELECT_RADAR_MODE (DPAD_DOWN)
+        0x548B5C3Fu, // 1.0.2.1 radar/HUD group (adjacent to INPUT_SELECT_RADAR_MODE)
+        0x5FEF1B6Du, // 1.0.2.1 radar/HUD group (adjacent to INPUT_EXPAND_RADAR)
+        0xCF0B11DEu, // INPUT_EXPAND_RADAR (verified 1.0.2.1)
+        0x51AA7A35u, // 1.0.2.1 radar/HUD group (adjacent to INPUT_EXPAND_RADAR)
+        0x462CDB2Cu, // 1.0.2.1 radar/HUD group
+        0x972F8D1Eu, // INPUT_CHARACTER_WHEEL (DPAD_DOWN hold)
+        0xE8342FF2u, // INPUT_MULTIPLAYER_INFO (DPAD_DOWN)
+        0x5E2D66CDu, // 1.0.2.1 multiplayer/HUD info group
+        0x1F65AE1Cu, // 1.0.2.1 multiplayer/HUD info group
+        0x580C4473u, // INPUT_HUD_SPECIAL (DPAD_DOWN)
+        0x4403F97Fu, // INPUT_GAME_MENU_DOWN (verified 1.0.2.1 DPAD_DOWN)
+        0xB1DA5574u, // INPUT_SCRIPT_PAD_DOWN (verified 1.0.2.1 DPAD_DOWN)
+        0x05CA7C52u, // INPUT_FRONTEND_DOWN (verified 1.0.2.1 DPAD_DOWN)
+    };
+    for (uint32_t actionHash : kDisableRelatedActions) {
+        vh::invoke<void>(hOne, padIndex, actionHash, TRUE);
+        if (padIndex == 0) {
+            vh::invoke<void>(hOne, 2, actionHash, TRUE);
+        }
+    }
+
+    static constexpr uint32_t kGameplayActions[] = {
+        0xF1301666u, // vehicle headlight
+        0xAC4BD4F1u, // wheel menu
+        0xD9D0E1C0u, // jump
+        0x8FFC75D6u, // sprint
+        0xCEFD9220u, // enter vehicle
+        0x07CE1E61u, // attack
+        0xF84FA74Fu, // aim
+        0xB2F377E8u, // melee
+        0xE30CD707u, // reload
+        0xDE794E3Eu, // cover
+        0xDB096B85u, // duck
+        0x06052D11u, // dive
+        0x7DCA9C75u, // talk
+        0xB73BCA77u, // context
+        0xF19BE385u, // context secondary
+        0x9469BE68u, // draw weapon
+        0xCEE12B50u, // special ability
+        0xD0842EDFu, // next weapon
+        0xF78D7337u, // previous weapon
+        0x7F8D09B8u, // next camera
+        0x9959A6F0u, // look behind
+        0xF8982F00u, // lock-on
+        0xF63A17F9u, 0x26A18F47u, 0x09A92B8Bu, // lock-on options
+        0xF6BB7378u, 0x424BD2D2u, // interact
+        0xFEFAB9B4u, // vehicle exit
+        0x63A0D258u, // horn
+        0x65D24C98u, // handbrake
+        0x22E0F7E7u, 0x9785CE13u, // radio
+        0x889A626Fu, // vehicle weapon
+        0x4D8FB4C1u, 0xFDA83190u, // move (INPUT_MOVE_LR, INPUT_MOVE_UD)
+        0xF1E2852Cu, 0x8A81C00Cu, // vehicle steer / pitch (INPUT_VEH_MOVE_LR, INPUT_VEH_MOVE_UD)
+        0x5B9FD4E2u, 0x6E1F639Bu, // vehicle accelerate / brake
+        0xF4330038u, 0xD7CAFCEFu, // vehicle attack / aim
+        0x4915AC0Au,              // vehicle radio wheel
+    };
+    for (uint32_t actionHash : kGameplayActions) {
+        vh::invoke<void>(hOne, padIndex, actionHash, FALSE);
+    }
     return true;
 }
 
