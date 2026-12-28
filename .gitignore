@@ -1,7 +1,10 @@
 *.obj
 *.asi
+*.exp
+*.lib
 *.exe
 *.zip
+*.mp4
 _ref/
 dist/
 release/
