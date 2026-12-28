@@ -8,6 +8,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/charleskleinman/OStimGTA?label=Release)](https://github.com/charleskleinman/OStimGTA/releases/latest)
+[![Официальное зеркало](https://img.shields.io/badge/%D0%97%D0%B5%D1%80%D0%BA%D0%B0%D0%BB%D0%BE-GitGud.io-purple.svg)](https://gitgud.io/charleskleinman/OStimGTA)
 [![Platform](https://img.shields.io/badge/GTA%20VI-1.0.2.1%20%7C%20ViceHook%20%7C%20VISE%20%7C%20PengVIn-informational)](#требования)
 [![Поддержать через Tribute (RU)](https://img.shields.io/badge/%E2%99%A5_%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-Tribute_(RU)-E93F8F.svg)](https://web.tribute.tg/d/XCn)
 [![Support via Tribute (EN)](https://img.shields.io/badge/%E2%99%A5_Support-Tribute_(EN)-E93F8F.svg)](https://web.tribute.tg/d/XCl)
@@ -72,7 +73,7 @@ bash install_pengvin.sh
 - Для нестандартного пути задайте `PENGVIN_MODS=/путь/к/mods` (и при необходимости `PENGVIN_SDK_INCLUDE=/путь/к/include` с `pengvin_mod.h`; иначе автоматически используется встроенный `pengvin/include/pengvin_mod.h`).
 
 ### Вариант Б — Ручная установка готового `OStimGTA_PengVIn_v*.zip`
-1. Скачайте **оба** архива: `OStimGTA_PengVIn_v*.zip` **и** основной `OStimGTA_v*.zip` с [GitHub Releases](https://github.com/charleskleinman/OStimGTA/releases/latest).
+1. Скачайте **оба** архива: `OStimGTA_PengVIn_v*.zip` **и** основной `OStimGTA_v*.zip` с [GitHub Releases](https://github.com/charleskleinman/OStimGTA/releases/latest) (или с [зеркала на GitGud](https://gitgud.io/charleskleinman/OStimGTA/-/releases)).
 2. Распакуйте `OStimGTA_PengVIn_v*.zip` в папку `mods/` PengVIn, чтобы получились `<pengvin_mods>/ostimgta/mod.toml` и `<pengvin_mods>/ostimgta/libostimgta.so`.
 3. Создайте папку ассетов `OStimGTA/` одним из способов:
    - **Прямо на Linux:** распакуйте `OStimGTA_v*.zip`, запустите `python3 _installer/launcher.py` (или `python3 tools/launcher.py` из git; нужен `python3-tk`), укажите целевую папку `<pengvin_mods>/ostimgta/`, выберите паки и нажмите **«Установить / Обновить»**.
@@ -97,7 +98,7 @@ bash install_pengvin.sh
 > [!NOTE]
 > **Обновление с v1.5.x:** старые лаунчеры больше не поддерживаются — скачайте свежий релиз и запустите новый `OStimGTA_Installer.exe` (пересобран без PyInstaller/UPX — нативный stub + подписанный PSF Python для чистой работы с антивирусами). Нажмите **«Установить / Обновить»**: установщик обновит `OStimGTA.asi` и автоматически рассчитает карту касаний для уже установленных паков **без их удаления и повторного скачивания**.
 
-1. Скачайте и распакуйте последний релиз со страницы [**GitHub Releases**](https://github.com/charleskleinman/OStimGTA/releases/latest).
+1. Скачайте и распакуйте последний релиз со страницы [**GitHub Releases**](https://github.com/charleskleinman/OStimGTA/releases/latest) (или с [**зеркала на GitGud**](https://gitgud.io/charleskleinman/OStimGTA/-/releases)).
 2. Запустите **`OStimGTA_Installer.exe`**.
 3. Проверьте целевую папку: для **ViceHook** выберите `mods\` (обычно `%LOCALAPPDATA%\VODKA\mods`), для **VISE** — папку `plugins\` рядом с раннером, и оставьте галочку **«Установить / обновить OStimGTA.asi»**.
 4. Нажмите **«Установить / Обновить»** — установщик поставит плагин и базу OStimNG. Дополнительные паки можно добавить в любое время через импортёр в верхней части окна (по ссылке на GitHub или из `.zip` / `.7z`).
@@ -166,6 +167,7 @@ bash install_pengvin.sh
 
 ## Сообщество, участие и поддержка
 
+- **Официальное зеркало (исходный код и релизы):** [gitgud.io/charleskleinman/OStimGTA](https://gitgud.io/charleskleinman/OStimGTA)
 - **Нужна помощь или официальные страницы мода?** См. [SUPPORT.md](SUPPORT.md).
 - **Хотите помочь с кодом, фиксами или переводами?** См. [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Сообщить об уязвимости безопасности:** см. [SECURITY.md](SECURITY.md).

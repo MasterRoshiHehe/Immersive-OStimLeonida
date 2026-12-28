@@ -21,8 +21,10 @@ Common quick checks:
 OStimGTA is officially published and maintained by the author on the following platforms:
 
 - **GitHub (`charleskleinman/OStimGTA`)** — primary source of truth for source code, Releases, and bug tracking (GitHub Issues).
+- **GitGud (`gitgud.io/charleskleinman/OStimGTA`)** — official mirror of the GitHub repository and Releases ([https://gitgud.io/charleskleinman/OStimGTA](https://gitgud.io/charleskleinman/OStimGTA)).
 - **LoversLab** *(English / Global)* — official mod page and support thread (search for `OStimGTA`).
 - **LibertyCity.ru / LibertyCity.net** *(Russian & English)* — official mod page in the GTA 6 Scripts section (search for `OStimGTA`).
+- **VGTimes.ru** *(Russian & English)* — official mod page in the GTA 6 Files section (search for `OStimGTA`).
 - **PlayGround.ru** *(Russian)* — official mod page in the Grand Theft Auto 6 Files section (search for `OStimGTA`).
 
 > **Note:** Direct hyperlinks to external adult-modding forum threads are intentionally omitted from this repository to keep the GitHub repository strictly Safe For Work (SFW) in line with GitHub's Acceptable Use Policies.
@@ -42,7 +44,9 @@ OStimGTA is officially published and maintained by the author on the following p
 - Основная инструкция по установке, обновлению и управлению находится в [README.md](README.md).
 - Официальные страницы мода (ищите по названию `OStimGTA`):
   - **GitHub (`charleskleinman/OStimGTA`)** — исходный код, релизы и баг-трекер (Issues).
+  - **GitGud (`gitgud.io/charleskleinman/OStimGTA`)** — официальное зеркало репозитория и релизов ([https://gitgud.io/charleskleinman/OStimGTA](https://gitgud.io/charleskleinman/OStimGTA)).
   - **LibertyCity.ru / LibertyCity.net** — раздел файлов/скриптов для GTA 6.
+  - **VGTimes.ru** — раздел файлов для GTA 6.
   - **PlayGround.ru** — раздел файлов для Grand Theft Auto 6.
   - **LoversLab** — англоязычная страница мода и тема поддержки.
 - Прямые ссылки на внешние 18+-темы намеренно не размещаются на GitHub, чтобы репозиторий полностью соответствовал правилам GitHub (SFW).
