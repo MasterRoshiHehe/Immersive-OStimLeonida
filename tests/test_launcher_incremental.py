@@ -605,7 +605,57 @@ def run_tests() -> None:
         )
         print("[PASS] Test 8: Zero GitHub ZIPs in cache/zips across entire 4-step workflow")
 
-        print("\nALL 8/8 INCREMENTAL INSTALLER QA TESTS PASSED!")
+        # ------------------------------------------------------------------
+        # TEST 9: Switching mods_dir NEVER silently disables previously imported packs
+        # ------------------------------------------------------------------
+        alt_mods_partial = tmp_root / "vodka_continued_mods"
+        (alt_mods_partial / "OStimGTA" / "animations").mkdir(parents=True, exist_ok=True)
+        (alt_mods_partial / "OStimGTA" / "animations" / "manifest.json").write_text("{}", encoding="utf-8")
+        (alt_mods_partial / "OStimGTA" / "data" / "scenes" / "OStim").mkdir(parents=True, exist_ok=True)
+        (alt_mods_partial / "OStimGTA" / "data" / "scenes" / "OStim" / "OStim1PStandingF.json").write_text("{}", encoding="utf-8")
+
+        class _FolderSwitchShim:
+            def __init__(self, initial_mods: str) -> None:
+                self._mods = initial_mods
+                self.imported = {p.pack_id for p in launcher.PACK_CATALOG if p.required or p.generic}
+                self.pack_row_widgets = {}
+                self.summary_calls = 0
+
+            class _Var:
+                def __init__(self, outer) -> None:
+                    self._outer = outer
+                def get(self) -> str:
+                    return self._outer._mods
+
+            @property
+            def mods_dir_var(self):
+                return self._Var(self)
+
+            def _update_summary(self) -> None:
+                self.summary_calls += 1
+
+            _active_packs = launcher.OStimLauncherApp._active_packs
+            _sync_packs_from_mods_dir = launcher.OStimLauncherApp._sync_packs_from_mods_dir
+
+        shim = _FolderSwitchShim(str(alt_mods_partial))
+        shim._sync_packs_from_mods_dir()
+        active_after_partial = {p.pack_id for p in shim._active_packs()}
+        for expected_pid in ("OStim", "OARE", "Lovemaking-Compendium", pk1.pack_id, pk2.pack_id, "SkyAddon"):
+            assert expected_pid in active_after_partial, (
+                f"Folder switch silently dropped imported pack '{expected_pid}'! active={active_after_partial}"
+            )
+
+        # Also test switching to a completely empty mods_dir
+        shim._mods = str(tmp_root / "fresh_empty_mods")
+        shim._sync_packs_from_mods_dir()
+        active_after_empty = {p.pack_id for p in shim._active_packs()}
+        assert active_after_empty == active_after_partial, (
+            f"Empty mods_dir dropped imported packs: {active_after_empty} vs {active_after_partial}"
+        )
+        assert not hasattr(shim, "pack_vars"), "Legacy pack_vars checkbox state should not exist"
+        print("[PASS] Test 9: Switching mods_dir (partial or empty) keeps all imported packs active")
+
+        print("\nALL 9/9 INCREMENTAL INSTALLER QA TESTS PASSED!")
     finally:
         launcher.PACK_CATALOG[:] = orig_catalog
         launcher.PACK_BY_ID.clear()

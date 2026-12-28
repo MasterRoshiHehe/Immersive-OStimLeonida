@@ -11,9 +11,9 @@ Features:
     plus incremental .oanim manifest cache reuse in convert_ostim.py.
   - Thread-safe live progress bar (MB/s download speed, extraction, clip conversion),
     safe cancellation, and collapsible log panel.
-  - Strict one-button Install / Update: already-installed packs are auto-checked,
-    OStimGTA.asi is auto-updated from GitHub Releases (SHA-256 verified), and pack
-    download/conversion is skipped entirely when nothing changed.
+  - Strict one-button Install / Update: OStimNG base + all imported packs stay active
+    (no per-pack checkboxes; remove via ✕), OStimGTA.asi is auto-updated from GitHub
+    Releases (SHA-256 verified), and pack download/conversion is skipped when unchanged.
   - PyInstaller --onefile ready (multiprocessing.freeze_support()).
 """
 
@@ -2706,8 +2706,7 @@ class OStimLauncherApp:
         self.ui_queue: "queue.Queue[Tuple[str, object]]" = queue.Queue()
         self.log_visible = False
 
-        # Pack state
-        self.pack_vars: Dict[str, tk.BooleanVar] = {}
+        # Pack state (no per-pack checkboxes: OStimNG base + every pack in self.imported are active)
         self.local_archives: Dict[str, str] = {}   # pack_id -> custom .zip/.7z/.package path
         self._dirty_packs: Set[str] = set()        # pack_ids explicitly imported/re-picked this session
         self.pack_row_widgets: Dict[str, Dict[str, tk.Widget]] = {}
@@ -2730,7 +2729,7 @@ class OStimLauncherApp:
         self._setup_styles()
         self._build_ui()
         self._install_edit_shortcuts()
-        self._sync_packs_from_mods_dir(fallback_preset="base")
+        self._sync_packs_from_mods_dir()
         self._refresh_texts()
         self._refresh_env_indicators()
         self._refresh_pack_statuses()
@@ -3000,14 +2999,6 @@ class OStimLauncherApp:
             relief="flat", bd=0, padx=12, pady=3, cursor="hand2", font=("Segoe UI Semibold", 9),
         )
         self.btn_tab_audio.pack(side="left")
-
-        preset_box = tk.Frame(sec2_top, bg=BG_CARD)  # presets hidden: packs are added through the importer
-        self.btn_preset_base = self._make_btn(preset_box, "", lambda: self._apply_preset("base"), small=True)
-        self.btn_preset_base.pack(side="left", padx=(0, 6))
-        self.btn_preset_rec = self._make_btn(preset_box, "", lambda: self._apply_preset("recommended"), small=True)
-        self.btn_preset_rec.pack(side="left", padx=(0, 6))
-        self.btn_preset_all = self._make_btn(preset_box, "", lambda: self._apply_preset("all"), small=True)
-        self.btn_preset_all.pack(side="left")
 
         # --- Tab 1: Animations ---
         self.anim_tab_frame = tk.Frame(card2, bg=BG_CARD)
@@ -3683,7 +3674,6 @@ class OStimLauncherApp:
         self.imported.discard(pid)
         self.local_archives.pop(pid, None)
         self._dirty_packs.discard(pid)
-        self.pack_vars.pop(pid, None)
 
         # 3. Remove installed scene folder, pack's .oanim entries, & installed_packs.json entry
         mods_dir = self.mods_dir_var.get().strip()
@@ -3800,11 +3790,9 @@ class OStimLauncherApp:
         repo = pk.repo
         url = f"https://github.com/{repo}" if repo else getattr(pk, "page_url", "")
 
-        if not is_info and self.pack_vars.get(pid) is None:
-            self.pack_vars[pid] = tk.BooleanVar(value=pk.required)
-        cb = tk.Label(row, text="●", bg=row_bg, fg=self.TIER_COLORS.get(tier, TEXT_SECONDARY),
-                      font=("Segoe UI", 8), width=2)
-        cb.pack(side="left")
+        dot = tk.Label(row, text="●", bg=row_bg, fg=self.TIER_COLORS.get(tier, TEXT_SECONDARY),
+                       font=("Segoe UI", 8), width=2)
+        dot.pack(side="left")
         if getattr(pk, "generic", False):  # imported packs: order = priority, movable
             order = [r.get("pack_id") for r in load_imported_packs()]
             pos = order.index(pid) if pid in order else -1
@@ -3858,7 +3846,7 @@ class OStimLauncherApp:
             spacer = self._make_btn(row, "", lambda: None, small=True)
             spacer.configure(width=24, state="disabled", bg=row_bg, relief="flat", cursor="arrow")
             spacer.pack(side="left")
-            self.pack_row_widgets[pid] = {"cb": cb, "name": lbl_name, "meta": lbl_meta, "status": lbl_status,
+            self.pack_row_widgets[pid] = {"dot": dot, "name": lbl_name, "meta": lbl_meta, "status": lbl_status,
                                           "btn_zip": None, "btn_git": None}
             return
         def git_button(owner: tk.Widget, link: str, open_lic: bool = install_link) -> tk.Button:
@@ -3900,7 +3888,7 @@ class OStimLauncherApp:
             btn_git = git_button(row, url)
 
         if not is_info:
-            self.pack_row_widgets[pid] = {"cb": cb, "name": lbl_name, "meta": lbl_meta, "status": lbl_status,
+            self.pack_row_widgets[pid] = {"dot": dot, "name": lbl_name, "meta": lbl_meta, "status": lbl_status,
                                           "btn_zip": btn_zip, "btn_git": btn_git}
 
     # -----------------------------------------------------------------------
@@ -4065,7 +4053,6 @@ class OStimLauncherApp:
             self.local_archives[pk.pack_id] = str(rec["archive"])
         self._dirty_packs.add(pk.pack_id)
         self._build_pack_rows()
-        self.pack_vars[pk.pack_id].set(True)
         self.import_var.set("")
         self._refresh_pack_statuses()
         self._update_summary()
@@ -4092,9 +4079,6 @@ class OStimLauncherApp:
         self.lbl_vh_link.configure(text=self.tr("vh_download"))
         self.chk_asi.configure(text=self.tr("asi_install_cb"))
         self.lbl_sec2.configure(text=self.tr("sec_packs"))
-        self.btn_preset_base.configure(text=self.tr("preset_base"))
-        self.btn_preset_rec.configure(text=self.tr("preset_rec"))
-        self.btn_preset_all.configure(text=self.tr("preset_all"))
         self.btn_install.configure(text=self.tr("btn_install"))
         self.chk_reconvert.configure(text=self.tr("reconvert_cb"))
         self.btn_cancel.configure(text=self.tr("btn_cancel"))
@@ -4123,25 +4107,17 @@ class OStimLauncherApp:
         info = fetch_ostimgta_release(timeout=4.0)
         self._emit("gh_release", info)
 
-    def _sync_packs_from_mods_dir(self, fallback_preset: Optional[str] = None) -> None:
+    def _active_packs(self) -> List[PackInfo]:
+        """Return all active packs (OStimNG base + every user-imported pack; no per-pack checkboxes)."""
+        return [p for p in PACK_CATALOG if p.required or p.pack_id in self.imported]
+
+    def _sync_packs_from_mods_dir(self) -> None:
         mods_dir = self.mods_dir_var.get().strip()
         installed = get_installed_packs(mods_dir)
         self.imported |= installed
-        if installed:
-            # Animation-only dependency packs (0 JSON scenes, e.g. skyrim_osex_se / dualwield)
-            # never create data/scenes/<pack_id>/ folders — never uncheck them on folder switch!
-            anim_only_imported = {
-                pk.pack_id for pk in PACK_CATALOG
-                if pk.generic and pk.scenes == 0 and pk.pack_id in self.imported
-            }
-            selected = installed | anim_only_imported | {"OStim"}
-            if self.pack_row_widgets:
-                self._build_pack_rows()
-            for pk in PACK_CATALOG:
-                self.pack_vars[pk.pack_id].set(pk.required or pk.pack_id in selected)
-            self._update_summary()
-        elif fallback_preset:
-            self._apply_preset(fallback_preset)
+        if self.pack_row_widgets:
+            self._build_pack_rows()
+        self._update_summary()
 
     def _on_mods_dir_changed(self) -> None:
         self._sync_packs_from_mods_dir()
@@ -4220,21 +4196,8 @@ class OStimLauncherApp:
         sz = compute_dir_size(self.cache_root)
         self.btn_clear_cache.configure(text=self.tr("btn_clear_cache", size=format_size(sz)))
 
-    def _apply_preset(self, preset: str) -> None:
-        if self.is_running:
-            return
-        if preset == "base":
-            selected = {"OStim"}
-        elif preset == "recommended":
-            selected = {"OStim"}
-        else:
-            selected = {p.pack_id for p in PACK_CATALOG if not p.manual_only}
-        for pk in PACK_CATALOG:
-            self.pack_vars[pk.pack_id].set(pk.required or pk.pack_id in selected)
-        self._update_summary()
-
     def _update_summary(self) -> None:
-        sel = [p for p in PACK_CATALOG if self.pack_vars[p.pack_id].get() and (p.required or p.pack_id in self.imported)]
+        sel = self._active_packs()
         total_scenes = sum(p.scenes for p in sel)
         total_mb = sum(0 if p.pack_id in self.local_archives else p.approx_mb for p in sel)
 
@@ -4475,8 +4438,8 @@ class OStimLauncherApp:
         )
         if chosen:
             self.local_archives[pack_id] = os.path.abspath(chosen)
+            self.imported.add(pack_id)
             self._dirty_packs.add(pack_id)
-            self.pack_vars[pack_id].set(True)
             self._refresh_pack_statuses()
             self._update_summary()
             self._append_log(f"[Local Archive] {pack_id} -> {chosen}")
@@ -4522,9 +4485,6 @@ class OStimLauncherApp:
         self.chk_reconvert.configure(state=state)
         self.btn_browse.configure(state=state)
         self.btn_clear_cache.configure(state=state)
-        self.btn_preset_base.configure(state=state)
-        self.btn_preset_rec.configure(state=state)
-        self.btn_preset_all.configure(state=state)
         self.ent_mods.configure(state=state)
         self.chk_asi.configure(state=state)
         self.btn_imp_do.configure(state=state)
@@ -4554,8 +4514,7 @@ class OStimLauncherApp:
             self.mods_dir_var.set(mods_dir)
         save_last_mods_dir(mods_dir)
 
-        selected_ids = [p.pack_id for p in PACK_CATALOG
-                        if self.pack_vars[p.pack_id].get() and (p.required or p.pack_id in self.imported)]
+        selected_ids = [p.pack_id for p in self._active_packs()]
         if "OStim" not in selected_ids:
             selected_ids.insert(0, "OStim")
 
