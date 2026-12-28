@@ -417,6 +417,7 @@ enum class Str : uint16_t {
     SetNpcSearchRadius,
     SetFurnSearchRadius,
     SetAutoUseFurniture,
+    SetSuppressWanted,
     SetPenetrationAim,
     SetMaxPartnerScale,
 
@@ -480,6 +481,7 @@ enum class Str : uint16_t {
     SetGamepadBindSwapRoles,
     SetGamepadBindSearchMenu,
     SetGamepadBindToggleHud,
+    SetGamepadQuickAlign,
 
     // KEYBINDS_MENU
     KeybindsTitle,
@@ -731,6 +733,7 @@ enum class Str : uint16_t {
     SetFemaleVoiceVolume,
     SetMaleVoiceVolume,
     ActorsRowVoiceVol,
+    ActorsRowErection,
     SetAudioLipSync,
     SetLipSyncStrength,
 
@@ -1366,6 +1369,8 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Furniture search radius", "Rayon recherche meubles", "Möbel-Suchradius", "Raggio ricerca mobili", "Radio búsqueda muebles", "Raio de busca móveis", "Promień szukania mebli", "Радиус поиска мебели", "가구 검색 반경", "家具検索半径", "家具搜索半径", "家具搜尋半徑"},
     /* SetAutoUseFurniture */
     {"Auto-select furniture", "Choix auto de meuble", "Möbel auto-wählen", "Scelta auto mobili", "Auto-elegir mueble", "Auto-escolher móvel", "Auto-wybór mebli", "Авто-выбор мебели", "가구 자동 선택", "家具を自動選択", "自动选择家具", "自動選擇家具"},
+    /* SetSuppressWanted */
+    {"Suppress wanted level", "Bloquer indice de recherche", "Fahndungslevel unterdrücken", "Disattiva livello sospetto", "Suprimir nivel de búsqueda", "Suprimir nível de procurado", "Blokuj poziom pościgu", "Подавлять розыск в сцене", "수배 레벨 억제", "手配度を抑制", "场景中屏蔽通缉", "場景中屏蔽通緝"},
     /* SetPenetrationAim */
     {"Penetration aiming", "Visée de pénétration", "Penetrations-Ausrichtung", "Mira penetrazione", "Guía de penetración", "Mira de penetração", "Celowanie penetracji", "Наведение при проникновении", "삽입 조준", "挿入の照準", "插入对准", "插入對準"},
     /* SetMaxPartnerScale */
@@ -1482,6 +1487,8 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Scene browser", "Parcourir scènes", "Szenen-Browser", "Sfoglia scene", "Buscar escenas", "Explorar cenas", "Przegląd scen", "Поиск сцен", "장면 검색 버튼", "シーン検索", "场景浏览按键", "場景瀏覽按鍵"},
     /* SetGamepadBindToggleHud */
     {"Toggle HUD bind", "Afficher HUD", "HUD umschalten", "Mostra/Nascondi HUD", "Mostrar HUD", "Alternar HUD", "Przełącz HUD", "Скрыть / Пок. HUD", "HUD 전환 버튼", "HUD切替", "切换 HUD 按键", "切換 HUD 按鍵"},
+    /* SetGamepadQuickAlign */
+    {"Quick-Align (closed menu)", "Align. rapide (menu fermé)", "Schnell-Ausrichten", "Allin. rapido (chiuso)", "Alineación rápida", "Alinhamento rápido", "Szybkie wyrównanie", "Быстр. выравнивание", "빠른 정렬 (메뉴 닫힘)", "クイック調整 (閉メニュー)", "快速对齐 (关菜单)", "快速對齊 (關選單)"},
 
     // ---- KEYBINDS_MENU ----
     /* KeybindsTitle */
@@ -3509,6 +3516,19 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
      "ボイス音量",
      "语音音量",
      "語音音量"},
+    /* ActorsRowErection */
+    {"Erection",
+     "Érection",
+     "Erektion",
+     "Erezione",
+     "Erección",
+     "Ereção",
+     "Erekcja",
+     "Эрекция",
+     "발기 상태",
+     "勃起状態",
+     "勃起状态",
+     "勃起狀態"},
     /* SetAudioLipSync */
     {"Audio Mouth Lip-Sync",
      "Synchro Labiale Audio",
@@ -4007,6 +4027,12 @@ inline const char* settingDesc(Str id) {
         case Str::SetGamepadBindToggleHud:
             return ru ? "Кнопка геймпада для скрытия/показа HUD во время сцены (по умолчанию выкл.)."
                       : "Controller button to toggle the in-scene HUD overlay (Off by default).";
+        case Str::SetSuppressWanted:
+            return ru ? "Отключает розыск и реакцию полиции, пока активна сцена OStim (восстанавливается после выхода)."
+                      : "Suppresses wanted stars and police response while an OStim scene is active (restored on exit).";
+        case Str::SetGamepadQuickAlign:
+            return ru ? "Выравнивание стиками геймпада при закрытом меню OSD (VISF-стиль): Перекл. LB+R3 или Удерж. LB."
+                      : "Adjust alignment with controller sticks while OSD menu is closed (VISF-style): Toggle LB+R3 or Hold LB.";
         default:
             return nullptr;
     }

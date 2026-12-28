@@ -1425,6 +1425,7 @@ struct FacialControlState {
     bool            isAfterglow     = false;
     bool            eyeGazeLocked   = false;  // true when Auto-Eye Contact or explicit scene gaze owns eyeball orientation
     bool            lowerUndressed  = false;  // true when lower clothing is off (or VicePeds nude custom model)
+    int8_t          erectionOverride = 0;     // 0=Auto (PPA), 1=Force Erect, 2=Force Flaccid
 };
 
 // Erect shaft shape shared by the apply pass and the penetration aim solver
@@ -6919,6 +6920,7 @@ inline void applyPoseToActor(const ActivePoseState* state,
         ppaIn.excitement01  = fc.excitement01;
         ppaIn.isClimaxing   = fc.isClimaxing;
         ppaIn.isAfterglow   = fc.isAfterglow;
+        ppaIn.erectionOverride = fc.erectionOverride;
         ppaIn.isEngaged     = (fc.penisTargetMode == PenisTargetMode::Oral ||
                                fc.penisTargetMode == PenisTargetMode::Handjob ||
                                fc.penisTargetMode == PenisTargetMode::Vaginal ||
@@ -8635,7 +8637,8 @@ public:
                         bool isClimaxing = false,
                         bool isAfterglow = false,
                         bool eyeGazeLocked = false,
-                        bool lowerUndressed = false) {
+                        bool lowerUndressed = false,
+                        int8_t erectionOverride = 0) {
         const int idx = findByPed(ped);
         if (idx < 0) return;
         FacialControlState& fc = slots_[idx].pose.facial;
@@ -8656,6 +8659,7 @@ public:
         fc.isAfterglow     = isAfterglow;
         fc.eyeGazeLocked   = eyeGazeLocked;
         fc.lowerUndressed  = lowerUndressed;
+        fc.erectionOverride = erectionOverride;
         const float mouthAction = (isGivingOral || isKissing) ? 1.0f : 0.0f;
         if (mouthAction != fc.mouthActionTo) {
             const double nowSec = math::qpcSeconds();

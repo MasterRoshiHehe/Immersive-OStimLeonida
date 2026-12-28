@@ -1151,6 +1151,30 @@ static void tickAutoSkeletonDump(ULONGLONG nowMs) {
 // ============================================================================
 //  OStimThread Integration Callbacks
 // ============================================================================
+static bool      g_spawnInFlight    = false;
+static ULONGLONG g_lastSavedSpawnMs = 0;
+
+static void safeDeleteSpawnedPed(Ped ped) {
+    forgetSavedWardrobe(ped);
+    if (!nat::doesEntityExist(ped)) return;
+    nat::setEntityVisible(ped, false);
+    nat::setEntityCollision(ped, false, false, false);
+    nat::setEntityAsMissionEntity(ped, true, true);
+    nat::deletePed(&ped);
+    if (nat::doesEntityExist(ped)) {
+        // Fallback if DELETE_PED was deferred/ignored by the runner (e.g. VODKA Continued):
+        // move out of view, release mission flag, and retry deletion once.
+        const Vector3 cur = nat::getEntityCoords(ped);
+        nat::freezeEntityPosition(ped, true);
+        nat::setEntityCoords(ped, {cur.x, cur.y, cur.z - 200.0f}, false, false, false, false, -1.0f);
+        nat::deletePed(&ped);
+        if (nat::doesEntityExist(ped)) {
+            nat::setPedAsNoLongerNeeded(&ped);
+            nat::setEntityAsNoLongerNeeded(&ped);
+        }
+    }
+}
+
 static ThreadCallbacks makeThreadCallbacks() {
     ThreadCallbacks cb{};
 
@@ -1505,7 +1529,8 @@ static ThreadCallbacks makeThreadCallbacks() {
                                  isOralGiverExpr, isOralReceiver, ptMode, effKissing,
                                  effExcitement * 0.01f, act ? act->stamina : 1.0f,
                                  effClimaxing, effAfterglow,
-                                 eyeGazeActive, lowerUndressed);
+                                 eyeGazeActive, lowerUndressed,
+                                 act ? act->erectionOverride : 0);
     };
 
     cb.onPlaySound = [](const std::string& category, Vector3 pos, bool isFemale) {
@@ -1678,10 +1703,7 @@ static ThreadCallbacks makeThreadCallbacks() {
     };
 
     cb.onDeleteSpawnedPed = [](Ped ped) {
-        forgetSavedWardrobe(ped);
-        if (nat::doesEntityExist(ped)) {
-            nat::deletePed(&ped);
-        }
+        safeDeleteSpawnedPed(ped);
     };
 
     return cb;
@@ -2798,6 +2820,21 @@ static void processUiCommands() {
     g_ui.drainCommands(cmds);
     if (cmds.empty()) return;
 
+    bool didSavedSpawnCmd = false;
+    auto canBeginSavedSpawn = [&]() -> bool {
+        if (didSavedSpawnCmd || g_spawnInFlight) return false;
+        const ULONGLONG now = GetTickCount64();
+        if (g_lastSavedSpawnMs != 0 && (now - g_lastSavedSpawnMs) < 500ULL) return false;
+        didSavedSpawnCmd   = true;
+        g_spawnInFlight    = true;
+        g_lastSavedSpawnMs = now;
+        return true;
+    };
+    auto endSavedSpawn = [&]() {
+        g_spawnInFlight    = false;
+        g_lastSavedSpawnMs = GetTickCount64();
+    };
+
     for (const ui::UiCommand& cmd : cmds) {
         switch (cmd.type) {
             case ui::UiCommandType::START_2P_SCENE:
@@ -2814,11 +2851,12 @@ static void processUiCommands() {
 
             case ui::UiCommandType::START_CAST_PRESET: {
                 if (g_thread.isActive() || cmd.intValue < 0) break;
+                if (!canBeginSavedSpawn()) break;
                 const SceneCastPreset* pr = g_castPresets.get(static_cast<size_t>(cmd.intValue));
-                if (!pr || pr->actors.empty()) break;
+                if (!pr || pr->actors.empty()) { endSavedSpawn(); break; }
 
                 const Ped playerPed = nat::playerPedId();
-                if (!nat::doesEntityExist(playerPed)) break;
+                if (!nat::doesEntityExist(playerPed)) { endSavedSpawn(); break; }
                 const Vector3 playerPos = nat::getEntityCoords(playerPed);
                 const float   playerHdg = nat::getEntityHeading(playerPed);
                 const float   playerRad = playerHdg * FreeCam::kDeg2Rad;
@@ -2832,6 +2870,7 @@ static void processUiCommands() {
                 const SceneNode* startNode = pickBestStartNodeBySexes(sexes, furnType);
                 if (!startNode) {
                     setBanner(i18n::tr(i18n::Str::MsgNoCompatScene), 3500ULL, true);
+                    endSavedSpawn();
                     break;
                 }
 
@@ -2871,12 +2910,12 @@ static void processUiCommands() {
 
                 if (!spawnOk || !startSceneWithPeds(peds, startNode, true)) {
                     for (Ped p : newlySpawned) {
-                        forgetSavedWardrobe(p);
-                        if (nat::doesEntityExist(p)) nat::deletePed(&p);
+                        safeDeleteSpawnedPed(p);
                     }
                     if (!spawnOk) {
                         setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
                     }
+                    endSavedSpawn();
                     publishUiViewState();
                     g_viewDirty = false;
                     break;
@@ -2897,6 +2936,7 @@ static void processUiCommands() {
                               ru ? "Запущен пресет состава: %s" : "Started cast preset: %s",
                               pr->name.c_str());
                 setBanner(msg, 3000ULL, true);
+                endSavedSpawn();
                 publishUiViewState();
                 g_viewDirty = false;
                 break;
@@ -3595,6 +3635,7 @@ static void processUiCommands() {
                 g_cfg.npcSearchRadius             = std::clamp(p.npcSearchRadius, 4.0f, 40.0f);
                 g_cfg.furnitureSearchRadius       = std::clamp(p.furnitureSearchRadius, 2.0f, 20.0f);
                 g_cfg.autoUseFurniture            = p.autoUseFurniture;
+                g_cfg.suppressWantedInScene       = p.suppressWantedInScene;
                 g_cfg.enablePenetrationAim        = p.enablePenetrationAim;
                 g_cfg.maxPartnerScaleChange       = std::clamp(p.maxPartnerScaleChange, 0.0f, 0.25f);
 
@@ -3706,6 +3747,7 @@ static void processUiCommands() {
                 g_cfg.gamepadBindSwapRoles    = std::clamp(p.gamepadBindSwapRoles, 0, gamepad::kBindCount - 1);
                 g_cfg.gamepadBindSearchMenu   = std::clamp(p.gamepadBindSearchMenu, 0, gamepad::kBindCount - 1);
                 g_cfg.gamepadBindToggleHud    = std::clamp(p.gamepadBindToggleHud, 0, gamepad::kBindCount - 1);
+                g_cfg.gamepadQuickAlignMode   = std::clamp(p.gamepadQuickAlignMode, 0, gamepad::kQuickAlignCount - 1);
 
                 // Lighting & PhotoMode (Block 2)
                 g_cfg.autoLightMode        = std::clamp(p.autoLightMode, 0, 2);
@@ -3964,15 +4006,17 @@ static void processUiCommands() {
                 if (!g_thread.isActive()) break;
                 const int slot = cmd.intValue;
                 if (slot < 0 || slot >= g_thread.actorCount() || cmd.intValue2 < 0) break;
+                if (!canBeginSavedSpawn()) break;
                 SavedCharacter vpScratch{};
                 const SavedCharacter* sc = resolveSelectableChar(cmd.intValue2, vpScratch);
-                if (!sc) break;
+                if (!sc) { endSavedSpawn(); break; }
 
                 Ped newPed{};
                 const Vector3 spawnPos = g_thread.anchorPos();
                 const float   heading  = g_thread.anchorHeadingRad();
                 if (!spawnSavedCharacter1to1(*sc, spawnPos, heading, newPed)) {
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
+                    endSavedSpawn();
                     publishUiViewState();
                     g_viewDirty = false;
                     break;
@@ -3988,10 +4032,7 @@ static void processUiCommands() {
                     &sc->femaleApp, &sc->maleApp, &sc->exprs,
                     oldPed, oldWasPlayer, oldSpawned, oldPos, oldHead);
                 if (!replaced) {
-                    forgetSavedWardrobe(newPed);
-                    if (nat::doesEntityExist(newPed)) {
-                        nat::deletePed(&newPed);
-                    }
+                    safeDeleteSpawnedPed(newPed);
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
                 } else {
                     refreshRecentAnatomy(newPed);
@@ -4008,6 +4049,7 @@ static void processUiCommands() {
                         setBanner(msg, 3000ULL, true);
                     }
                 }
+                endSavedSpawn();
                 publishUiViewState();
                 g_viewDirty = false;
                 break;
@@ -4015,9 +4057,10 @@ static void processUiCommands() {
 
             case ui::UiCommandType::ADD_SAVED_ACTOR_TO_SCENE: {
                 if (!g_thread.isActive() || g_thread.actorCount() >= OStimThread::kMaxActors || cmd.intValue < 0) break;
+                if (!canBeginSavedSpawn()) break;
                 SavedCharacter vpScratch{};
                 const SavedCharacter* sc = resolveSelectableChar(cmd.intValue, vpScratch);
-                if (!sc) break;
+                if (!sc) { endSavedSpawn(); break; }
 
                 std::vector<bool> sexes;
                 sexes.reserve(g_thread.actors().size() + 1);
@@ -4029,12 +4072,14 @@ static void processUiCommands() {
                 const SceneNode* nextNode = pickBestStartNodeBySexes(sexes, g_thread.furniture().type);
                 if (!nextNode) {
                     setBanner(i18n::tr(i18n::Str::MsgNoCompatScene), 3200ULL, true);
+                    endSavedSpawn();
                     break;
                 }
 
                 Ped newPed{};
                 if (!spawnSavedCharacter1to1(*sc, g_thread.anchorPos(), g_thread.anchorHeadingRad(), newPed)) {
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
+                    endSavedSpawn();
                     publishUiViewState();
                     g_viewDirty = false;
                     break;
@@ -4043,11 +4088,12 @@ static void processUiCommands() {
                 const bool added = g_thread.addActor(
                     newPed, true, sc->name,
                     &sc->femaleApp, &sc->maleApp, &sc->exprs, nextNode);
+                logf("ADD_SAVED_ACTOR_TO_SCENE: name=%s model=%016llX newPed=%llX:%llX added=%d actorCount=%d",
+                     sc->name.c_str(), static_cast<unsigned long long>(sc->modelKey),
+                     static_cast<unsigned long long>(newPed.a), static_cast<unsigned long long>(newPed.b),
+                     added ? 1 : 0, g_thread.actorCount());
                 if (!added) {
-                    forgetSavedWardrobe(newPed);
-                    if (nat::doesEntityExist(newPed)) {
-                        nat::deletePed(&newPed);
-                    }
+                    safeDeleteSpawnedPed(newPed);
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
                 } else {
                     refreshRecentAnatomy(newPed);
@@ -4056,6 +4102,7 @@ static void processUiCommands() {
                     std::snprintf(msg, sizeof(msg), i18n::tr(i18n::Str::MsgCharAddedFmt), sc->name.c_str());
                     setBanner(msg, 3000ULL, true);
                 }
+                endSavedSpawn();
                 publishUiViewState();
                 g_viewDirty = false;
                 break;
@@ -4064,6 +4111,14 @@ static void processUiCommands() {
             case ui::UiCommandType::SET_ACTOR_VOICE_VOLUME: {
                 if (!g_thread.isActive()) break;
                 g_thread.setActorVoiceVolume(cmd.intValue, cmd.floatArg);
+                publishUiViewState();
+                g_viewDirty = false;
+                break;
+            }
+
+            case ui::UiCommandType::SET_ACTOR_ERECTION: {
+                if (!g_thread.isActive()) break;
+                g_thread.setActorErectionOverride(cmd.intValue, static_cast<int8_t>(cmd.intValue2));
                 publishUiViewState();
                 g_viewDirty = false;
                 break;
@@ -4273,8 +4328,9 @@ static void processUiCommands() {
 
             case ui::UiCommandType::APPLY_CAST_PRESET: {
                 if (!g_thread.isActive() || cmd.intValue < 0) break;
+                if (!canBeginSavedSpawn()) break;
                 const SceneCastPreset* pr = g_castPresets.get(static_cast<size_t>(cmd.intValue));
-                if (!pr || pr->actors.empty()) break;
+                if (!pr || pr->actors.empty()) { endSavedSpawn(); break; }
 
                 const bool ru = (i18n::getLang() == i18n::Lang::RU);
                 std::vector<bool> sexes;
@@ -4286,6 +4342,7 @@ static void processUiCommands() {
                     nextNode = pickBestStartNodeBySexes(sexes, g_thread.furniture().type);
                     if (!nextNode) {
                         setBanner(i18n::tr(i18n::Str::MsgNoCompatScene), 3200ULL, true);
+                        endSavedSpawn();
                         break;
                     }
                 }
@@ -4327,10 +4384,10 @@ static void processUiCommands() {
 
                 if (!spawnOk) {
                     for (Ped p : newlySpawned) {
-                        forgetSavedWardrobe(p);
-                        if (nat::doesEntityExist(p)) nat::deletePed(&p);
+                        safeDeleteSpawnedPed(p);
                     }
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
+                    endSavedSpawn();
                     publishUiViewState();
                     g_viewDirty = false;
                     break;
@@ -4344,8 +4401,7 @@ static void processUiCommands() {
                 std::vector<OStimThread::ReplacedActorInfo> oldActors;
                 if (!g_thread.replaceAllActors(specs, nextNode, oldActors)) {
                     for (Ped p : newlySpawned) {
-                        forgetSavedWardrobe(p);
-                        if (nat::doesEntityExist(p)) nat::deletePed(&p);
+                        safeDeleteSpawnedPed(p);
                     }
                     setBanner(i18n::tr(i18n::Str::MsgCharSpawnErr), 3200ULL, true);
                 } else {
@@ -4365,6 +4421,7 @@ static void processUiCommands() {
                                   pr->name.c_str());
                     setBanner(msg, 3000ULL, true);
                 }
+                endSavedSpawn();
                 publishUiViewState();
                 g_viewDirty = false;
                 break;
@@ -4770,6 +4827,7 @@ static void publishUiViewState() {
             hv.isAfterglow = as.isAfterglow;
             hv.isUndressed         = as.undressed;
             hv.voiceVolumeOverride = as.voiceVolumeOverride;
+            hv.erectionOverride    = as.erectionOverride;
             hv.femaleApp   = as.femaleApp;
             hv.maleApp     = as.maleApp;
             if (i < g_thread.actors().size()) {
@@ -5216,6 +5274,36 @@ static void refreshDetectedLanguageFromGame() {
 // ============================================================================
 //  Gamepad / Controller Per-Tick Handler (runs strictly on scriptMain fiber)
 // ============================================================================
+static bool      g_wantedSuppressedActive = false;
+static int       g_savedMaxWantedLevel    = 5;
+static ULONGLONG g_lastWantedApplyMs      = 0;
+
+static void tickWantedSuppression(bool sceneActive, ULONGLONG nowMs) {
+    const bool wantSuppress = sceneActive && g_cfg.suppressWantedInScene;
+    const Ped  player       = nat::playerPedId();
+    if (wantSuppress) {
+        if (!g_wantedSuppressedActive) {
+            const int curMax = nat::getMaxWantedLevel();
+            g_savedMaxWantedLevel    = (curMax >= 1 && curMax <= 5) ? curMax : 5;
+            g_wantedSuppressedActive = true;
+            g_lastWantedApplyMs      = 0;
+        }
+        if (g_lastWantedApplyMs == 0 || (nowMs - g_lastWantedApplyMs) >= 500ULL) {
+            g_lastWantedApplyMs = nowMs;
+            nat::setMaxWantedLevel(0);
+            nat::setDisablePlayerWantedLevel(player, true);
+            nat::setPoliceIgnorePlayer(player, true);
+            nat::clearPlayerWantedLevel(player);
+        }
+    } else if (g_wantedSuppressedActive) {
+        nat::setDisablePlayerWantedLevel(player, false);
+        nat::setPoliceIgnorePlayer(player, false);
+        nat::setMaxWantedLevel(g_savedMaxWantedLevel);
+        g_wantedSuppressedActive = false;
+        g_lastWantedApplyMs      = 0;
+    }
+}
+
 static void tickGamepad(uint64_t nowMs) {
     g_gamepadCamAxes = {};
     const gamepad::GamepadFrame gf = g_gamepad.poll(
@@ -5360,7 +5448,10 @@ static void tickGamepad(uint64_t nowMs) {
     }
 
     // ---- 5. Active Scene Controls (STRICTLY when menu is CLOSED) ----
+    static bool     s_gpQuickAlignActive = false;
+    static uint64_t s_lastGpQaMs         = 0;
     if (!inScene) {
+        s_gpQuickAlignActive = false;
         if (cam_hook::isInstalled()) {
             cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
         }
@@ -5369,12 +5460,79 @@ static void tickGamepad(uint64_t nowMs) {
 
     // Deliberate End Scene: LB+B chord OR View/Back hold >= 0.8s
     if (gf.endSceneChordPressed || gf.backHoldFired) {
+        s_gpQuickAlignActive = false;
         g_ui.pushCommand({ui::UiCommandType::END_SCENE});
         g_viewDirty = true;
         return;
     }
 
     const bool inFreeCam = g_freeCam.isActive();
+
+    // ---- 5a. VISF-Style Quick-Alignment while OSD menu is closed ----
+    if (inFreeCam || g_cfg.gamepadQuickAlignMode != gamepad::kQuickAlignToggle) {
+        s_gpQuickAlignActive = false;
+    }
+    if (!inFreeCam && g_cfg.gamepadQuickAlignMode != gamepad::kQuickAlignOff) {
+        const float qaDtSec = (s_lastGpQaMs > 0 && nowMs > s_lastGpQaMs && (nowMs - s_lastGpQaMs) < 250ULL)
+                                  ? (static_cast<float>(nowMs - s_lastGpQaMs) * 0.001f)
+                                  : 0.016f;
+        s_lastGpQaMs = nowMs;
+
+        if (g_cfg.gamepadQuickAlignMode == gamepad::kQuickAlignToggle) {
+            if (gf.quickAlignChordPressed) {
+                s_gpQuickAlignActive = !s_gpQuickAlignActive;
+                const bool ru = (i18n::getLang() == i18n::Lang::RU);
+                if (!s_gpQuickAlignActive) {
+                    setBanner(ru ? "Быстрое выравнивание выкл." : "Quick Align OFF", 1600ULL, false);
+                }
+            } else if (s_gpQuickAlignActive && (gf.justPressed & gamepad::kBtnB)) {
+                s_gpQuickAlignActive = false;
+                const bool ru = (i18n::getLang() == i18n::Lang::RU);
+                setBanner(ru ? "Быстрое выравнивание выкл." : "Quick Align OFF", 1600ULL, false);
+                return;
+            }
+            if (s_gpQuickAlignActive) {
+                g_gamepad.blockViceHookInput(2u);
+                std::string status;
+                const bool rbHeld = (gf.held & gamepad::kBtnRightShoulder) != 0;
+                const bool dL = (gf.justPressed & gamepad::kBtnDpadLeft) != 0;
+                const bool dR = (gf.justPressed & gamepad::kBtnDpadRight) != 0;
+                const bool dU = (gf.justPressed & gamepad::kBtnDpadUp) != 0;
+                const bool dD = (gf.justPressed & gamepad::kBtnDpadDown) != 0;
+                const bool bA = (gf.justPressed & gamepad::kBtnA) != 0;
+                const bool bY = (gf.justPressed & gamepad::kBtnY) != 0;
+                if (g_ui.handleGamepadQuickAlign(gf.lx, gf.ly, gf.rx, gf.ry, gf.lt, gf.rt,
+                                                 rbHeld, /*holdMode=*/false,
+                                                 dL, dR, dU, dD, bA, bY, qaDtSec, status)) {
+                    g_viewDirty = true;
+                }
+                if (!status.empty()) setBanner(status, 350ULL, false);
+                if (cam_hook::isInstalled()) {
+                    cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+                }
+                return;
+            }
+        } else if (g_cfg.gamepadQuickAlignMode == gamepad::kQuickAlignHold) {
+            const bool lbHeld = (gf.held & gamepad::kBtnLeftShoulder) != 0;
+            if (lbHeld && !gf.menuChordHeld) {
+                g_gamepad.blockViceHookInput(2u);
+                std::string status;
+                const bool rbHeld = (gf.held & gamepad::kBtnRightShoulder) != 0;
+                const bool dL = (gf.justPressed & gamepad::kBtnDpadLeft) != 0;
+                const bool dR = (gf.justPressed & gamepad::kBtnDpadRight) != 0;
+                if (g_ui.handleGamepadQuickAlign(gf.lx, gf.ly, gf.rx, gf.ry, gf.lt, gf.rt,
+                                                 rbHeld, /*holdMode=*/true,
+                                                 dL, dR, false, false, false, false, qaDtSec, status)) {
+                    g_viewDirty = true;
+                }
+                if (!status.empty()) setBanner(status, 350ULL, false);
+                if (cam_hook::isInstalled()) {
+                    cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+                }
+                return;
+            }
+        }
+    }
 
     // Speed Down / Up (or frame step in frozen PhotoMode)
     if (gamepad::isSpeedDownPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam)) {
@@ -6538,9 +6696,10 @@ static void scriptMainImpl() {
         // ---- 6. Keep keyboard filter mode synchronized ----
         syncKbFilterMode();
 
-        // ---- 7. Maintain MetaPed donor pins & active-scene undress enforcement ----
+        // ---- 7. Maintain MetaPed donor pins, active-scene undress & wanted suppression ----
         tickDonorPins();
         tickUndressEnforcement(g_thread.isActive());
+        tickWantedSuppression(g_thread.isActive(), nowMs);
 
         // ---- 8. Refresh nearby NPC distance & count while START_MENU is open ----
         if (!g_thread.isActive() && g_ui.currentPanel() == ui::UiPanel::START_MENU &&
@@ -6561,6 +6720,7 @@ static void scriptMainImpl() {
 
     // Graceful fiber-side cleanup if loop exits before DLL_PROCESS_DETACH
     stopActiveScene(g_cfg.redressOnEnd);
+    tickWantedSuppression(false, 0);
     if (g_scriptedSceneCamMode) {
         nat::setScriptedSceneMode(false);
         g_scriptedSceneCamMode = false;

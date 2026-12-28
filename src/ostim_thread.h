@@ -122,6 +122,7 @@ struct ThreadActorState {
 
     float            moanCooldown        = 2.0f;
     float            voiceVolumeOverride = -1.0f;  // <0 = Default (use global gender volume), 0..1 = manual per-actor override
+    int8_t           erectionOverride    = 0;      // 0 = Auto (PPA), 1 = Force Erect, 2 = Force Flaccid
     bool             undressed           = false;
     bool             vsuAutoHold   = false;  // set on explicit redress so VSU doesn't immediately re-strip
     uint32_t         strippedMask  = 0;
@@ -185,6 +186,7 @@ struct ActorSnapshot {
     float       stamina       = 1.0f;
     bool             undressed           = false;
     float            voiceVolumeOverride = -1.0f;  // <0 = Default (global gender volume), 0..1 = per-actor override
+    int8_t           erectionOverride    = 0;      // 0 = Auto (PPA), 1 = Force Erect, 2 = Force Flaccid
     uint8_t          vsuStage      = 0;
     ActorAlign       align{};
     int              effectiveSosBend = 0;
@@ -385,6 +387,14 @@ public:
         if (slotIndex < 0 || slotIndex >= static_cast<int>(actors_.size())) return false;
         actors_[static_cast<size_t>(slotIndex)].voiceVolumeOverride =
             (vol < 0.0f) ? -1.0f : std::clamp(vol, 0.0f, 1.0f);
+        return true;
+    }
+
+    bool setActorErectionOverride(int slotIndex, int8_t mode) {
+        if (slotIndex < 0 || slotIndex >= static_cast<int>(actors_.size())) return false;
+        const int m = ((static_cast<int>(mode) % 3) + 3) % 3;
+        actors_[static_cast<size_t>(slotIndex)].erectionOverride = static_cast<int8_t>(m);
+        publishSnapshot();
         return true;
     }
 
@@ -3290,6 +3300,7 @@ private:
             as.stamina       = a.stamina;
             as.undressed           = a.undressed;
             as.voiceVolumeOverride = a.voiceVolumeOverride;
+            as.erectionOverride    = a.erectionOverride;
             as.vsuStage      = static_cast<uint8_t>(a.vsu.currentStage);
             if (align_ && currentNode_) {
                 as.align = align_->get(comboKey_, currentNode_->id, i);

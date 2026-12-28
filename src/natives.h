@@ -40,6 +40,7 @@ constexpr uint64_t REQUEST_MODEL                         = 0x9DB903CF05D701C5ull
 constexpr uint64_t HAS_MODEL_LOADED                      = 0x622A2E49ED7C4747ull;
 constexpr uint64_t SET_MODEL_AS_NO_LONGER_NEEDED         = 0xD742B065B5269106ull;
 constexpr uint64_t DELETE_PED                            = 0x066C9A3A33F10EBFull;
+constexpr uint64_t SET_PED_AS_NO_LONGER_NEEDED           = 0xC9AB631CDA6A22BDull;
 constexpr uint64_t SET_ENTITY_AS_MISSION_ENTITY          = 0xF7D1A79123E63D77ull;
 constexpr uint64_t SET_ENTITY_AS_NO_LONGER_NEEDED        = 0xE9D4698BB68E2D07ull;
 
@@ -216,6 +217,15 @@ constexpr uint64_t BLIP_ADD_MODIFIER                     = 0x40E921D099D2C9B5ull
 constexpr uint64_t BLIP_REMOVE_MODIFIER                  = 0xC2873E904FA62842ull;  // MAP::BLIP_REMOVE_MODIFIER
 constexpr uint32_t kBlipModifierHiddenHash               = 0xB946AEF0u;            // joaat("blip_modifier_hidden")
 
+// ---- Wanted Level Suppression During Scenes (GTA VI 1.0.2.1 verified) ----
+constexpr uint64_t GET_PLAYER_INDEX                      = 0x26A8372BB81C7A4Full;  // PLAYER::GET_PLAYER_INDEX
+constexpr uint64_t GET_MAX_WANTED_LEVEL                  = 0x1D4867B52FB3052Eull;  // PLAYER::GET_MAX_WANTED_LEVEL
+constexpr uint64_t SET_MAX_WANTED_LEVEL                  = 0x11DC91E6D75B42D3ull;  // PLAYER::SET_MAX_WANTED_LEVEL
+constexpr uint64_t CLEAR_PLAYER_WANTED_LEVEL             = 0x6D738559B1B46693ull;  // PLAYER::CLEAR_PLAYER_WANTED_LEVEL
+constexpr uint64_t GET_PLAYER_WANTED_LEVEL               = 0xF6740262543ACD06ull;  // PLAYER::GET_PLAYER_WANTED_LEVEL
+constexpr uint64_t SET_DISABLE_PLAYER_WANTED_LEVEL       = 0xC6E004E4798B2EC7ull;  // PLAYER::_SET_DISABLE_PLAYER_WANTED_LEVEL
+constexpr uint64_t SET_POLICE_IGNORE_PLAYER              = 0x3CDC5451252F7504ull;  // PLAYER::SET_POLICE_IGNORE_PLAYER
+
 }  // namespace nid
 
 // ============================================================================
@@ -387,6 +397,48 @@ inline void deletePed(Ped* ped) {
     if (ped && ped->valid() && nativeExists(nid::DELETE_PED)) {
         vh::invoke<void>(nid::DELETE_PED, reinterpret_cast<Any>(ped));
     }
+}
+inline void setPedAsNoLongerNeeded(Ped* ped) {
+    if (ped && ped->valid() && nativeExists(nid::SET_PED_AS_NO_LONGER_NEEDED)) {
+        vh::invoke<void>(nid::SET_PED_AS_NO_LONGER_NEEDED, reinterpret_cast<Any>(ped));
+    }
+}
+inline int getPlayerIndex() {
+    if (!nativeExists(nid::GET_PLAYER_INDEX)) return 0;
+    return vh::invoke<int>(nid::GET_PLAYER_INDEX);
+}
+inline int getMaxWantedLevel() {
+    if (!nativeExists(nid::GET_MAX_WANTED_LEVEL)) return 5;
+    return vh::invoke<int>(nid::GET_MAX_WANTED_LEVEL);
+}
+inline void setMaxWantedLevel(int maxLevel) {
+    if (nativeExists(nid::SET_MAX_WANTED_LEVEL)) {
+        vh::invoke<void>(nid::SET_MAX_WANTED_LEVEL, maxLevel);
+    }
+}
+inline void clearPlayerWantedLevel(Ped playerPed) {
+    if (!nativeExists(nid::CLEAR_PLAYER_WANTED_LEVEL)) return;
+    if (playerPed.valid()) {
+        vh::invoke<void>(nid::CLEAR_PLAYER_WANTED_LEVEL, playerPed);
+    }
+    // Dual-form safety: some 1.0.2.1 builds/hooks also accept player index
+    vh::invoke<void>(nid::CLEAR_PLAYER_WANTED_LEVEL, getPlayerIndex());
+}
+inline void setDisablePlayerWantedLevel(Ped playerPed, bool disable) {
+    if (!nativeExists(nid::SET_DISABLE_PLAYER_WANTED_LEVEL)) return;
+    const BOOL flag = disable ? TRUE : FALSE;
+    if (playerPed.valid()) {
+        vh::invoke<void>(nid::SET_DISABLE_PLAYER_WANTED_LEVEL, playerPed, flag);
+    }
+    vh::invoke<void>(nid::SET_DISABLE_PLAYER_WANTED_LEVEL, getPlayerIndex(), flag);
+}
+inline void setPoliceIgnorePlayer(Ped playerPed, bool ignore) {
+    if (!nativeExists(nid::SET_POLICE_IGNORE_PLAYER)) return;
+    const BOOL flag = ignore ? TRUE : FALSE;
+    if (playerPed.valid()) {
+        vh::invoke<void>(nid::SET_POLICE_IGNORE_PLAYER, playerPed, flag);
+    }
+    vh::invoke<void>(nid::SET_POLICE_IGNORE_PLAYER, getPlayerIndex(), flag);
 }
 inline void setEntityAsMissionEntity(Ped ent, bool p1, bool p2) {
     if (ent.valid() && nativeExists(nid::SET_ENTITY_AS_MISSION_ENTITY)) {

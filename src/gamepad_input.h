@@ -349,6 +349,48 @@ inline int parseActionBind(const std::string& raw, int fallback = kBindNone) {
 }
 
 // ============================================================================
+//  Quick-Alignment Mode While OSD Menu Is Closed ([Gamepad] gamepadQuickAlignMode)
+// ============================================================================
+enum QuickAlignMode : int {
+    kQuickAlignOff    = 0,  // Disabled (use Alignment submenu only)
+    kQuickAlignToggle = 1,  // Toggle with LB+R3 chord (default, VISF-style)
+    kQuickAlignHold   = 2,  // Hold LB + sticks while menu is closed
+    kQuickAlignCount  = 3,
+};
+
+inline const char* quickAlignModeLabel(int mode) {
+    switch (mode) {
+        case kQuickAlignOff:  return "Off";
+        case kQuickAlignHold: return "Hold LB";
+        case kQuickAlignToggle:
+        default:              return "Toggle (LB+R3)";
+    }
+}
+
+inline const char* quickAlignModeIniToken(int mode) {
+    switch (mode) {
+        case kQuickAlignOff:  return "OFF";
+        case kQuickAlignHold: return "HOLD_LB";
+        case kQuickAlignToggle:
+        default:              return "TOGGLE";
+    }
+}
+
+inline int parseQuickAlignMode(const std::string& raw, int fallback = kQuickAlignToggle) {
+    std::string u;
+    u.reserve(raw.size());
+    for (char c : raw) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+    }
+    if (u == "0" || u == "OFF" || u == "NONE" || u == "DISABLED") return kQuickAlignOff;
+    if (u == "1" || u == "TOGGLE" || u == "LB+R3" || u == "DEFAULT") return kQuickAlignToggle;
+    if (u == "2" || u == "HOLD" || u == "HOLD_LB" || u == "LB") return kQuickAlignHold;
+    return fallback;
+}
+
+// ============================================================================
 //  Pure Math Helpers (Deadzones & Normalization)
 // ============================================================================
 inline float applyStickDeadzone1D(int16_t rawVal, int deadzone) {
@@ -418,6 +460,9 @@ struct GamepadFrame {
     // End-scene deliberate triggers (LB+B or View/Back hold >= 0.8s)
     bool     endSceneChordPressed = false;
     bool     backHoldFired        = false;
+
+    // Quick-Align toggle chord (LB+R3) while OSD menu is closed
+    bool     quickAlignChordPressed = false;
 
     // UI Navigation edges (includes D-Pad + Left Stick + accelerated auto-repeat)
     bool     navUp       = false;
@@ -869,6 +914,13 @@ public:
         if (endMask != 0u && (cur & endMask) == endMask && ((prevButtons_ & endMask) != endMask)) {
             out.endSceneChordPressed = true;
             pressed = static_cast<uint16_t>(pressed & ~endMask);
+        }
+
+        // ---- Quick-Align Chord (LB+R3) ----
+        constexpr uint16_t kQaMask = static_cast<uint16_t>(kBtnLeftShoulder | kBtnRightThumb);
+        if ((cur & kQaMask) == kQaMask && ((prevButtons_ & kQaMask) != kQaMask) && !cHeld) {
+            out.quickAlignChordPressed = true;
+            pressed = static_cast<uint16_t>(pressed & ~kQaMask);
         }
 
         // ---- View/Back Hold >= 0.8s (End Scene alternative when enabled) ----

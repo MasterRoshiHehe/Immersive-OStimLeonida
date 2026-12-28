@@ -198,6 +198,7 @@ struct ActorHudView {
     bool             isAfterglow = false;
     bool             isUndressed         = false;
     float            voiceVolumeOverride = -1.0f;  // <0 = Default (global gender volume), 0..1 = manual per-actor override
+    int8_t           erectionOverride    = 0;      // 0=Auto (PPA), 1=Force Erect, 2=Force Flaccid
     uint16_t         wornSlotMask     = 0;
     uint16_t         strippedSlotMask = 0;
     FemaleAppearance femaleApp{};
@@ -518,6 +519,7 @@ enum class UiCommandType : uint8_t {
     TOGGLE_SAVED_CHAR_GENDER,   // intValue = savedCharIdx (persists VicePeds override or saved char gender)
     SET_ACTOR_BODY_MORPH,       // intValue = actorSlot, subArg = channelIdx (0..11 or -1 reset), floatArg = val
     SET_ACTOR_VOICE_VOLUME,     // intValue = actorSlot, floatArg = -1.0 (default/global) or 0.0..1.0 (manual override)
+    SET_ACTOR_ERECTION,         // intValue = actorSlot, intValue2 = 0 (Auto), 1 (Force Erect), 2 (Force Flaccid)
     SAVE_CAST_PRESET,           // captures all current scene actors 1:1 into a cast preset
     APPLY_CAST_PRESET,          // intValue = castPresetIdx
     RENAME_CAST_PRESET,         // intValue = castPresetIdx, strArg = new name
@@ -1293,6 +1295,113 @@ public:
         return consumed;
     }
 
+    // ---- VISF-Style Quick-Alignment While OSD Menu Is Closed (Gamepad) ----
+    // holdMode == false (Toggle LB+R3): LS X/Y -> X/Y, LT/RT -> Z, RS X -> Rot, RS Y -> Tilt Fwd (single actor),
+    //   D-Pad L/R -> cycle target (All Actors / Actor N), D-Pad U/D -> cycle step, A -> Save, Y -> Reset.
+    // holdMode == true (Hold LB): RS X/Y -> X/Y, LT/RT -> Z (RB+LT/RT -> Rot), D-Pad L/R -> cycle target.
+    bool handleGamepadQuickAlign(float lx, float ly, float rx, float ry,
+                                 float lt, float rt, bool rbHeld, bool holdMode,
+                                 bool dpadLeft, bool dpadRight, bool dpadUp, bool dpadDown,
+                                 bool btnA, bool btnY, float dtSec,
+                                 std::string& outStatus) {
+        if (dtSec <= 0.0f || dtSec > 0.25f) dtSec = 0.016f;
+        std::lock_guard<std::mutex> lk(stateMtx_);
+        if (!view_.sceneActive) return false;
+
+        const int actorCount  = std::max(1, static_cast<int>(view_.alignSlots.size()));
+        const int targetCount = actorCount + 1;  // 0 = All Actors (Scene), 1..N = individual actor
+        alignActorIdx_ = std::clamp(alignActorIdx_, 0, targetCount - 1);
+        alignStepIdx_  = std::clamp(alignStepIdx_, 0, kAlignStepCount - 1);
+
+        bool changed = false;
+        if (dpadLeft || dpadRight) {
+            alignActorIdx_ = (alignActorIdx_ + (dpadRight ? +1 : -1) + targetCount) % targetCount;
+            changed = true;
+        }
+        if (!holdMode && (dpadUp || dpadDown)) {
+            alignStepIdx_ = (alignStepIdx_ + (dpadUp ? +1 : -1) + kAlignStepCount) % kAlignStepCount;
+            changed = true;
+        }
+
+        const bool wholeScene = (alignActorIdx_ == 0);
+        const int  slot       = alignActorIdx_ - 1;
+        const float posRate   = kAlignPosSteps[alignStepIdx_] * 10.0f;
+        const float rotRate   = kAlignRotSteps[alignStepIdx_] * 10.0f;
+
+        auto curve = [](float v) -> float {
+            const float a = std::fabs(v);
+            if (a < 0.08f) return 0.0f;
+            return (v >= 0.0f ? 1.0f : -1.0f) * a * a;
+        };
+        auto emitAxis = [&](int axis, float delta) {
+            if (std::fabs(delta) < 1e-6f) return;
+            UiCommand cmd{};
+            cmd.type     = wholeScene ? UiCommandType::SCENE_SHIFT : UiCommandType::ALIGN_ADJUST;
+            cmd.intArg   = wholeScene ? 0 : slot;
+            cmd.subArg   = axis;
+            cmd.floatArg = delta;
+            pushCommand(std::move(cmd));
+            changed = true;
+        };
+
+        if (holdMode) {
+            const float crx = curve(rx);
+            const float cry = curve(ry);
+            if (crx != 0.0f) emitAxis(0, crx * posRate * dtSec);
+            if (cry != 0.0f) emitAxis(1, cry * posRate * dtSec);
+            const float trig = rt - lt;
+            if (std::fabs(trig) > 0.06f) {
+                if (rbHeld) emitAxis(3, trig * rotRate * dtSec);
+                else        emitAxis(2, trig * posRate * dtSec);
+            }
+        } else {
+            const float clx = curve(lx);
+            const float cly = curve(ly);
+            const float crx = curve(rx);
+            const float cry = curve(ry);
+            if (clx != 0.0f) emitAxis(0, clx * posRate * dtSec);
+            if (cly != 0.0f) emitAxis(1, cly * posRate * dtSec);
+            const float trig = rt - lt;
+            if (std::fabs(trig) > 0.06f) emitAxis(2, trig * posRate * dtSec);
+            if (crx != 0.0f) emitAxis(3, crx * rotRate * dtSec);
+            if (!wholeScene && cry != 0.0f) emitAxis(6, cry * rotRate * dtSec);  // Pitch / Tilt Fwd
+            if (btnA) {
+                pushCommand({UiCommandType::ALIGN_SAVE});
+                changed = true;
+            }
+            if (btnY) {
+                if (wholeScene) pushCommand({UiCommandType::SCENE_SHIFT_RESET});
+                else            pushCommand({UiCommandType::ALIGN_RESET, slot});
+                changed = true;
+            }
+        }
+
+        const bool ru = (i18n::getLang() == i18n::Lang::RU);
+        std::string targetNm;
+        if (wholeScene) {
+            targetNm = ru ? "Вся сцена" : "All Actors";
+        } else if (slot >= 0 && slot < static_cast<int>(view_.actors.size()) &&
+                   !view_.actors[static_cast<size_t>(slot)].label.empty()) {
+            targetNm = view_.actors[static_cast<size_t>(slot)].label;
+        } else {
+            targetNm = (ru ? "Актёр " : "Actor ") + std::to_string(slot + 1);
+        }
+        char buf[220];
+        if (holdMode) {
+            std::snprintf(buf, sizeof(buf),
+                          ru ? "Выравнивание (LB): %s | RS: X/Y | LT/RT: Z | RB+LT/RT: Поворот | D-L/R: Цель"
+                             : "Quick Align (LB): %s | RS: X/Y | LT/RT: Z | RB+LT/RT: Rot | D-L/R: Target",
+                          targetNm.c_str());
+        } else {
+            std::snprintf(buf, sizeof(buf),
+                          ru ? "Выравнивание: %s | LS: X/Y | LT/RT: Z | RS: Поворот | D-L/R: Цель | A: Сохр | LB+R3/B: Выход"
+                             : "Quick Align: %s | LS: X/Y | LT/RT: Z | RS: Rot | D-L/R: Target | A: Save | LB+R3/B: Exit",
+                          targetNm.c_str());
+        }
+        outStatus = buf;
+        return changed;
+    }
+
     // ---- Keybind capture bridge (called from the keyboard-handler thread) ----
     // While capturing, the next key press from onKey replaces the selected bind.
     int rebindCaptureIndex() {
@@ -1533,6 +1642,7 @@ private:
         GamepadEndScene,
         GamepadSpeedBind,
         GamepadActionBind,
+        GamepadQuickAlign,
     };
 
     struct SettingItemDesc {
@@ -1564,6 +1674,7 @@ private:
             {Str::SetNpcSearchRadius,  SettingKind::FloatMeters, nullptr, &OStimConfig::npcSearchRadius,         4.0f, 40.0f, 2.0f},
             {Str::SetFurnSearchRadius, SettingKind::FloatMeters, nullptr, &OStimConfig::furnitureSearchRadius,   2.0f, 20.0f, 1.0f},
             {Str::SetAutoUseFurniture, SettingKind::Bool,        &OStimConfig::autoUseFurniture,        nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetSuppressWanted,   SettingKind::Bool,        &OStimConfig::suppressWantedInScene,   nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetPenetrationAim,   SettingKind::Bool,        &OStimConfig::enablePenetrationAim,    nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetMaxPartnerScale,  SettingKind::FloatPct,    nullptr, &OStimConfig::maxPartnerScaleChange,   0.0f, 0.25f, 0.01f},
         };
@@ -1669,6 +1780,7 @@ private:
             {Str::SetGamepadBindSwapRoles,  SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindSwapRoles},
             {Str::SetGamepadBindSearchMenu, SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindSearchMenu},
             {Str::SetGamepadBindToggleHud,  SettingKind::GamepadActionBind, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadBindToggleHud},
+            {Str::SetGamepadQuickAlign,     SettingKind::GamepadQuickAlign, nullptr, nullptr, 0.0f, 0.0f, 1.0f, &OStimConfig::gamepadQuickAlignMode},
         };
 
         switch (tab) {
@@ -3192,6 +3304,11 @@ private:
             const int n = gamepad::kBindCount;
             const int curVal = std::clamp(c.*(desc.iField), 0, n - 1);
             c.*(desc.iField) = (curVal + d + n) % n;
+        } else if (desc.kind == SettingKind::GamepadQuickAlign && desc.iField != nullptr) {
+            const int d = (dir != 0) ? dir : +1;
+            const int n = gamepad::kQuickAlignCount;
+            const int curVal = std::clamp(c.*(desc.iField), 0, n - 1);
+            c.*(desc.iField) = (curVal + d + n) % n;
         } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
             c.*(desc.bField) = !(c.*(desc.bField));
         } else if (desc.fField != nullptr) {
@@ -3710,6 +3827,7 @@ private:
         DeleteCastPreset,
         SceneChar,
         ActorVoiceVol,
+        ActorErection,
         Save1to1,
         SavePlayer1to1,
         RemoveFromScene,
@@ -3722,7 +3840,7 @@ private:
         DeleteSaved,
     };
 
-    static int buildActorsRows(bool inScene, bool playerHidden, ActorsRowKind outRows[18]) {
+    static int buildActorsRows(bool inScene, bool playerHidden, bool selIsMale, ActorsRowKind outRows[20]) {
         int n = 0;
         // Top group: Scene Cast Presets (at the very top for convenience!)
         outRows[n++] = ActorsRowKind::CastPreset;
@@ -3736,6 +3854,9 @@ private:
         if (inScene) {
             outRows[n++] = ActorsRowKind::SceneChar;
             outRows[n++] = ActorsRowKind::ActorVoiceVol;
+            if (selIsMale) {
+                outRows[n++] = ActorsRowKind::ActorErection;
+            }
             outRows[n++] = ActorsRowKind::Save1to1;
             outRows[n++] = ActorsRowKind::RemoveFromScene;
             if (playerHidden) {
@@ -3873,8 +3994,10 @@ private:
             return;
         }
 
-        ActorsRowKind rows[18];
-        const int totalRows = buildActorsRows(inScene, view_.playerHiddenForScene, rows);
+        const bool selIsMale = inScene && actorsMenuTargetIdx_ >= 0 && actorsMenuTargetIdx_ < actorCount &&
+                               !view_.actors[static_cast<size_t>(actorsMenuTargetIdx_)].isFemale;
+        ActorsRowKind rows[20];
+        const int totalRows = buildActorsRows(inScene, view_.playerHiddenForScene, selIsMale, rows);
         int secs[3] = {0, 0, 0};
         int nSecs = 1;
         for (int i = 1; i < totalRows && nSecs < 3; ++i) {
@@ -3974,6 +4097,20 @@ private:
                     cmd.type     = UiCommandType::SET_ACTOR_VOICE_VOLUME;
                     cmd.intValue = actorsMenuTargetIdx_;
                     cmd.floatArg = nextVol;
+                    pushCommand(std::move(cmd));
+                }
+                break;
+
+            case ActorsRowKind::ActorErection:
+                if (inScene && actorsMenuTargetIdx_ >= 0 && actorsMenuTargetIdx_ < actorCount) {
+                    auto& act = view_.actors[static_cast<size_t>(actorsMenuTargetIdx_)];
+                    const int d = (dir != 0) ? dir : +1;
+                    const int nextMode = ((static_cast<int>(act.erectionOverride) + d) % 3 + 3) % 3;
+                    act.erectionOverride = static_cast<int8_t>(nextMode);
+                    UiCommand cmd{};
+                    cmd.type      = UiCommandType::SET_ACTOR_ERECTION;
+                    cmd.intValue  = actorsMenuTargetIdx_;
+                    cmd.intValue2 = nextMode;
                     pushCommand(std::move(cmd));
                 }
                 break;
@@ -5354,6 +5491,11 @@ private:
                 const char* lbl = (iv == gamepad::kBindNone) ? tr(Str::Off) : gamepad::actionBindLabel(iv);
                 std::snprintf(val, sizeof(val), "◄ %s ►", lbl);
                 vc = (iv == gamepad::kBindNone) ? col::kTextDim : col::kAccentTeal;
+            } else if (desc.kind == SettingKind::GamepadQuickAlign && desc.iField != nullptr) {
+                const int iv = std::clamp(c.*(desc.iField), 0, gamepad::kQuickAlignCount - 1);
+                const char* lbl = (iv == gamepad::kQuickAlignOff) ? tr(Str::Off) : gamepad::quickAlignModeLabel(iv);
+                std::snprintf(val, sizeof(val), "◄ %s ►", lbl);
+                vc = (iv == gamepad::kQuickAlignOff) ? col::kTextDim : col::kAccentPink;
             } else if (desc.kind == SettingKind::Bool && desc.bField != nullptr) {
                 const bool bv = c.*(desc.bField);
                 std::snprintf(val, sizeof(val), "%s", boolTxt(bv));
@@ -5860,8 +6002,10 @@ private:
         const int  safeSaved  = (savedCount > 0) ? std::clamp(savedIdx, 0, savedCount - 1) : 0;
         const int  safeCast   = (castCount > 0)  ? std::clamp(castPresetIdx, 0, castCount - 1) : 0;
 
-        ActorsRowKind rows[18];
-        const int totalRows = buildActorsRows(inScene, st.playerHiddenForScene, rows);
+        const bool selIsMale = inScene && safeTarget >= 0 && safeTarget < actorCount &&
+                               !st.actors[static_cast<size_t>(safeTarget)].isFemale;
+        ActorsRowKind rows[20];
+        const int totalRows = buildActorsRows(inScene, st.playerHiddenForScene, selIsMale, rows);
         clampScroll(cursor, scroll, totalRows);
 
         const float x            = panelWidth(0.018f);
@@ -6002,6 +6146,22 @@ private:
                         std::snprintf(val, sizeof(val),
                                       ru ? "◄ %d%% (вручную) ►" : "◄ %d%% (custom) ►", cPct);
                         valCol = col::kAccentAmber;
+                    }
+                    break;
+                }
+
+                case ActorsRowKind::ActorErection: {
+                    lbl = tr(Str::ActorsRowErection);
+                    const ActorHudView& a = st.actors[static_cast<size_t>(safeTarget)];
+                    if (a.erectionOverride == 1) {
+                        std::snprintf(val, sizeof(val), ru ? "◄ Вкл (принуд.) ►" : "◄ Erect (forced) ►");
+                        valCol = col::kAccentPink;
+                    } else if (a.erectionOverride == 2) {
+                        std::snprintf(val, sizeof(val), ru ? "◄ Выкл (принуд.) ►" : "◄ Flaccid (forced) ►");
+                        valCol = col::kAccentAmber;
+                    } else {
+                        std::snprintf(val, sizeof(val), ru ? "◄ Авто (PPA) ►" : "◄ Auto (PPA) ►");
+                        valCol = col::kAccentTeal;
                     }
                     break;
                 }
@@ -6168,6 +6328,10 @@ private:
                 case ActorsRowKind::ActorVoiceVol:
                     desc1 = ru ? "◄/► громкость этого персонажа (выше общей по полу) • Enter — сбросить на «По умолчанию»"
                                : "◄/► per-actor voice volume (overrides global gender volume) • Enter — reset to Default";
+                    break;
+                case ActorsRowKind::ActorErection:
+                    desc1 = ru ? "◄/► ручное управление эрекцией актёра (Авто PPA / Вкл / Выкл) — удобно для MxM сцен"
+                               : "◄/► manual per-actor erection override (Auto PPA / Erect / Flaccid) — ideal for MxM scenes";
                     break;
                 case ActorsRowKind::Save1to1:        desc1 = tr(Str::ActorsDescSave1to1); break;
                 case ActorsRowKind::SavePlayer1to1:  desc1 = tr(Str::ActorsDescSavePlayer1to1); break;
@@ -6974,7 +7138,13 @@ private:
     }
 
     static void drawStatusBanner(const std::string& msg) {
-        const float w = panelWidth(0.32f);
+        size_t cpCount = 0;
+        for (unsigned char ch : msg) {
+            if ((ch & 0xC0u) != 0x80u) ++cpCount;
+        }
+        const float minW = panelWidth(0.32f);
+        const float fitW = static_cast<float>(cpCount) * 0.0056f + 0.032f;
+        const float w = std::clamp(std::max(minW, fitW), minW, 0.78f);
         constexpr float h = 0.032f;
         const float x = 0.5f - w * 0.5f;
         constexpr float y = 0.025f;

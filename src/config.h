@@ -68,6 +68,7 @@ struct OStimConfig {
     float npcSearchRadius       = 12.0f;  // meters (4.0 .. 40.0)
     float furnitureSearchRadius = 6.0f;   // meters (2.0 .. 20.0)
     bool  autoUseFurniture      = false;
+    bool  suppressWantedInScene = true;   // suppress police/wanted level while an OStim scene is active (restored on end)
     bool  enablePenetrationAim  = true;   // vaginal/anal scenes: aim at the partner on top of the scene's bend
     float maxPartnerScaleChange = 0.08f;  // auto-scale: max partner resize relative to original size (0.0 .. 0.25)
 
@@ -200,6 +201,7 @@ struct OStimConfig {
     int   gamepadBindSwapRoles    = gamepad::kBindY;                // Default: Y
     int   gamepadBindSearchMenu   = gamepad::kBindX;                // Default: X
     int   gamepadBindToggleHud    = gamepad::kBindNone;             // Default: Off
+    int   gamepadQuickAlignMode   = gamepad::kQuickAlignToggle;     // 0=Off, 1=Toggle (LB+R3), 2=Hold LB
 
     // ---- Compatibility (debug / unknown game builds; not touched by resetGameplayDefaults) ----
     bool  allowSignatureResolve = false;  // run on an unknown game build if all core addresses are found
@@ -225,6 +227,7 @@ struct OStimConfig {
         npcSearchRadius             = def.npcSearchRadius;
         furnitureSearchRadius       = def.furnitureSearchRadius;
         autoUseFurniture            = def.autoUseFurniture;
+        suppressWantedInScene       = def.suppressWantedInScene;
         enablePenetrationAim        = def.enablePenetrationAim;
         maxPartnerScaleChange       = def.maxPartnerScaleChange;
 
@@ -737,6 +740,7 @@ struct OStimConfig {
                 else if (key == "NPCSEARCHRADIUS")          npcSearchRadius          = parseFloat(val, npcSearchRadius, 4.0f, 40.0f);
                 else if (key == "FURNITURESEARCHRADIUS")    furnitureSearchRadius    = parseFloat(val, furnitureSearchRadius, 2.0f, 20.0f);
                 else if (key == "AUTOUSEFURNITURE")         autoUseFurniture         = parseBool(val, autoUseFurniture);
+                else if (key == "SUPPRESSWANTEDINSCENE")    suppressWantedInScene    = parseBool(val, suppressWantedInScene);
                 else if (key == "ENABLEPENETRATIONAIM")     enablePenetrationAim     = parseBool(val, enablePenetrationAim);
                 else if (key == "MAXPARTNERSCALECHANGE")    maxPartnerScaleChange    = parseFloat(val, maxPartnerScaleChange, 0.0f, 0.25f);
                 // Backward-compatible legacy keys from older OStimGTA.ini
@@ -867,6 +871,7 @@ struct OStimConfig {
                 else if (key == "GAMEPADBINDSWAPROLES")    gamepadBindSwapRoles    = gamepad::parseActionBind(val, gamepadBindSwapRoles);
                 else if (key == "GAMEPADBINDSEARCHMENU")   gamepadBindSearchMenu   = gamepad::parseActionBind(val, gamepadBindSearchMenu);
                 else if (key == "GAMEPADBINDTOGGLEHUD")    gamepadBindToggleHud    = gamepad::parseActionBind(val, gamepadBindToggleHud);
+                else if (key == "GAMEPADQUICKALIGNMODE")   gamepadQuickAlignMode   = gamepad::parseQuickAlignMode(val, gamepadQuickAlignMode);
             } else if (section == "COMPATIBILITY") {
                 if      (key == "ALLOWSIGNATURERESOLVE") allowSignatureResolve = parseBool(val, allowSignatureResolve);
                 else if (key == "DUMPSIGNATUREBYTES")    dumpSignatureBytes    = parseBool(val, dumpSignatureBytes);
@@ -937,7 +942,8 @@ struct OStimConfig {
         f << "npcSearchRadius="       << fbuf << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.1f", std::clamp(furnitureSearchRadius, 2.0f, 20.0f));
         f << "furnitureSearchRadius=" << fbuf << "\n";
-        f << "autoUseFurniture="      << bstr(autoUseFurniture)   << "\n\n";
+        f << "autoUseFurniture="      << bstr(autoUseFurniture)   << "\n";
+        f << "suppressWantedInScene=" << bstr(suppressWantedInScene) << " ; suppress police/wanted level while a scene is active\n\n";
 
         f << "[Undressing]\n";
         f << "autoUndress="       << bstr(autoUndress)       << "\n";
@@ -1125,7 +1131,9 @@ struct OStimConfig {
         f << "gamepadBindCineCam="      << gamepad::actionBindIniToken(gamepadBindCineCam) << "\n";
         f << "gamepadBindSwapRoles="    << gamepad::actionBindIniToken(gamepadBindSwapRoles) << "\n";
         f << "gamepadBindSearchMenu="   << gamepad::actionBindIniToken(gamepadBindSearchMenu) << "\n";
-        f << "gamepadBindToggleHud="    << gamepad::actionBindIniToken(gamepadBindToggleHud) << "\n\n";
+        f << "gamepadBindToggleHud="    << gamepad::actionBindIniToken(gamepadBindToggleHud) << "\n";
+        f << "gamepadQuickAlignMode="   << gamepad::quickAlignModeIniToken(gamepadQuickAlignMode)
+          << " ; OFF | TOGGLE (LB+R3) | HOLD_LB\n\n";
 
         f << "[Compatibility]\n";
         f << "allowSignatureResolve=" << bstr(allowSignatureResolve) << " ; RISKY: run on an unknown game build if all core addresses are found\n";

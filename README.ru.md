@@ -51,21 +51,43 @@
 
 ---
 
-## Установка на Linux / PengVIn
+## Установка на Linux / PengVIn (Steam Deck и Desktop Linux)
 
-Закройте игру и выполните `bash install_pengvin.sh` из клона репозитория (требуются Git, GCC 11+, Python 3.11+, NumPy и Pillow). Скрипт соберёт нативный `libostimgta.so`, автоматически скачает и сконвертирует базу OStimNG и установит всё в `title.mods` из `config.toml` PengVIn.
+> [!IMPORTANT]
+> **Для работы на Linux/PengVIn нужны две части:**
+> 1. **Нативный плагин для Linux** (`mod.toml` + `libostimgta.so`) из `OStimGTA_PengVIn_v*.zip` (или собранный через `install_pengvin.sh`), **И**
+> 2. **Папка ассетов `OStimGTA/`** (`animations/`, `data/`, `icons/`, `sounds/`, `translations/`).
+>
+> Архив `OStimGTA_PengVIn_v*.zip` содержит **только нативный бинарник** — анимации и ассеты в него **не** входят. Если положить только PengVIn-архив без папки `OStimGTA/`, в логе будет ошибка `failed to find assets`.
 
-Если вы ставите готовый архив `OStimGTA_PengVIn_v*.zip` вручную без `install_pengvin.sh`:
-- Архив PengVIn содержит **только нативный бинарник для Linux** (`libostimgta.so` + `mod.toml`) — папки ассетов `OStimGTA/` в нём **нет**.
-- Чтобы создать папку ассетов `OStimGTA/` (`animations/`, `data/`, `icons/`, `sounds/`, `translations/`), распакуйте основной релизный архив `OStimGTA_v*.zip` и запустите `python3 tools/launcher.py` (нужен Python 3 + `python3-tk`), указав папку `<pengvin_mods>/ostimgta/` — либо прогоните `OStimGTA_Installer.exe` на Windows / под Wine и скопируйте готовую папку `OStimGTA/` рядом с `libostimgta.so`.
+### Вариант А — Автоматическая установка одной командой (рекомендуется)
+Закройте игру, клонируйте репозиторий и запустите скрипт (нужны `git`, `g++` 11+, `python3` 3.11+, `numpy`, `pillow`):
+```bash
+git clone https://github.com/charleskleinman/OStimGTA.git
+cd OStimGTA
+bash install_pengvin.sh
+```
+- При первом запуске скрипт соберёт `libostimgta.so`, сам скачает и сконвертирует базу **OStimNG** в папку `OStimGTA/` и установит всё в `title.mods` из `config.toml` PengVIn. Никаких Windows-установщиков или ViceHook не требуется.
+- Повторные запуски обновляют `libostimgta.so`, не затирая уже установленные паки и `OStimGTA.ini`.
+- Для нестандартного пути задайте `PENGVIN_MODS=/путь/к/mods` (и при необходимости `PENGVIN_SDK_INCLUDE=/путь/к/include` с `pengvin_mod.h`; иначе автоматически используется встроенный `pengvin/include/pengvin_mod.h`).
+
+### Вариант Б — Ручная установка готового `OStimGTA_PengVIn_v*.zip`
+1. Скачайте **оба** архива: `OStimGTA_PengVIn_v*.zip` **и** основной `OStimGTA_v*.zip` с [GitHub Releases](https://github.com/charleskleinman/OStimGTA/releases/latest).
+2. Распакуйте `OStimGTA_PengVIn_v*.zip` в папку `mods/` PengVIn, чтобы получились `<pengvin_mods>/ostimgta/mod.toml` и `<pengvin_mods>/ostimgta/libostimgta.so`.
+3. Создайте папку ассетов `OStimGTA/` одним из способов:
+   - **Прямо на Linux:** распакуйте `OStimGTA_v*.zip`, запустите `python3 _installer/launcher.py` (или `python3 tools/launcher.py` из git; нужен `python3-tk`), укажите целевую папку `<pengvin_mods>/ostimgta/`, выберите паки и нажмите **«Установить / Обновить»**.
+   - **Через Windows / Wine:** прогоните `OStimGTA_Installer.exe` на Windows (или под Wine) и скопируйте готовую папку `OStimGTA/` в `<pengvin_mods>/ostimgta/OStimGTA/`.
+4. Проверьте, что итоговая структура папок выглядит **точно так**:
 
 ```text
 <pengvin_mods>/
   ostimgta/
     mod.toml
     libostimgta.so
-    OStimGTA/          # создаётся через install_pengvin.sh или tools/launcher.py
+    OStimGTA/          # ОБЯЗАТЕЛЬНО: animations/, data/, icons/, sounds/, translations/
 ```
+
+5. Включите **OStimGTA** в PengVIn (если был отключён), запустите GTA VI и нажмите `;` (или `LB+RB` на геймпаде), чтобы открыть меню.
 
 ## Установка и обновление (Windows)
 
