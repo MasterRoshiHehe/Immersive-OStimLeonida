@@ -1739,8 +1739,27 @@ def save_installed_packs_manifest(out_dir: str, pack_ids: List[str]) -> None:
         pass
 
 
+_DIRECT_EXTERNAL_EXTS = (".package", ".var", ".bvh", ".vap", ".json")
+
+
+def _is_direct_external_file(path: str) -> bool:
+    """Return True if *path* is a direct single-file external pack (.package/.var/.bvh/.vap/.json)
+    that can be read straight from disk without copying into the download cache."""
+    return bool(path) and os.path.splitext(path)[1].lower() in _DIRECT_EXTERNAL_EXTS
+
+
 def is_pack_installed(mods_dir: str, pack_id: str) -> bool:
-    scene_dir = os.path.join(mods_dir, "OStimGTA", "data", "scenes", pack_id)
+    scenes_root = os.path.join(mods_dir, "OStimGTA", "data", "scenes")
+    scene_dir = os.path.join(scenes_root, pack_id)
+    if not os.path.isdir(scene_dir) and os.path.isdir(scenes_root):
+        pid_low = pack_id.lower()
+        try:
+            for entry in os.listdir(scenes_root):
+                if entry.lower() == pid_low and os.path.isdir(os.path.join(scenes_root, entry)):
+                    scene_dir = os.path.join(scenes_root, entry)
+                    break
+        except OSError:
+            pass
     if os.path.isdir(scene_dir):
         for _, _, files in os.walk(scene_dir):
             for fn in files:
@@ -1757,15 +1776,29 @@ def get_installed_packs(mods_dir: str) -> Set[str]:
     if not os.path.isfile(os.path.join(out_dir, "animations", "manifest.json")):
         return set()
     found: Set[str] = load_installed_packs_manifest(mods_dir)
+    pack_by_low = {k.lower(): k for k in PACK_BY_ID}
     scenes_root = os.path.join(out_dir, "data", "scenes")
     if os.path.isdir(scenes_root):
         try:
             for entry in os.listdir(scenes_root):
-                if entry in PACK_BY_ID and entry not in found and is_pack_installed(mods_dir, entry):
-                    found.add(entry)
+                canonical = pack_by_low.get(entry.lower())
+                if canonical and canonical not in found and is_pack_installed(mods_dir, canonical):
+                    found.add(canonical)
         except OSError:
             pass
     return found
+
+
+def has_base_ostim_installed(mods_dir: str) -> bool:
+    """Return True if base OStimNG is already installed in <mods>/OStimGTA/."""
+    if not mods_dir:
+        return False
+    out_dir = os.path.join(mods_dir, "OStimGTA")
+    return (
+        "OStim" in get_installed_packs(mods_dir)
+        and os.path.isfile(os.path.join(out_dir, "animations", "manifest.json"))
+        and os.path.isdir(os.path.join(out_dir, "data", "actions"))
+    )
 
 
 def _http_get_bytes(url: str, timeout: float) -> bytes:
@@ -2675,7 +2708,8 @@ class OStimLauncherApp:
 
         # Pack state
         self.pack_vars: Dict[str, tk.BooleanVar] = {}
-        self.local_archives: Dict[str, str] = {}   # pack_id -> custom .zip/.7z path
+        self.local_archives: Dict[str, str] = {}   # pack_id -> custom .zip/.7z/.package path
+        self._dirty_packs: Set[str] = set()        # pack_ids explicitly imported/re-picked this session
         self.pack_row_widgets: Dict[str, Dict[str, tk.Widget]] = {}
         self.imported: Set[str] = {p.pack_id for p in PACK_CATALOG if p.required or p.generic}
         self.import_var = tk.StringVar(value="")
@@ -3648,18 +3682,55 @@ class OStimLauncherApp:
         convert_ostim.PACK_ORDER[:] = [l for l in convert_ostim.PACK_ORDER if l != pid]
         self.imported.discard(pid)
         self.local_archives.pop(pid, None)
+        self._dirty_packs.discard(pid)
         self.pack_vars.pop(pid, None)
 
-        # 3. Remove installed scene folder & installed_packs.json entry
+        # 3. Remove installed scene folder, pack's .oanim entries, & installed_packs.json entry
         mods_dir = self.mods_dir_var.get().strip()
         if mods_dir:
-            scene_dir = os.path.join(mods_dir, "OStimGTA", "data", "scenes", pid)
+            out_dir = os.path.join(mods_dir, "OStimGTA")
+            scene_dir = os.path.join(out_dir, "data", "scenes", pid)
             if os.path.isdir(scene_dir):
                 shutil.rmtree(scene_dir, ignore_errors=True)
+            # Clean up .oanim clips owned exclusively by the removed pack
+            anim_dir = os.path.join(out_dir, "animations")
+            manifest_path = os.path.join(anim_dir, "manifest.json")
+            if os.path.isfile(manifest_path):
+                try:
+                    with open(manifest_path, "r", encoding="utf-8") as mf:
+                        mdata = json.load(mf)
+                    anims = mdata.get("animations")
+                    if isinstance(anims, dict):
+                        pid_low = pid.lower()
+                        drop_stems = [
+                            st for st, meta in anims.items()
+                            if isinstance(meta, dict) and str(meta.get("pack") or "").lower() == pid_low
+                        ]
+                        if drop_stems:
+                            for st in drop_stems:
+                                anims.pop(st, None)
+                                oap = os.path.join(anim_dir, f"{st}.oanim")
+                                if os.path.isfile(oap):
+                                    try:
+                                        os.remove(oap)
+                                    except OSError:
+                                        pass
+                            if isinstance(mdata.get("packs"), dict):
+                                for k in list(mdata["packs"].keys()):
+                                    if k.lower() == pid_low:
+                                        mdata["packs"].pop(k, None)
+                            mdata["totalOanimFiles"] = len(anims)
+                            mdata["clipCount"] = len(anims)
+                            tmp_m = manifest_path + ".tmp"
+                            with open(tmp_m, "w", encoding="utf-8", newline="\n") as mf:
+                                json.dump(mdata, mf, separators=(",", ":"))
+                            os.replace(tmp_m, manifest_path)
+                except Exception:
+                    pass
             mpath = installed_packs_manifest_file(mods_dir)
             if os.path.isfile(mpath):
                 kept = sorted(load_installed_packs_manifest(mods_dir) - {pid})
-                save_installed_packs_manifest(os.path.join(mods_dir, "OStimGTA"), kept)
+                save_installed_packs_manifest(out_dir, kept)
 
         # 4. Remove unpacked cache folder & cached zip if present
         cache_root = get_cache_root()
@@ -3684,17 +3755,20 @@ class OStimLauncherApp:
         self._refresh_cache_button()
         self.status_var.set(self.tr("pack_removed", name=name))
 
-    def _bake_contacts(self, out_dir: str) -> None:
+    def _bake_contacts(self, out_dir: str, only_packs: Optional[Sequence[str]] = None) -> None:
         """data/contact_tracks.bin: where hands, mouth and feet touch in every scene. Without it the game runs
         solo scenes with no hand IK at all (the hand misses the body by ~10 cm)."""
-        self._emit("log", "[Contacts] Расчёт касаний рук, рта и ног по всем сценам...")
+        if only_packs:
+            self._emit("log", f"[Contacts] Инкрементальный расчёт касаний для: {', '.join(only_packs)}...")
+        else:
+            self._emit("log", "[Contacts] Расчёт касаний рук, рта и ног по всем сценам...")
 
         def prog(done: int, total: int) -> None:
             self._emit("progress", (99.0, f"Касания: {done:,} / {total:,} сцен"))
 
         try:
             bake_contacts.bake_dist(out_dir, log=lambda line: self._emit("log", line), progress=prog,
-                                    cancel=self.cancel_event)
+                                    cancel=self.cancel_event, only_packs=only_packs)
         except Exception as exc:
             self._emit("log", f"[Contacts] ОШИБКА расчёта касаний: {exc}")
         if self.cancel_event.is_set():
@@ -3947,9 +4021,11 @@ class OStimLauncherApp:
             stem = self._short_name(os.path.splitext(name)[0])
             rec = self._new_record("archive", archive, stem, "gen_local_" + stem.lower())
             rec.update(archive=archive, title=os.path.splitext(name)[0])
+            if _is_direct_external_file(archive):
+                self._emit("log", f"[Local] Inspecting {name} directly (no cache copy).")
+                self._bg_finish_import(rec, archive, name)
+                return
             dest = os.path.join(self.cache_root, "packs", str(rec["folder"]))
-            if os.path.isdir(dest):
-                shutil.rmtree(dest, ignore_errors=True)
             zips_dir = os.path.join(self.cache_root, "zips")
             os.makedirs(zips_dir, exist_ok=True)
             self._ensure_download_and_extract(DownloadItem(key=str(rec["key"]), url=""), dest, name, zips_dir,
@@ -3965,7 +4041,8 @@ class OStimLauncherApp:
         if hkx == 0 and scenes == 0:   # scenes-only or animations-only repos are parts of a bigger pack
             self._emit("import_done", {"error": self.tr("imp_not_ostim", repo=name, hkx=hkx, scenes=scenes)})
             return
-        rec.update(hkx=hkx, scenes=scenes, mb=max(1, compute_dir_size(dest) // (1024 * 1024)))
+        size_b = os.path.getsize(dest) if os.path.isfile(dest) else compute_dir_size(dest)
+        rec.update(hkx=hkx, scenes=scenes, mb=max(1, size_b // (1024 * 1024)))
         self._emit("import_done", {"rec": rec})
 
     def _on_import_done(self, payload: Dict[str, object]) -> None:
@@ -3986,6 +4063,7 @@ class OStimLauncherApp:
         self.imported.add(pk.pack_id)
         if rec.get("archive"):
             self.local_archives[pk.pack_id] = str(rec["archive"])
+        self._dirty_packs.add(pk.pack_id)
         self._build_pack_rows()
         self.pack_vars[pk.pack_id].set(True)
         self.import_var.set("")
@@ -4397,6 +4475,7 @@ class OStimLauncherApp:
         )
         if chosen:
             self.local_archives[pack_id] = os.path.abspath(chosen)
+            self._dirty_packs.add(pack_id)
             self.pack_vars[pack_id].set(True)
             self._refresh_pack_statuses()
             self._update_summary()
@@ -4480,18 +4559,23 @@ class OStimLauncherApp:
         if "OStim" not in selected_ids:
             selected_ids.insert(0, "OStim")
 
-        # If legacy packs from a previous version exist in mods/OStimGTA/data/scenes/, warn before
-        # running a full conversion that would rebuild data/scenes/ from scratch.
+        # If legacy packs from a previous version exist in mods/OStimGTA/data/scenes/, warn only when
+        # a FULL rebuild will replace data/scenes/ from scratch (incremental add preserves them!).
         reconvert = bool(self.reconvert_var.get())
         installed_known = get_installed_packs(mods_dir)
         legacy_packs = stale_packs_present(mods_dir)
+        dirty_packs = set(self._dirty_packs)
+        pending_ids = [
+            pid for pid in selected_ids
+            if pid in PACK_BY_ID and (pid not in installed_known or pid in dirty_packs)
+        ]
         will_skip_packs = (
             not reconvert
-            and not self.local_archives
             and len(installed_known) > 0
-            and set(selected_ids).issubset(installed_known)
+            and not pending_ids
         )
-        if legacy_packs and not will_skip_packs:
+        will_full_rebuild = reconvert or not has_base_ostim_installed(mods_dir)
+        if legacy_packs and will_full_rebuild and not will_skip_packs:
             if not messagebox.askyesno(
                 self.tr("confirm_legacy_title"),
                 self.tr("confirm_legacy_body", packs=", ".join(sorted(legacy_packs))),
@@ -4510,6 +4594,7 @@ class OStimLauncherApp:
                 mods_dir,
                 selected_ids,
                 dict(self.local_archives),
+                dirty_packs,
                 bool(self.install_asi_var.get()),
                 bool(self.reconvert_var.get()),
             ),
@@ -4543,6 +4628,7 @@ class OStimLauncherApp:
             self._emit("progress", (p_end, f"Cached: {display_name}"))
             return
 
+        local_stat = None
         if override_archive is not None:
             if not os.path.isfile(override_archive):
                 if os.path.isdir(dest_dir) and any(os.scandir(dest_dir)):
@@ -4550,6 +4636,23 @@ class OStimLauncherApp:
                     self._emit("progress", (p_end, f"Cached: {display_name}"))
                     return
                 raise FileNotFoundError(f"Local archive not found: {override_archive}")
+            local_stat = os.stat(override_archive)
+            if os.path.isfile(marker_path) and os.path.isdir(dest_dir):
+                try:
+                    with open(marker_path, "r", encoding="utf-8") as mf:
+                        mdata = json.load(mf)
+                    if (
+                        mdata.get("src_path") == override_archive
+                        and mdata.get("src_size") == local_stat.st_size
+                        and mdata.get("src_mtime_ns") == local_stat.st_mtime_ns
+                    ):
+                        self._emit("log", f"[Cache] {display_name} (local archive) already unpacked — skipping extract.")
+                        self._emit("progress", (p_end, f"Cached: {display_name}"))
+                        return
+                except Exception:
+                    pass
+            if os.path.isdir(dest_dir):
+                shutil.rmtree(dest_dir, ignore_errors=True)
             archive_path = override_archive
             self._emit("log", f"[Local] Using archive: {archive_path}")
         else:
@@ -4586,9 +4689,16 @@ class OStimLauncherApp:
 
         extract_archive(archive_path, extract_target, on_ext, self.cancel_event)
 
-        if override_archive is None:
-            with open(marker_path, "w", encoding="utf-8") as mf:
-                json.dump({"key": item.key, "ts": time.time()}, mf)
+        os.makedirs(dest_dir, exist_ok=True)
+        marker_payload: Dict[str, object] = {"key": item.key, "ts": time.time()}
+        if override_archive is not None and local_stat is not None:
+            marker_payload.update(
+                src_path=override_archive,
+                src_size=local_stat.st_size,
+                src_mtime_ns=local_stat.st_mtime_ns,
+            )
+        with open(marker_path, "w", encoding="utf-8") as mf:
+            json.dump(marker_payload, mf)
         self._emit("progress", (p_end, f"Ready: {display_name}"))
 
     def _install_or_update_asi(self, mods_dir: str) -> bool:
@@ -4702,6 +4812,7 @@ class OStimLauncherApp:
         mods_dir: str,
         selected_ids: List[str],
         local_archives: Dict[str, str],
+        dirty_packs: Set[str],
         install_asi: bool,
         reconvert: bool,
     ) -> None:
@@ -4714,17 +4825,22 @@ class OStimLauncherApp:
             if install_asi:
                 asi_updated = self._install_or_update_asi(mods_dir)
 
-            # 2. Smart pack skip: preserve existing installed packs when updating ASI (including
-            #    legacy v1.5.x installs!), and auto-bake contact_tracks.bin if missing.
+            # 2. Inspect already-installed packs to decide between:
+            #    (a) Smart-skip (ASI-only update — never blocked by previously imported local packs!)
+            #    (b) Incremental add/update of ONLY pending packs (zero re-download of existing packs!)
+            #    (c) Full install / explicit reconvert (gracefully preserving installed packs whose
+            #        original local archive was deleted and cache cleared)
             installed_packs = get_installed_packs(mods_dir)
             selected_set = {pid for pid in selected_ids if pid in PACK_BY_ID}
             legacy_packs = stale_packs_present(mods_dir)
-            if (
-                not reconvert
-                and not local_archives
-                and len(installed_packs) > 0
-                and selected_set.issubset(installed_packs)
-            ):
+            has_base = has_base_ostim_installed(mods_dir)
+            pending_ids = [
+                pid for pid in selected_ids
+                if pid in PACK_BY_ID and (pid not in installed_packs or pid in dirty_packs)
+            ]
+
+            # Branch A: Smart-skip when nothing new/re-picked needs installing
+            if not reconvert and len(installed_packs) > 0 and not pending_ids:
                 all_kept = sorted(installed_packs | legacy_packs)
                 self._emit(
                     "log",
@@ -4735,42 +4851,12 @@ class OStimLauncherApp:
                 self._emit("done_asi_only", (asi_updated, out_dir))
                 return
 
-            if legacy_packs:
-                self._emit(
-                    "log",
-                    f"[Packs] Пересборка заменит паки предыдущей установки: {', '.join(sorted(legacy_packs))}",
-                )
-
             zips_dir = os.path.join(self.cache_root, "zips")
             base_cache = os.path.join(self.cache_root, "OStimNG")
             packs_cache = os.path.join(self.cache_root, "packs")
             os.makedirs(zips_dir, exist_ok=True)
             os.makedirs(packs_cache, exist_ok=True)
 
-            # Build download/extract queue (5% -> 45% of progress bar)
-            jobs: List[Tuple[DownloadItem, str, str, Optional[str]]] = []
-            for pid in selected_ids:
-                pk = PACK_BY_ID[pid]
-                dest = base_cache if pk.cache_folder == "__base__" else os.path.join(packs_cache, pk.cache_folder)
-                if pid in local_archives:
-                    jobs.append((pk.downloads[0], dest, pk.pack_id, local_archives[pid]))
-                else:
-                    for dl_item in pk.downloads:
-                        jobs.append((dl_item, dest, pk.pack_id, None))
-
-            total_jobs = max(1, len(jobs))
-            for idx, (dl_item, dest_dir, label, local_arc) in enumerate(jobs):
-                if self.cancel_event.is_set():
-                    raise convert_ostim.ConversionCancelled("Cancelled")
-                p0 = 5.0 + (idx / total_jobs) * 40.0
-                p1 = 5.0 + ((idx + 1) / total_jobs) * 40.0
-                self._ensure_download_and_extract(dl_item, dest_dir, label, zips_dir, p0, p1, local_arc)
-
-            ref_data = find_ostimng_data_dir(base_cache)
-            if not ref_data:
-                raise RuntimeError(f"Could not locate OStimNG data/ folder under {base_cache}")
-
-            # Run conversion (45% -> 100% of progress bar)
             stage_ranges = {
                 "bind_pose": (45.0, 47.0),
                 "discover": (47.0, 50.0),
@@ -4779,8 +4865,8 @@ class OStimLauncherApp:
                 "scenes": (85.0, 89.0),
                 "icons": (89.0, 91.0),
                 "assets": (91.0, 93.0),
-                "ext_packs": (93.0, 99.0),
-                "crosscheck": (99.0, 100.0),
+                "ext_packs": (45.0, 96.0),
+                "crosscheck": (96.0, 98.0),
                 "done": (100.0, 100.0),
             }
 
@@ -4790,18 +4876,163 @@ class OStimLauncherApp:
                 pct = s0 + frac * (s1 - s0)
                 self._emit("progress", (pct, self.tr("convert_status", msg=msg)))
 
+            def _prepare_pack_list(
+                target_ids: List[str],
+                *,
+                allow_preserve_missing_local: bool,
+            ) -> Tuple[Dict[str, str], Dict[str, str], Set[str]]:
+                """Prepare downloads/extracts for target_ids only.
+                Returns (source_path_by_pid, direct_external_files, preserved_missing_pids)."""
+                jobs: List[Tuple[DownloadItem, str, str, Optional[str]]] = []
+                source_by_pid: Dict[str, str] = {}
+                direct_ext: Dict[str, str] = {}
+                preserved_missing: Set[str] = set()
+
+                for pid in target_ids:
+                    pk = PACK_BY_ID[pid]
+                    dest = base_cache if pk.cache_folder == "__base__" else os.path.join(packs_cache, pk.cache_folder)
+                    local_arc = local_archives.get(pid)
+                    if local_arc is not None:
+                        if os.path.isfile(local_arc):
+                            if _is_direct_external_file(local_arc):
+                                self._emit(
+                                    "log",
+                                    f"[Local] {pid}: чтение файла напрямую без копирования в кэш ({os.path.basename(local_arc)})",
+                                )
+                                direct_ext[pid] = local_arc
+                                source_by_pid[pid] = local_arc
+                                continue
+                            jobs.append((pk.downloads[0], dest, pk.pack_id, local_arc))
+                            source_by_pid[pid] = dest
+                        elif os.path.isdir(dest) and any(os.scandir(dest)):
+                            self._emit(
+                                "log",
+                                f"[Cache] {pid}: исходный архив удалён/перемещён ({os.path.basename(local_arc)}); используется кэш.",
+                            )
+                            source_by_pid[pid] = dest
+                        elif allow_preserve_missing_local and pid in installed_packs:
+                            self._emit(
+                                "log",
+                                f"[WARN] {pid}: исходный архив не найден ({local_arc}) и кэш пуст — "
+                                "сохранён уже установленный пак.",
+                            )
+                            preserved_missing.add(pid)
+                        else:
+                            raise FileNotFoundError(
+                                f"Локальный архив не найден: {local_arc}\n"
+                                f"Удалите пак «{pid}» кнопкой ✕ и импортируйте его заново."
+                            )
+                    else:
+                        for dl_item in pk.downloads:
+                            jobs.append((dl_item, dest, pk.pack_id, None))
+                        source_by_pid[pid] = dest
+
+                total_jobs = max(1, len(jobs))
+                for idx, (dl_item, dest_dir, label, local_arc) in enumerate(jobs):
+                    if self.cancel_event.is_set():
+                        raise convert_ostim.ConversionCancelled("Cancelled")
+                    p0 = 5.0 + (idx / total_jobs) * 40.0
+                    p1 = 5.0 + ((idx + 1) / total_jobs) * 40.0
+                    self._ensure_download_and_extract(dl_item, dest_dir, label, zips_dir, p0, p1, local_arc)
+
+                return source_by_pid, direct_ext, preserved_missing
+
+            # Branch B: Incremental add / update (existing base OStim intact, reconvert=False)
+            if not reconvert and has_base and pending_ids:
+                kept_list = sorted((installed_packs | legacy_packs) - set(pending_ids))
+                self._emit(
+                    "log",
+                    f"[Packs] Инкрементальная установка: добавляем {', '.join(pending_ids)} "
+                    f"(существующие паки сохранены без перекачки: {', '.join(kept_list) or 'OStim'}).",
+                )
+                source_by_pid, direct_ext, _ = _prepare_pack_list(
+                    pending_ids, allow_preserve_missing_local=False
+                )
+
+                pending_external: List[Tuple[str, str]] = []
+                pending_skyrim: List[str] = []
+                for pid in pending_ids:
+                    src_p = source_by_pid[pid]
+                    if pid != "OStim" and convert_ostim.is_pure_external_pack_source(src_p):
+                        pending_external.append((pid, src_p))
+                    else:
+                        pending_skyrim.append(pid)
+
+                if not pending_skyrim:
+                    # Fast path: 100% Sims 4 WW / VaM packs -> zero GitHub downloads, zero Skyrim pipeline!
+                    result = convert_ostim.run_external_packs_incremental(
+                        out_dir=out_dir,
+                        pack_sources=pending_external,
+                        progress_cb=on_conv_progress,
+                        log_cb=lambda line: self._emit("log", line),
+                        cancel_event=self.cancel_event,
+                    )
+                else:
+                    # Incremental Skyrim OStim/SLAL (+ optional external) add:
+                    # Only download OStimNG base if OStim itself is pending OR neither cache nor bind_pose_cache.json exists.
+                    ref_data = find_ostimng_data_dir(base_cache)
+                    bind_cache_path = os.path.join(out_dir, "animations", "bind_pose_cache.json")
+                    has_bind_cache = convert_ostim.load_bind_pose_cache(bind_cache_path) is not None
+                    if ("OStim" in pending_skyrim or not has_bind_cache) and not ref_data:
+                        ostim_pk = PACK_BY_ID["OStim"]
+                        self._emit(
+                            "log",
+                            "[Cache] Требуется база OStimNG для расчёта скелета (другие установленные паки не перекачиваются)...",
+                        )
+                        for dl_item in ostim_pk.downloads:
+                            self._ensure_download_and_extract(dl_item, base_cache, "OStim", zips_dir, 40.0, 45.0, None)
+                        ref_data = find_ostimng_data_dir(base_cache)
+                        if not ref_data:
+                            raise RuntimeError(f"Could not locate OStimNG data/ folder under {base_cache}")
+
+                    result = convert_ostim.run_conversion(
+                        ref_data=ref_data,
+                        packs_dir=packs_cache,
+                        out_dir=out_dir,
+                        enabled_packs=set(pending_ids),
+                        progress_cb=on_conv_progress,
+                        log_cb=lambda line: self._emit("log", line),
+                        force=False,
+                        cancel_event=self.cancel_event,
+                        incremental=True,
+                        direct_external_files=direct_ext,
+                    )
+
+                self._bake_contacts(out_dir, only_packs=pending_ids)
+                save_installed_packs_manifest(out_dir, sorted(installed_packs | set(pending_ids)))
+                self._emit("done", (out_dir, result))
+                return
+
+            # Branch C: Full install (first-time base install) or explicit reconvert
+            if legacy_packs:
+                self._emit(
+                    "log",
+                    f"[Packs] Пересборка заменит паки предыдущей установки: {', '.join(sorted(legacy_packs))}",
+                )
+
+            _sources, direct_ext, preserved_missing = _prepare_pack_list(
+                selected_ids, allow_preserve_missing_local=True
+            )
+
+            ref_data = find_ostimng_data_dir(base_cache)
+            if not ref_data:
+                raise RuntimeError(f"Could not locate OStimNG data/ folder under {base_cache}")
+
+            build_packs = selected_set - preserved_missing
             result = convert_ostim.run_conversion(
                 ref_data=ref_data,
                 packs_dir=packs_cache,
                 out_dir=out_dir,
-                enabled_packs=selected_set,
+                enabled_packs=build_packs,
                 progress_cb=on_conv_progress,
                 log_cb=lambda line: self._emit("log", line),
                 force=reconvert,
                 cancel_event=self.cancel_event,
+                preserve_packs=preserved_missing if preserved_missing else None,
+                direct_external_files=direct_ext,
             )
             self._bake_contacts(out_dir)
-            save_installed_packs_manifest(out_dir, selected_ids)
+            save_installed_packs_manifest(out_dir, sorted(selected_set))
             self._emit("done", (out_dir, result))
 
         except convert_ostim.ConversionCancelled:
@@ -4829,6 +5060,7 @@ class OStimLauncherApp:
                     self.status_var.set(str(msg))
                 elif kind == "done_asi_only":
                     asi_updated, _out_dir = payload  # type: ignore
+                    self._dirty_packs.clear()
                     self.progress_var.set(100.0)
                     msg = self.tr("status_asi_only_done" if asi_updated else "status_asi_only_current")
                     self.status_var.set(msg)
@@ -4839,6 +5071,7 @@ class OStimLauncherApp:
                     self._refresh_cache_button()
                 elif kind == "done":
                     out_dir, result = payload  # type: ignore
+                    self._dirty_packs.clear()
                     self.progress_var.set(100.0)
                     scenes = int(result.get("total_playable", 0))
                     sec = float(result.get("elapsed", 0.0))
