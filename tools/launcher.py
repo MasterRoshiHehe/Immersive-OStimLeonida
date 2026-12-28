@@ -1083,6 +1083,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "open_folder": "Открыть папку",
         "vh_found": "ViceHook.dll найден",
         "vise_found": "VISE + ViceHook.dll найден",
+        "vise_root_warn": "Указана корневая папка VISE — нужна подпапка plugins\\",
+        "mods_root_warn": "Указана корневая папка — нужна подпапка mods\\",
         "vh_missing": "ViceHook.dll / VISE не найден",
         "vh_download": "Скачать ViceHook ↗",
         "asi_install_cb": "Установить / обновить OStimGTA.asi",
@@ -1220,6 +1222,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "open_folder": "Open Folder",
         "vh_found": "ViceHook.dll found",
         "vise_found": "VISE + ViceHook.dll found",
+        "vise_root_warn": "VISE root folder selected — use plugins\\ subfolder",
+        "mods_root_warn": "Root folder selected — use mods\\ subfolder",
         "vh_missing": "ViceHook.dll / VISE not found",
         "vh_download": "Download ViceHook ↗",
         "asi_install_cb": "Install / update OStimGTA.asi",
@@ -1511,18 +1515,128 @@ def get_cache_root() -> str:
     return to_long_path(os.path.join(local_app, "OStimGTA_Installer", "cache"))
 
 
+def resolve_loader_subdir(path: str) -> Tuple[str, Optional[str]]:
+    """If the user selected a VISE or VODKA root folder instead of plugins\\ / mods\\,
+    return (resolved_subfolder, kind) where kind is 'vise_plugins' or 'vodka_mods'.
+    Otherwise return (normpath, None).
+    """
+    if not path:
+        return path, None
+    norm = os.path.normpath(path)
+    if not os.path.isdir(norm):
+        return norm, None
+    base_low = os.path.basename(norm).lower()
+    if base_low in ("plugins", "mods"):
+        return norm, None
+
+    # Case A: VISE root folder (contains vise_core.dll or vise.ini) -> always uses plugins\
+    has_vise_marker = (
+        os.path.isfile(os.path.join(norm, "vise_core.dll"))
+        or os.path.isfile(os.path.join(norm, "vise.ini"))
+    )
+    if has_vise_marker:
+        return os.path.join(norm, "plugins"), "vise_plugins"
+
+    # Case B: VODKA / runner root folder containing a mods\ subfolder
+    sub_mods = os.path.join(norm, "mods")
+    if os.path.isdir(sub_mods) and (
+        os.path.isfile(os.path.join(sub_mods, "ViceHook.dll"))
+        or os.path.isfile(os.path.join(sub_mods, ASI_NAME))
+        or os.path.isdir(os.path.join(sub_mods, "OStimGTA"))
+        or os.path.isfile(os.path.join(norm, "ViceHook.dll"))
+        or os.path.isfile(os.path.join(norm, "VODKA.exe"))
+    ):
+        return sub_mods, "vodka_mods"
+
+    return norm, None
+
+
+def get_settings_path() -> str:
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local_app, "OStimGTA_Installer", "settings.json")
+
+
+def load_last_mods_dir() -> str:
+    try:
+        with open(get_settings_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            saved = str(data.get("last_mods_dir") or "").strip()
+            if saved and os.path.isdir(saved):
+                return os.path.abspath(saved)
+    except Exception:
+        pass
+    return ""
+
+
+def save_last_mods_dir(mods_dir: str) -> None:
+    norm = os.path.abspath(mods_dir.strip()) if mods_dir and mods_dir.strip() else ""
+    if not norm or not os.path.isdir(norm):
+        return
+    path = get_settings_path()
+    try:
+        data: Dict[str, object] = {}
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        if data.get("last_mods_dir") == norm:
+            return
+        data["last_mods_dir"] = norm
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _is_active_loader_dir(path: str) -> bool:
+    """Return True if *path* is an actual ViceHook mods\\ or VISE plugins\\ directory."""
+    if not path or not os.path.isdir(path):
+        return False
+    if os.path.isfile(os.path.join(path, "ViceHook.dll")):
+        return True
+    parent = os.path.dirname(path)
+    if os.path.basename(path).lower() == "plugins" and parent and (
+        os.path.isfile(os.path.join(parent, "vise_core.dll"))
+        or os.path.isfile(os.path.join(parent, "vise.ini"))
+    ):
+        return True
+    return False
+
+
 def detect_default_mods_dir() -> str:
-    """Auto-detect VODKA / Larp / VIctory mods folder."""
+    """Auto-detect VODKA / Larp / VIctory / VISE mods folder.
+
+    Priority:
+      1. LARP_MODS_DIR environment variable (if set and exists)
+      2. Active ViceHook/VISE loader folder where the installer itself was placed
+      3. Last mods folder explicitly selected or installed to (settings.json)
+      4. Default %LOCALAPPDATA%\\VODKA\\mods
+      5. Nearby mods\\ folder next to the installer
+    """
     larp_env = os.environ.get("LARP_MODS_DIR", "").strip()
     if larp_env and os.path.isdir(larp_env):
         return os.path.abspath(larp_env)
+
+    app_dir = get_app_dir()
+    for base in (app_dir, os.path.dirname(app_dir)):
+        if _is_active_loader_dir(base):
+            return os.path.abspath(base)
+        resolved, kind = resolve_loader_subdir(base)
+        if kind is not None and os.path.isdir(resolved):
+            return os.path.abspath(resolved)
+
+    saved = load_last_mods_dir()
+    if saved:
+        return saved
 
     local_app = os.environ.get("LOCALAPPDATA", "")
     vodka_mods = os.path.join(local_app, "VODKA", "mods") if local_app else ""
     if vodka_mods and os.path.isdir(vodka_mods):
         return os.path.abspath(vodka_mods)
 
-    app_dir = get_app_dir()
     for base in (app_dir, os.path.dirname(app_dir)):
         cand = os.path.join(base, "mods")
         if os.path.isdir(cand):
@@ -3919,16 +4033,23 @@ class OStimLauncherApp:
     def _refresh_env_indicators(self) -> None:
         mods_dir = self.mods_dir_var.get().strip()
         parent_dir = os.path.dirname(mods_dir) if mods_dir else ""
+        _, root_redirect_kind = resolve_loader_subdir(mods_dir)
         vise_exists = bool(parent_dir) and (
             os.path.isfile(os.path.join(parent_dir, "vise_core.dll"))
-            or os.path.isfile(os.path.join(mods_dir, "vise_core.dll"))
+            or os.path.isfile(os.path.join(parent_dir, "vise.ini"))
         )
         vh_exists = bool(mods_dir) and (
             os.path.isfile(os.path.join(mods_dir, "ViceHook.dll"))
             or os.path.isfile(os.path.join(parent_dir, "ViceHook.dll"))
             or os.path.isfile(os.path.join(parent_dir, "compat", "ViceHook.dll"))
+            or vise_exists
         )
-        if vh_exists:
+        if root_redirect_kind is not None:
+            warn_key = "vise_root_warn" if root_redirect_kind == "vise_plugins" else "mods_root_warn"
+            self.lbl_vh_dot.configure(fg=COLOR_AMBER)
+            self.lbl_vh_text.configure(text=self.tr(warn_key), fg=COLOR_AMBER)
+            self.lbl_vh_link.pack_forget()
+        elif vh_exists:
             self.lbl_vh_dot.configure(fg=COLOR_GREEN)
             self.lbl_vh_text.configure(
                 text=self.tr("vise_found" if vise_exists else "vh_found"),
@@ -4007,7 +4128,10 @@ class OStimLauncherApp:
         initial = cur if os.path.isdir(cur) else os.path.expanduser("~")
         chosen = filedialog.askdirectory(title=self.tr("select_mods_title"), initialdir=initial)
         if chosen:
-            self.mods_dir_var.set(os.path.normpath(chosen))
+            resolved, _ = resolve_loader_subdir(chosen)
+            norm = os.path.normpath(resolved)
+            self.mods_dir_var.set(norm)
+            save_last_mods_dir(norm)
 
     def _open_support_dialog(self) -> None:
         win = tk.Toplevel(self.root, bg=BG_CARD)
@@ -4304,6 +4428,11 @@ class OStimLauncherApp:
         if not mods_dir:
             messagebox.showwarning(APP_TITLE, self.tr("err_no_mods_dir"))
             return
+        resolved_dir, redirect_kind = resolve_loader_subdir(mods_dir)
+        if redirect_kind is not None:
+            mods_dir = resolved_dir
+            self.mods_dir_var.set(mods_dir)
+        save_last_mods_dir(mods_dir)
 
         selected_ids = [p.pack_id for p in PACK_CATALOG
                         if self.pack_vars[p.pack_id].get() and (p.required or p.pack_id in self.imported)]
