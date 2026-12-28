@@ -668,6 +668,7 @@ private:
         albedoRes_.store(nullptr, std::memory_order_release);
         albedoLastLayout_ = kEnhLayUndefined;
         albedoLastSeq_    = 0;
+        albedoSizeForHdr_.store(0, std::memory_order_relaxed);
         albedoW_          = 0;
         albedoH_          = 0;
         hdrTrackCount_    = 0;
@@ -1301,8 +1302,13 @@ private:
                               UINT64& outHdrW, UINT& outHdrH, DXGI_FORMAT& outHdrFmt,
                               uint32_t& outExpectedEntryLayout, uint8_t& outSeamKind,
                               uint64_t& outRecordedRtSeq, bool& outHasHwEntryProof) {
-        const UINT64 swapW = swapChainW_.load(std::memory_order_relaxed);
-        const UINT   swapH = swapChainH_.load(std::memory_order_relaxed);
+        UINT64 swapW = swapChainW_.load(std::memory_order_relaxed);
+        UINT   swapH = swapChainH_.load(std::memory_order_relaxed);
+        if (swapW == 0 && swapH == 0) {
+            const UINT64 packed = albedoSizeForHdr_.load(std::memory_order_relaxed);
+            swapW = packed >> 32;
+            swapH = static_cast<UINT>(packed);
+        }
 
         struct ScoredCand {
             ID3D12Resource* res   = nullptr;
@@ -2729,20 +2735,48 @@ private:
         const float vpH = prep.vpH;
 
         std::lock_guard<std::mutex> glk(gpuMtx_);
+        if (deviceRemoved_) return false;
         ID3D12Device* qDev = nullptr;
         if (FAILED(queue->GetDevice(IID_PPV_ARGS(&qDev))) || !qDev) return false;
         const bool coreOk = ensureCoreGpuReadyLocked(qDev);
         qDev->Release();
-        if (!coreOk) return false;
+        if (!coreOk || !fence_) return false;
 
-        if (!psoHdr_ || psoHdrFormat_ != hdrFmt) {
+        const UINT64 completedFence = fence_->GetCompletedValue();
+        if (completedFence == UINT64_MAX) {
+            deviceRemoved_ = true;
+            char reason[160];
+            std::snprintf(reason, sizeof(reason),
+                          "OCumD3D12: device removed (0x%08X), stopping fluid renderer cleanly",
+                          static_cast<unsigned>(device_ ? device_->GetDeviceRemovedReason() : 0u));
+            log(reason);
+            return false;
+        }
+
+        const int sweatCount = std::clamp(static_cast<int>(std::lround(snap.sweatInfo[0])), 0, count);
+        const int cumCount   = count - sweatCount;
+        const bool needPsoHdr   = (!psoHdr_ || psoHdrFormat_ != hdrFmt);
+        const bool needPsoSweat = (sweatCount > 0 && vsSweatBlob_ && psSweatBlob_ &&
+                                   (!psoSweatHdr_ || psoSweatHdrFormat_ != hdrFmt));
+        const bool needHdrCopy  = (!hdrCopy_ || hdrCopyW_ != hdrW || hdrCopyH_ != hdrH || hdrCopyFmt_ != hdrFmt);
+        const bool replacingInFlight =
+            (needPsoHdr && psoHdr_ != nullptr) ||
+            (needPsoSweat && psoSweatHdr_ != nullptr) ||
+            (needHdrCopy && hdrCopy_ != nullptr);
+        if (replacingInFlight && fenceVal_ > 0 && completedFence < fenceVal_) {
+            fence_->SetEventOnCompletion(fenceVal_, fenceEvent_);
+            if (WaitForSingleObject(fenceEvent_, 50) != WAIT_OBJECT_0 ||
+                fence_->GetCompletedValue() < fenceVal_) {
+                return false;
+            }
+        }
+
+        if (needPsoHdr) {
             if (psoHdr_) { psoHdr_->Release(); psoHdr_ = nullptr; }
             if (!createPsoForFormatLocked(hdrFmt, true /*preserveAlpha*/, vsBlob_, psBlob_, psoHdr_)) return false;
             psoHdrFormat_ = hdrFmt;
         }
-        const int sweatCount = std::clamp(static_cast<int>(std::lround(snap.sweatInfo[0])), 0, count);
-        const int cumCount   = count - sweatCount;
-        if (sweatCount > 0 && vsSweatBlob_ && psSweatBlob_ && (!psoSweatHdr_ || psoSweatHdrFormat_ != hdrFmt)) {
+        if (needPsoSweat) {
             if (psoSweatHdr_) { psoSweatHdr_->Release(); psoSweatHdr_ = nullptr; }
             if (createPsoForFormatLocked(hdrFmt, true /*preserveAlpha*/, vsSweatBlob_, psSweatBlob_, psoSweatHdr_)) {
                 psoSweatHdrFormat_ = hdrFmt;
@@ -2981,7 +3015,11 @@ private:
             if (origExec_) origExec_(queue, 1, &list);
             else           queue->ExecuteCommandLists(1, &list);
             ++fenceVal_;
-            queue->Signal(fence_, fenceVal_);
+            if (FAILED(queue->Signal(fence_, fenceVal_))) {
+                deviceRemoved_ = true;
+                log("OCumD3D12: queue->Signal failed, stopping fluid renderer cleanly");
+                return false;
+            }
             ringFence_[slot] = fenceVal_;
             drawCalls_.fetch_add(1u, std::memory_order_relaxed);
             hdrDrawCalls_.fetch_add(1u, std::memory_order_relaxed);
@@ -3280,6 +3318,7 @@ private:
                         self.albedoRes_.store(pSrc, std::memory_order_release);
                         self.albedoW_ = srcD.Width;
                         self.albedoH_ = srcD.Height;
+                        self.albedoSizeForHdr_.store((srcD.Width << 32) | srcD.Height, std::memory_order_relaxed);
                         self.depthSpin_.unlock();
                         if (!self.loggedAlbedoOnce_.exchange(true, std::memory_order_acq_rel)) {
                             char msg[192];
@@ -3457,8 +3496,14 @@ private:
             self.enhCalls_.fetch_add(1u, std::memory_order_relaxed);
             ID3D12Resource* trackedSceneRT = self.lastTier1SceneRT_.load(std::memory_order_relaxed);
             ID3D12Resource* trackedAlb     = self.albedoRes_.load(std::memory_order_relaxed);
-            const UINT64 swapW = self.swapChainW_.load(std::memory_order_relaxed);
-            const UINT   swapH = self.swapChainH_.load(std::memory_order_relaxed);
+            UINT64 swapW = self.swapChainW_.load(std::memory_order_relaxed);
+            UINT   swapH = self.swapChainH_.load(std::memory_order_relaxed);
+            const bool useGBufferSize = (swapW == 0 && swapH == 0);
+            if (useGBufferSize) {
+                const UINT64 packed = self.albedoSizeForHdr_.load(std::memory_order_relaxed);
+                swapW = packed >> 32;
+                swapH = static_cast<UINT>(packed);
+            }
 
             for (UINT32 g = 0; g < numGroups; ++g) {
                 if (groups[g].Type != 1u || !groups[g].pTextureBarriers) continue; // 1 = TEXTURE
@@ -3491,6 +3536,7 @@ private:
                         if (d.Width == d.Height || d.Width < 320 || d.Height < 180) continue;
 
                         if (isHdrLay && swapW > 0 && swapH > 0 &&
+                            (!useGBufferSize || (d.Width == swapW && d.Height == swapH)) &&
                             d.Width >= (swapW / 3u) && d.Width <= (swapW * 2u) &&
                             d.Height >= (swapH / 3u) && d.Height <= (swapH * 2u) &&
                             d.MipLevels == 1 && d.DepthOrArraySize == 1 &&
@@ -3499,7 +3545,7 @@ private:
                             const auto aspDiff = std::llabs(static_cast<long long>(d.Width * swapH) -
                                                             static_cast<long long>(swapW * d.Height));
                             if (aspDiff <= static_cast<long long>(swapW * 24u)) {
-                                const bool isFullSwap =
+                                const bool isFullSwap = !useGBufferSize &&
                                     (std::llabs(static_cast<long long>(d.Width)  - static_cast<long long>(swapW)) <= 32 &&
                                      std::llabs(static_cast<long long>(d.Height) - static_cast<long long>(swapH)) <= 32);
                                 self.recordClHdrTouch(cl, tb.pResource, d.Width, d.Height, d.Format,
@@ -3818,10 +3864,12 @@ private:
     uint32_t                     recentHdrHead_   = 0;
 
     std::atomic<ID3D12Resource*> albedoRes_{nullptr};
+    std::atomic<UINT64>          albedoSizeForHdr_{0};
     UINT64                       albedoW_          = 0;
     UINT                         albedoH_          = 0;
     uint32_t                     albedoLastLayout_ = kEnhLayUndefined;
     uint64_t                     albedoLastSeq_    = 0;
+    bool                         deviceRemoved_    = false;
 
     SpinLock                     clSpin_;
     ID3D12CommandList*           clKeys_[kMaxClTrack]{};

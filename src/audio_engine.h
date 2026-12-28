@@ -1034,10 +1034,19 @@ private:
 
     static std::wstring utf8ToWide(const std::string& s) {
         if (s.empty()) return {};
-        const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-        if (needed <= 0) return {};
+        // Try strict UTF-8 first; fall back to CP_ACP for localized Windows
+        // ANSI paths (e.g. Cyrillic folders returned by GetModuleFileNameA).
+        UINT  cp     = CP_UTF8;
+        DWORD flags  = MB_ERR_INVALID_CHARS;
+        int   needed = MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), nullptr, 0);
+        if (needed <= 0) {
+            cp     = CP_ACP;
+            flags  = 0;
+            needed = MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), nullptr, 0);
+            if (needed <= 0) return {};
+        }
         std::wstring out(static_cast<size_t>(needed), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+        MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), out.data(), needed);
         return out;
     }
 
