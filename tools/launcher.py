@@ -24,6 +24,7 @@ import glob
 import hashlib
 import json
 import locale
+import math
 import multiprocessing
 import os
 import queue
@@ -41,7 +42,18 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
+
+try:
+    import numpy as _np  # type: ignore
+    from PIL import Image as _PilImage, ImageDraw as _PilImageDraw, ImageTk as _PilImageTk  # type: ignore
+    _HAS_ANIM_PIL = True
+except Exception:
+    _np = None  # type: ignore
+    _PilImage = None  # type: ignore
+    _PilImageDraw = None  # type: ignore
+    _PilImageTk = None  # type: ignore
+    _HAS_ANIM_PIL = False
 
 try:
     import requests  # type: ignore
@@ -2019,6 +2031,486 @@ class ToolTip:
 
 
 # ---------------------------------------------------------------------------
+# Animated Support Button (Iridescent Shimmer + Lub-Dub Beating Heart)
+# ---------------------------------------------------------------------------
+
+def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+    s = hex_color.lstrip("#")
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
+def _rgb_to_hex(r: float, g: float, b: float) -> str:
+    ri = max(0, min(255, int(round(r))))
+    gi = max(0, min(255, int(round(g))))
+    bi = max(0, min(255, int(round(b))))
+    return f"#{ri:02X}{gi:02X}{bi:02X}"
+
+
+class AnimatedSupportButton(tk.Canvas):
+    """Custom tkinter button with an iridescent shimmering gradient/border
+    and an independently beating (lub-dub) antialiased heart icon."""
+
+    _HEART_SRC_SIZE = 96
+    _HEART_RGBA_CACHE: Optional[object] = None
+    _HEART_ARR_CACHE: Optional[object] = None
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str = "",
+        command: Optional[Callable[[], None]] = None,
+        bg_outer: str = BG_MAIN,
+        height: int = 30,
+    ) -> None:
+        self._bg_outer = bg_outer
+        self._bg_outer_rgb = _hex_to_rgb(bg_outer)
+        self._command = command
+        self._label_text = self._strip_heart(text)
+        self._font = tkfont.Font(family="Segoe UI", size=9, weight="bold")
+        self._btn_h = max(28, height)
+        self._btn_w = self._calc_width(self._label_text)
+
+        super().__init__(
+            parent,
+            width=self._btn_w,
+            height=self._btn_h,
+            bg=bg_outer,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+
+        self._hovered = False
+        self._pressed = False
+        self._hover_f = 0.0
+        self._alive = True
+        self._after_id: Optional[str] = None
+        self._t0 = time.perf_counter()
+        self._heart_phase = 0.0
+        self._last_tick = self._t0
+
+        self._photo: Optional[object] = None
+        self._img_item: Optional[int] = None
+        self._text_item: Optional[int] = None
+        self._fallback_rect: Optional[int] = None
+        self._fallback_heart: Optional[int] = None
+        self._geo_cache: Optional[Dict[str, object]] = None
+
+        self._init_canvas_items()
+
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<ButtonPress-1>", self._on_press, add="+")
+        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+        self._schedule_tick(16)
+
+    @staticmethod
+    def _strip_heart(text: str) -> str:
+        s = (text or "").strip()
+        while s and s[0] in ("♥", "❤", "♡", "💕", "💖"):
+            s = s[1:].lstrip()
+        return s
+
+    def _calc_width(self, label: str) -> int:
+        tw = self._font.measure(label) if label else 60
+        # Left pad (10) + heart slot (18) + gap (6) + text + right pad (14)
+        return max(96, 10 + 18 + 6 + tw + 14)
+
+    @classmethod
+    def _get_heart_rgba(cls):
+        if cls._HEART_RGBA_CACHE is not None:
+            return cls._HEART_RGBA_CACHE
+        sz = cls._HEART_SRC_SIZE
+        # Render supersampled parametric heart mask
+        img = _PilImage.new("L", (sz, sz), 0)
+        draw = _PilImageDraw.Draw(img)
+        pts = []
+        n = 96
+        for i in range(n):
+            u = (2.0 * math.pi * i) / n
+            hx = 16.0 * (math.sin(u) ** 3)
+            hy = -(
+                13.0 * math.cos(u)
+                - 5.0 * math.cos(2.0 * u)
+                - 2.0 * math.cos(3.0 * u)
+                - math.cos(4.0 * u)
+            )
+            # Map parametric range (~[-16..16], [-17..13]) cleanly into [6..sz-6]
+            px = sz * 0.5 + hx * (sz * 0.0265)
+            py = sz * 0.48 + hy * (sz * 0.0265)
+            pts.append((px, py))
+        draw.polygon(pts, fill=255)
+
+        alpha = _np.asarray(img, dtype=_np.float32) / 255.0
+        yy, xx = _np.mgrid[0:sz, 0:sz].astype(_np.float32)
+        nx = (xx / sz) * 2.0 - 1.0
+        ny = (yy / sz) * 2.0 - 1.0
+
+        # Smooth glossy rose-crimson vertical/diagonal gradient on heart
+        grad = _np.clip(0.5 + 0.35 * ny + 0.25 * nx, 0.0, 1.0)
+        r = 255.0 * (1.0 - grad) + 225.0 * grad
+        g = 112.0 * (1.0 - grad) + 34.0 * grad
+        b = 182.0 * (1.0 - grad) + 112.0 * grad
+
+        # Soft specular glint on upper-left lobe
+        glint = _np.exp(-(((nx + 0.34) / 0.28) ** 2 + ((ny + 0.28) / 0.22) ** 2))
+        r = _np.clip(r + 85.0 * glint, 0.0, 255.0)
+        g = _np.clip(g + 125.0 * glint, 0.0, 255.0)
+        b = _np.clip(b + 100.0 * glint, 0.0, 255.0)
+
+        rgba = _np.zeros((sz, sz, 4), dtype=_np.uint8)
+        rgba[..., 0] = r.astype(_np.uint8)
+        rgba[..., 1] = g.astype(_np.uint8)
+        rgba[..., 2] = b.astype(_np.uint8)
+        rgba[..., 3] = (alpha * 255.0).astype(_np.uint8)
+        pil_img = _PilImage.fromarray(rgba, mode="RGBA")
+        # Gentle mip-level pre-filter so bilinear minification to ~14-18px is silky-smooth
+        try:
+            from PIL import ImageFilter as _PilImageFilter  # type: ignore
+            pil_img = pil_img.filter(_PilImageFilter.GaussianBlur(radius=1.6))
+        except Exception:
+            pass
+        cls._HEART_RGBA_CACHE = pil_img
+        arr = _np.asarray(pil_img, dtype=_np.float32)
+        arr[..., 3] /= 255.0
+        cls._HEART_ARR_CACHE = arr
+        return cls._HEART_RGBA_CACHE
+
+    @classmethod
+    def _get_heart_arr(cls):
+        if cls._HEART_ARR_CACHE is None:
+            cls._get_heart_rgba()
+        return cls._HEART_ARR_CACHE
+
+    def _build_geometry_cache(self) -> Dict[str, object]:
+        w, h = self._btn_w, self._btn_h
+        yy, xx = _np.mgrid[0:h, 0:w].astype(_np.float32)
+        cx_btn = (w - 1) * 0.5
+        cy_btn = (h - 1) * 0.5
+        radius = min(8.5, h * 0.32)
+        half_w = cx_btn - 0.75 - radius
+        half_h = cy_btn - 0.75 - radius
+
+        qx = _np.abs(xx - cx_btn) - half_w
+        qy = _np.abs(yy - cy_btn) - half_h
+        outside = _np.sqrt(_np.maximum(qx, 0.0) ** 2 + _np.maximum(qy, 0.0) ** 2)
+        inside = _np.minimum(_np.maximum(qx, qy), 0.0)
+        sdf = outside + inside - radius  # < 0 inside, 0 on edge, > 0 outside
+
+        # Smooth antialiased masks
+        outer_alpha = _np.clip(0.5 - sdf, 0.0, 1.0)
+        border_w = 1.35
+        inner_alpha = _np.clip(0.5 - (sdf + border_w), 0.0, 1.0)
+        border_alpha = _np.clip(outer_alpha - inner_alpha, 0.0, 1.0)
+
+        xn = xx / max(1.0, float(w - 1))
+        yn = yy / max(1.0, float(h - 1))
+
+        # Diagonal shimmer coordinate & top-glass sheen
+        diag = xn - 0.36 * yn
+        wave_coord = xn * 1.15 + yn * 0.45
+        top_sheen = _np.clip(1.0 - yn * 2.1, 0.0, 1.0) ** 2
+
+        # Perimeter angle for border iridescence
+        perim_phase = (xn * 0.85 + yn * 0.55)
+
+        # Heart center & wide, soft radial glow field + fixed sub-pixel patch grid
+        hx = 18.0
+        hy = h * 0.5 + 0.5
+        h_dist2 = ((xx - hx) / 18.5) ** 2 + ((yy - hy) / 14.5) ** 2
+        heart_glow_base = _np.exp(-h_dist2)
+
+        patch_r = 13
+        dx0 = max(0, int(math.floor(hx)) - patch_r)
+        dy0 = max(0, int(math.floor(hy)) - patch_r)
+        dx1 = min(w, int(math.ceil(hx)) + patch_r + 1)
+        dy1 = min(h, int(math.ceil(hy)) + patch_r + 1)
+        patch_dx = xx[dy0:dy1, dx0:dx1] - hx
+        patch_dy = yy[dy0:dy1, dx0:dx1] - hy
+
+        bg_rgb = _np.array(self._bg_outer_rgb, dtype=_np.float32).reshape(1, 1, 3)
+
+        return {
+            "w": w,
+            "h": h,
+            "outer_alpha": outer_alpha[..., None],
+            "inner_alpha": inner_alpha[..., None],
+            "border_alpha": border_alpha[..., None],
+            "diag": diag,
+            "wave_coord": wave_coord,
+            "top_sheen": top_sheen[..., None],
+            "perim_phase": perim_phase,
+            "heart_glow_base": heart_glow_base[..., None],
+            "hx": hx,
+            "hy": hy,
+            "patch_box": (dx0, dy0, dx1, dy1),
+            "patch_dx": patch_dx,
+            "patch_dy": patch_dy,
+            "bg_rgb": bg_rgb,
+        }
+
+    def _init_canvas_items(self) -> None:
+        self.delete("all")
+        w, h = self._btn_w, self._btn_h
+        if _HAS_ANIM_PIL:
+            self._geo_cache = self._build_geometry_cache()
+            blank = _PilImage.new("RGB", (w, h), self._bg_outer_rgb)
+            self._photo = _PilImageTk.PhotoImage(blank)
+            self._img_item = self.create_image(0, 0, anchor="nw", image=self._photo)
+            self._text_item = self.create_text(
+                33,
+                h // 2,
+                text=self._label_text,
+                anchor="w",
+                fill="#FFD6EC",
+                font=self._font,
+            )
+        else:
+            self._fallback_rect = self.create_rectangle(
+                1, 1, w - 1, h - 1, fill="#2A1826", outline="#B03B75", width=1
+            )
+            self._fallback_heart = self.create_text(
+                16, h // 2, text="♥", anchor="center", fill="#FF5CA8", font=("Segoe UI", 10, "bold")
+            )
+            self._text_item = self.create_text(
+                31, h // 2, text=self._label_text, anchor="w", fill="#FFD6EC", font=self._font
+            )
+
+    def set_text(self, text: str) -> None:
+        clean = self._strip_heart(text)
+        if clean == self._label_text and self._text_item is not None:
+            return
+        self._label_text = clean
+        new_w = self._calc_width(clean)
+        if new_w != self._btn_w:
+            self._btn_w = new_w
+            super().configure(width=self._btn_w, height=self._btn_h)
+            self._init_canvas_items()
+        elif self._text_item is not None:
+            self.itemconfigure(self._text_item, text=self._label_text)
+
+    def configure(self, cnf=None, **kw):  # type: ignore[override]
+        if "text" in kw:
+            txt = kw.pop("text")
+            self.set_text(str(txt))
+        if kw or cnf is not None:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure
+
+    def _on_enter(self, _event=None) -> None:
+        self._hovered = True
+
+    def _on_leave(self, _event=None) -> None:
+        self._hovered = False
+        self._pressed = False
+
+    def _on_press(self, _event=None) -> None:
+        self._pressed = True
+
+    def _on_release(self, event=None) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        if not was_pressed or self._command is None:
+            return
+        if event is not None:
+            if not (0 <= event.x <= self._btn_w and 0 <= event.y <= self._btn_h):
+                return
+        self._command()
+
+    def _on_destroy(self, _event=None) -> None:
+        self._alive = False
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _schedule_tick(self, delay_ms: int = 33) -> None:
+        if not self._alive:
+            return
+        self._after_id = self.after(delay_ms, self._tick)
+
+    @staticmethod
+    def _heartbeat_curve(phase: float) -> float:
+        """Slow, soft, distinct double-beat (lub-dub) curve in [0, 1] -> [0, 1]."""
+        p1 = math.exp(-((phase - 0.14) / 0.056) ** 2)
+        p2 = 0.64 * math.exp(-((phase - 0.34) / 0.068) ** 2)
+        return min(1.0, p1 + p2)
+
+    def _tick(self) -> None:
+        self._after_id = None
+        if not self._alive:
+            return
+        try:
+            if not self.winfo_exists():
+                self._alive = False
+                return
+            if not self.winfo_viewable():
+                self._schedule_tick(150)
+                return
+        except Exception:
+            self._alive = False
+            return
+
+        now = time.perf_counter()
+        dt = min(0.1, max(0.001, now - self._last_tick))
+        self._last_tick = now
+        elapsed = now - self._t0
+
+        # Smooth hover easing
+        target_hover = 1.0 if self._hovered else 0.0
+        self._hover_f += (target_hover - self._hover_f) * min(1.0, dt * 11.0)
+
+        # Heartbeat phase advances slowly and smoothly (gently livelier on hover)
+        hb_rate = (1.0 / 2.25) + 0.14 * self._hover_f
+        self._heart_phase = (self._heart_phase + dt * hb_rate) % 1.0
+        beat = self._heartbeat_curve(self._heart_phase)
+
+        if _HAS_ANIM_PIL and self._geo_cache is not None and self._photo is not None:
+            self._render_pil_frame(elapsed, beat)
+        else:
+            self._render_fallback_frame(elapsed, beat)
+
+        self._schedule_tick(16)
+
+    def _render_pil_frame(self, elapsed: float, beat: float) -> None:
+        g = self._geo_cache
+        assert g is not None
+        w: int = g["w"]  # type: ignore[assignment]
+        h: int = g["h"]  # type: ignore[assignment]
+        outer_alpha = g["outer_alpha"]
+        inner_alpha = g["inner_alpha"]
+        border_alpha = g["border_alpha"]
+        diag = g["diag"]
+        wave_coord = g["wave_coord"]
+        top_sheen = g["top_sheen"]
+        perim_phase = g["perim_phase"]
+        heart_glow_base = g["heart_glow_base"]
+        bg_rgb = g["bg_rgb"]
+
+        hf = self._hover_f
+        press_dim = 0.86 if self._pressed else 1.0
+
+        # 1. Slow, continuous viscous iridescent velvet-magenta background gradient
+        ang = wave_coord * 1.45 - elapsed * 0.34
+        w1 = 0.5 + 0.5 * _np.sin(ang)
+        w2 = 0.5 + 0.5 * _np.sin(ang * 0.65 + 1.9)
+
+        # Base dark berry-rose <-> rich magenta <-> royal orchid-violet
+        base_r = 46.0 + 38.0 * w1 + 14.0 * w2 + 32.0 * hf
+        base_g = 17.0 + 11.0 * w1 + 9.0 * w2 + 15.0 * hf
+        base_b = 44.0 + 22.0 * w1 + 32.0 * w2 + 26.0 * hf
+        fill_rgb = _np.stack([base_r, base_g, base_b], axis=-1)
+
+        # Subtle glossy top highlight
+        fill_rgb = fill_rgb + top_sheen * (14.0 + 10.0 * hf)
+
+        # 2. Steady, wide, diffused liquid shimmer wave (constant velocity, never stalls)
+        sweep_period = 7.2
+        u = (elapsed % sweep_period) / sweep_period
+        pos = -0.95 + u * 2.90  # travels smoothly from well off-left to well off-right
+        dist = diag - pos
+        broad = _np.exp(-((dist / 0.38) ** 2))
+        soft_core = _np.exp(-((dist / 0.22) ** 2))
+        shimmer_strength = 0.58 + 0.24 * hf
+        fill_rgb[..., 0] += (broad * 52.0 + soft_core * 46.0) * shimmer_strength
+        fill_rgb[..., 1] += (broad * 24.0 + soft_core * 34.0) * shimmer_strength
+        fill_rgb[..., 2] += (broad * 54.0 + soft_core * 52.0) * shimmer_strength
+
+        # 3. Warm pulsing radial glow behind the beating heart
+        glow_amp = 0.28 + 0.62 * beat + 0.18 * hf
+        fill_rgb[..., 0] += heart_glow_base[..., 0] * (88.0 * glow_amp)
+        fill_rgb[..., 1] += heart_glow_base[..., 0] * (20.0 * glow_amp)
+        fill_rgb[..., 2] += heart_glow_base[..., 0] * (56.0 * glow_amp)
+
+        fill_rgb = _np.clip(fill_rgb * press_dim, 0.0, 255.0)
+
+        # 4. Slow, continuous broad iridescent animated border
+        b_ang = perim_phase * 2.3 - elapsed * 0.52
+        b_w1 = 0.5 + 0.5 * _np.sin(b_ang)
+        b_w2 = 0.5 + 0.5 * _np.cos(b_ang * 0.7 + 1.1)
+        br = 192.0 + 58.0 * b_w1 + 25.0 * hf + 26.0 * beat
+        bg_c = 52.0 + 74.0 * b_w2 + 28.0 * hf + 16.0 * beat
+        bb = 132.0 + 92.0 * (1.0 - b_w1 * 0.5) + 25.0 * hf
+        border_rgb = _np.stack([br, bg_c, bb], axis=-1) + soft_core[..., None] * 48.0
+        border_rgb = _np.clip(border_rgb * press_dim, 0.0, 255.0)
+
+        # Composite interior + border onto outer window background
+        comp = bg_rgb * (1.0 - outer_alpha) + fill_rgb * inner_alpha + border_rgb * border_alpha
+        comp = _np.clip(comp, 0.0, 255.0)
+
+        # 5. Composite sub-pixel continuously-scaled beating heart (no integer size stepping)
+        heart_arr = self._get_heart_arr()
+        src_sz = self._HEART_SRC_SIZE
+        scale = 1.0 + 0.28 * beat + 0.06 * hf - (0.05 if self._pressed else 0.0)
+        base_size = 13.8
+        inv_sz = (src_sz - 1) / (base_size * scale)
+        half_src = (src_sz - 1) * 0.5
+
+        dx0, dy0, dx1, dy1 = g["patch_box"]  # type: ignore[misc]
+        u = g["patch_dx"] * inv_sz + half_src
+        v = g["patch_dy"] * inv_sz + half_src
+
+        valid = (u >= 0.0) & (u <= src_sz - 1.001) & (v >= 0.0) & (v <= src_sz - 1.001)
+        uc = _np.clip(u, 0.0, src_sz - 1.001)
+        vc = _np.clip(v, 0.0, src_sz - 1.001)
+        x0i = uc.astype(_np.int32)
+        y0i = vc.astype(_np.int32)
+        fx = (uc - x0i)[..., None]
+        fy = (vc - y0i)[..., None]
+
+        c00 = heart_arr[y0i, x0i]
+        c10 = heart_arr[y0i, x0i + 1]
+        c01 = heart_arr[y0i + 1, x0i]
+        c11 = heart_arr[y0i + 1, x0i + 1]
+        sampled = (
+            c00 * ((1.0 - fx) * (1.0 - fy))
+            + c10 * (fx * (1.0 - fy))
+            + c01 * ((1.0 - fx) * fy)
+            + c11 * (fx * fy)
+        )
+
+        # Brighten heart smoothly on beat & hover
+        boost = 1.0 + 0.16 * beat + 0.10 * hf
+        h_rgb = _np.clip(sampled[..., :3] * boost + (18.0 * beat), 0.0, 255.0)
+        h_a = sampled[..., 3:4] * valid[..., None]
+
+        comp[dy0:dy1, dx0:dx1] = (
+            comp[dy0:dy1, dx0:dx1] * (1.0 - h_a)
+            + h_rgb * h_a
+        )
+
+        frame_img = _PilImage.fromarray(comp.astype(_np.uint8), mode="RGB")
+        self._photo.paste(frame_img)
+
+        # Subtle text brightness sync with hover & beat
+        if self._text_item is not None:
+            tr = 255.0
+            tg = 212.0 + 43.0 * hf + 14.0 * beat
+            tb = 236.0 + 19.0 * hf + 10.0 * beat
+            self.itemconfigure(self._text_item, fill=_rgb_to_hex(tr, tg, tb))
+
+    def _render_fallback_frame(self, elapsed: float, beat: float) -> None:
+        w = 0.5 + 0.5 * math.sin(elapsed * 2.2)
+        hf = self._hover_f
+        bg = _rgb_to_hex(44 + 28 * w + 30 * hf, 20 + 10 * w + 14 * hf, 42 + 24 * (1 - w) + 22 * hf)
+        bd = _rgb_to_hex(175 + 75 * w, 55 + 65 * (1 - w), 130 + 75 * w)
+        if self._fallback_rect is not None:
+            self.itemconfigure(self._fallback_rect, fill=bg, outline=bd)
+        if self._fallback_heart is not None:
+            fsize = 10 + int(round(3.0 * beat))
+            hcol = _rgb_to_hex(255, 85 + 75 * beat, 165 + 50 * beat)
+            self.itemconfigure(self._fallback_heart, font=("Segoe UI", fsize, "bold"), fill=hcol)
+        if self._text_item is not None:
+            self.itemconfigure(self._text_item, fill="#FFFFFF" if self._hovered else "#FFD6EC")
+
+
+# ---------------------------------------------------------------------------
 # Main GUI Application
 # ---------------------------------------------------------------------------
 
@@ -2219,25 +2711,14 @@ class OStimLauncherApp:
         hdr_right = tk.Frame(hdr, bg=BG_MAIN)
         hdr_right.pack(side="right", anchor="n", pady=4)
 
-        self.btn_support = tk.Button(
+        self.btn_support = AnimatedSupportButton(
             hdr_right,
             text="",
             command=self._open_support_dialog,
-            bg="#2A1826",
-            fg="#FF73B9",
-            activebackground="#3F2138",
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground="#7A2952",
-            cursor="hand2",
-            font=("Segoe UI", 9, "bold"),
-            padx=11,
-            pady=4,
+            bg_outer=BG_MAIN,
+            height=30,
         )
-        self.btn_support.bind("<Enter>", lambda _e: self.btn_support.configure(bg="#3F2138", fg="#FFFFFF"))
-        self.btn_support.bind("<Leave>", lambda _e: self.btn_support.configure(bg="#2A1826", fg="#FF73B9"))
+        ToolTip(self.btn_support, lambda: self.tr("tip_support"))
         self.btn_support.pack(side="left", padx=(0, 8))
 
         self.btn_lang = self._make_btn(hdr_right, "EN", self._toggle_lang, small=True)
