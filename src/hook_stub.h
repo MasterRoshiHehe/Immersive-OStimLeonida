@@ -1258,6 +1258,7 @@ inline bool shouldBlockKeyDirect(int vk) {
         case VK_OEM_COMMA:
         case VK_OEM_PERIOD:
         case VK_END:
+        case 'M':
             return true;
         default:
             break;
@@ -2308,7 +2309,7 @@ inline bool shouldBlockKey(int vk) {
         switch (vk) {
         case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
         case VK_RETURN: case VK_SPACE: case VK_BACK: case VK_ESCAPE:
-        case VK_OEM_COMMA: case VK_OEM_PERIOD: case VK_END:
+        case VK_OEM_COMMA: case VK_OEM_PERIOD: case VK_END: case 'M':
             return true;
         default: break;
         }

@@ -24,10 +24,14 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if !defined(OSTIM_PENGVIN)
+#include <tlhelp32.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cwctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -6229,6 +6233,51 @@ static void scriptMainImpl() {
     publishUiViewState();
     extapi_engine::onLoaded();
 
+#if !defined(OSTIM_PENGVIN)
+    bool dupModuleWarned = false;
+    auto checkDuplicateOStimModules = [&dupModuleWarned]() {
+        if (dupModuleWarned) return;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+        if (snap == INVALID_HANDLE_VALUE) return;
+        MODULEENTRY32W me{};
+        me.dwSize = sizeof(me);
+        auto wideToUtf8 = [](const wchar_t* ws) -> std::string {
+            if (!ws || !*ws) return {};
+            const int need = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+            if (need <= 1) return {};
+            std::string out(static_cast<size_t>(need - 1), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), need, nullptr, nullptr);
+            return out;
+        };
+        std::string selfPath, dupPath;
+        if (Module32FirstW(snap, &me)) {
+            do {
+                if (me.hModule == g_module) {
+                    selfPath = wideToUtf8(me.szExePath);
+                    continue;
+                }
+                std::wstring nm = me.szModule;
+                for (wchar_t& ch : nm) ch = static_cast<wchar_t>(std::towlower(ch));
+                if (nm.rfind(L"ostimgta", 0) == 0 && nm.size() >= 4 &&
+                    nm.compare(nm.size() - 4, 4, L".asi") == 0) {
+                    dupPath = wideToUtf8(me.szExePath);
+                    break;
+                }
+            } while (Module32NextW(snap, &me));
+        }
+        CloseHandle(snap);
+        if (!dupPath.empty()) {
+            dupModuleWarned = true;
+            logf("WARNING: Duplicate OStimGTA.asi loaded in this process! Active='%s', Duplicate='%s' "
+                 "-- delete the extra copy (check both mods\\ and plugins\\) to prevent camera glitches, double scenes & stutter!",
+                 selfPath.c_str(), dupPath.c_str());
+            showNotification("OStimGTA: Duplicate OStimGTA.asi detected (mods/ + plugins/)! Delete the old copy.");
+        }
+    };
+    const ULONGLONG dupRecheckAtMs = GetTickCount64() + 4000ULL;
+    checkDuplicateOStimModules();
+#endif
+
     double    lastTickSec    = skel::math::qpcSeconds();
     ULONGLONG lastNpcScanMs  = 0;
     ULONGLONG lastUiPushMs   = 0;
@@ -6242,6 +6291,12 @@ static void scriptMainImpl() {
         const float     dtSec  = std::clamp(static_cast<float>(nowSec - lastTickSec), 0.0005f, 0.10f);
         lastTickSec = nowSec;
         const ULONGLONG nowMs  = GetTickCount64();
+#if !defined(OSTIM_PENGVIN)
+        if (!dupModuleWarned && nowMs >= dupRecheckAtMs) {
+            checkDuplicateOStimModules();
+            dupModuleWarned = true;
+        }
+#endif
 
         // ---- 0. On-demand GTA VI language refresh when menu opens (zero background polling) ----
         if (g_needLangRefresh.exchange(false, std::memory_order_acq_rel)) {
@@ -7052,15 +7107,31 @@ extern "C" void ostim_pengvin_detach(void* modHandle, bool processTerminating) {
     }
 }
 #else
+static HANDLE g_instanceMutex    = nullptr;
+static bool   g_duplicateAborted = false;
+
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
+        wchar_t mtxName[64] = {};
+        std::swprintf(mtxName, 64, L"Local\\OStimGTA_Instance_%lu", GetCurrentProcessId());
+        HANDLE hMtx = CreateMutexW(nullptr, FALSE, mtxName);
+        if (hMtx && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(hMtx);
+            g_duplicateAborted = true;
+            return TRUE;
+        }
+        g_instanceMutex    = hMtx;
+        g_duplicateAborted = false;
         g_module = hModule;
         g_stopping.store(false, std::memory_order_relaxed);
         scriptRegister(hModule, scriptMain);
         scriptRegister(hModule, uiScriptMain);
         keyboardHandlerRegister(onKey);
     } else if (reason == DLL_PROCESS_DETACH) {
+        if (g_duplicateAborted) {
+            return TRUE;
+        }
         const bool processTerminating = (lpReserved != nullptr);
         g_stopping.store(true, std::memory_order_release);
         if (!processTerminating) ostim::extapi::hub().shutdown();
@@ -7087,6 +7158,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
         if (!processTerminating) {
             keyboardHandlerUnregister(onKey);
             scriptUnregister(hModule);
+        }
+        if (g_instanceMutex) {
+            CloseHandle(g_instanceMutex);
+            g_instanceMutex = nullptr;
         }
     }
     return TRUE;
