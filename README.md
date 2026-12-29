@@ -85,6 +85,27 @@ The first two leave body and hair movement to Immersive Bodies and the game. The
 **Build:** `immersive/patch/build.sh` builds `OStimGTA.asi` from that branch with clang-cl and the Windows SDK. `immersive/plugin/build.sh` builds the
 plugin with MinGW and VISE's headers. The paths in both are those of the machine they were made on. The tests ran under Wine.
 
+## Works together with
+
+- **[Open RaceMenu Port](https://github.com/MasterRoshiHehe/Open-RaceMenu-Port)**: OStim's menu opens in RaceMenu's layout. Without it OStim shows its own window.
+- **[Immersive Mod Wheel](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel)**: OStim mode starts from the MODS tab, and the wheel then shows people, positions and clothes.
+- **[Immersive Needs](https://github.com/MasterRoshiHehe/Immersive-Needs)**: OStim's bars line up below the ones for hunger and thirst. Optional.
+
+## My other Leonida mods
+
+- [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies): CBBE bodies with physics, soft breasts, muscles that grow and body presets
+- [Immersive Clothing](https://github.com/MasterRoshiHehe/Immersive-Clothing): keeps clothes out of her body and out of each other
+- [Open RaceMenu Port](https://github.com/MasterRoshiHehe/Open-RaceMenu-Port): a character editor and outfit menu
+- [More Outfit Slots](https://github.com/MasterRoshiHehe/More-Outfit-Slots): more places to save outfits, on the phone
+- [Immersive Keep Outfit](https://github.com/MasterRoshiHehe/Immersive-Keep-Outfit): she keeps her outfit after loading and after missions
+- [Immersive Hair Growth](https://github.com/MasterRoshiHehe/Immersive-Hair-Growth): hair that grows with time
+- [Immersive Gym Training](https://github.com/MasterRoshiHehe/Immersive-Gym-Training): each exercise trains its own muscles
+- [Immersive Needs](https://github.com/MasterRoshiHehe/Immersive-Needs): hunger and thirst
+- [Immersive Showers](https://github.com/MasterRoshiHehe/Immersive-Showers): a free camera in the shower, and a towel afterwards
+- [Immersive Shop Hours](https://github.com/MasterRoshiHehe/Immersive-Shop-Hours): shops close at night
+- [Immersive Mod Wheel](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel): a MODS tab in the game's own wheel
+- [Immersive Skate](https://github.com/MasterRoshiHehe/Immersive-Skate): Skate 3 skateboarding, with the board as a weapon too
+
 ## Credits
 
 - **charleskleinman**: [OStimGTA](https://github.com/charleskleinman/OStimGTA) (GPL-3.0), the mod this is a changed version of. It has its own page, languages and support links. The OStim
