@@ -29,3 +29,8 @@ tools/ocum_testbench/
 install_mod.ps1
 set_redress.ps1
 RESEARCH_NOTES.md
+
+# Immersive OStim: the prebuilt plugins of a release
+!/release/
+!/release/plugins/*.asi
+graphify-out/
