@@ -165,6 +165,16 @@ Menu navigation: Arrow keys, `Enter` — confirm, `Backspace` / `Esc` — back /
 
 ---
 
+## External Integration API (Mod Compatibility Layer)
+
+OStimGTA ships a header-only, versioned **C ABI (`sdk/ostim_external_api.h`)** designed as an open integration standard for third-party GTA VI mods (**VISF**, **Intimacy**, **Adult Enterprise**, romance/crime/economy plugins, and companion bridges):
+
+- Zero link-time dependency (`GetProcAddress(GetModuleHandleW(L"OStimGTA.asi"), "OStimGTA_GetExternalApi")` on Windows / `dlsym` on Linux PengVIn).
+- Runtime capability negotiation (`GetCapabilities()`), scene catalog & live state queries, async event subscriptions (`scene.*`, `actor.*`, `environment.*`), and explicit **furniture & positioning anchor overrides** (`OSTIM_CAP_SCENE_ANCHOR` — world coordinates, heading, surface height, optional entity handle, and auto-detect override preserved across transitions).
+- Full specification & C++ bridge examples: [**`docs/EXTERNAL_API.md`**](docs/EXTERNAL_API.md).
+
+---
+
 ## Community, Contributing & Support
 
 - **Official Mirror (Code & Releases):** [gitgud.io/charleskleinman/OStimGTA](https://gitgud.io/charleskleinman/OStimGTA)

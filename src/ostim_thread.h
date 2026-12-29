@@ -2292,7 +2292,9 @@ private:
             return;
         }
         const std::string fType = strutil::canonicalFurniture(furniture_.type);
-        const bool isElevatedFurniture = furniture_.valid && !fType.empty() && fType != "wall";
+        const bool isElevatedFurniture = furniture_.valid &&
+                                 ((!fType.empty() && fType != "wall") ||
+                                  (furniture_.externalAnchor && furniture_.hasExplicitSurfaceZ));
         if (isElevatedFurniture) {
             autoFloorLiftZ_  = 0.0f;
             autoFloorLocked_ = true;
@@ -2358,7 +2360,9 @@ private:
         const std::string fType = strutil::canonicalFurniture(furniture_.type);
         // Elevated furniture (bed/bench/chair/table) uses calibrated surfaceZ so hair rests
         // on the furniture top instead of falling through to the ground below.
-        const bool isElevatedFurniture = furniture_.valid && !fType.empty() && fType != "wall";
+        const bool isElevatedFurniture = furniture_.valid &&
+                                 ((!fType.empty() && fType != "wall") ||
+                                  (furniture_.externalAnchor && furniture_.hasExplicitSurfaceZ));
 
         ActorFloorDef out[8]{};
         int outCount = 0;

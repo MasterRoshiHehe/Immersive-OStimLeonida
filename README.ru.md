@@ -165,6 +165,16 @@ bash install_pengvin.sh
 
 ---
 
+## Внешний API интеграции (слой совместимости модов)
+
+В OStimGTA встроен версионированный header-only **C ABI (`sdk/ostim_external_api.h`)**, созданный как открытый стандарт совместимости для сторонних модов GTA VI (**VISF**, **Intimacy**, **Adult Enterprise**, модов на романтику/криминал/экономику и мостов-компаньонов):
+
+- Без жёсткой линковки (`GetProcAddress(GetModuleHandleW(L"OStimGTA.asi"), "OStimGTA_GetExternalApi")` на Windows / `dlsym` на Linux PengVIn).
+- Обнаружение возможностей в рантайме (`GetCapabilities()`), каталог сцен, чтение живого состояния, подписка на события (`scene.*`, `actor.*`, `environment.*`) и явные **якоря мебели/позиционирования** (`OSTIM_CAP_SCENE_ANCHOR` — мировые координаты, поворот, высота поверхности, опциональный хэндл сущности и отключение автопоиска мебели с сохранением на переходах).
+- Полная спецификация и примеры мостов на C++: [**`docs/EXTERNAL_API.md`**](docs/EXTERNAL_API.md).
+
+---
+
 ## Сообщество, участие и поддержка
 
 - **Официальное зеркало (исходный код и релизы):** [gitgud.io/charleskleinman/OStimGTA](https://gitgud.io/charleskleinman/OStimGTA)

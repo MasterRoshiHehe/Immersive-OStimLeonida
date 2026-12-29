@@ -84,6 +84,7 @@ using namespace ostim;
 // ============================================================================
 //  Module State & Subsystems
 // ============================================================================
+static constexpr const char* kOStimPluginVersion = "5.8.0.2";
 static HMODULE              g_module = nullptr;
 static std::atomic<bool>    g_stopping{false};
 static std::atomic<bool>    g_instanceOwned{false};
@@ -2094,7 +2095,11 @@ static void stopActiveScene(bool redress) {
 
 static void publishUiViewState();
 
-static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitNode, bool preserveSlotOrder = false) {
+static bool startSceneWithPeds(std::vector<Ped> peds,
+                               const SceneNode* explicitNode,
+                               bool preserveSlotOrder = false,
+                               const FurnitureSpot* explicitAnchor = nullptr,
+                               bool suppressAutoFurniture = false) {
     if (!g_engineReady) {
         setBanner(i18n::tr(i18n::Str::MsgEngineRequired), 4500ULL, true);
         return false;
@@ -2125,31 +2130,38 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
         }
     }
 
-    // Auto-clear stale furniture selection if player moved far away or entity despawned
-    if (g_hasSelectedFurniture && g_selectedFurniture.valid) {
-        const Vector3 leadPos = nat::getEntityCoords(peds[0]);
-        const float dx = leadPos.x - g_selectedFurniture.pos.x;
-        const float dy = leadPos.y - g_selectedFurniture.pos.y;
-        const float dz = leadPos.z - g_selectedFurniture.pos.z;
-        const bool entGone = g_selectedFurniture.entity.valid() &&
-                             !nat::doesEntityExist(g_selectedFurniture.entity);
-        if (entGone || (dx * dx + dy * dy + dz * dz) > 100.0f) {
-            g_hasSelectedFurniture = false;
-            g_selectedFurniture    = FurnitureSpot{};
-        }
-    }
-
     FurnitureSpot autoFurnSpot{};
-    const FurnitureSpot* furnPtr = (g_hasSelectedFurniture && g_selectedFurniture.valid)
-                                       ? &g_selectedFurniture
-                                       : nullptr;
-    if (!furnPtr && g_cfg.autoUseFurniture) {
-        const auto nearbyFurn = FurnitureScanner::scanNearby(peds[0], g_cfg.furnitureSearchRadius);
-        for (const FurnitureSpot& fs : nearbyFurn) {
-            if (fs.valid && fs.type != "none") {
-                autoFurnSpot = fs;
-                furnPtr      = &autoFurnSpot;
-                break;
+    const FurnitureSpot* furnPtr = nullptr;
+    if (explicitAnchor && explicitAnchor->valid) {
+        // External API anchor override: honor caller's exact furniture/coords/heading/surfaceZ
+        // and bypass both g_selectedFurniture and FurnitureScanner::scanNearby.
+        furnPtr = explicitAnchor;
+    } else if (!suppressAutoFurniture) {
+        // Auto-clear stale furniture selection if player moved far away or entity despawned
+        if (g_hasSelectedFurniture && g_selectedFurniture.valid) {
+            const Vector3 leadPos = nat::getEntityCoords(peds[0]);
+            const float dx = leadPos.x - g_selectedFurniture.pos.x;
+            const float dy = leadPos.y - g_selectedFurniture.pos.y;
+            const float dz = leadPos.z - g_selectedFurniture.pos.z;
+            const bool entGone = g_selectedFurniture.entity.valid() &&
+                                 !nat::doesEntityExist(g_selectedFurniture.entity);
+            if (entGone || (dx * dx + dy * dy + dz * dz) > 100.0f) {
+                g_hasSelectedFurniture = false;
+                g_selectedFurniture    = FurnitureSpot{};
+            }
+        }
+
+        furnPtr = (g_hasSelectedFurniture && g_selectedFurniture.valid)
+                      ? &g_selectedFurniture
+                      : nullptr;
+        if (!furnPtr && g_cfg.autoUseFurniture) {
+            const auto nearbyFurn = FurnitureScanner::scanNearby(peds[0], g_cfg.furnitureSearchRadius);
+            for (const FurnitureSpot& fs : nearbyFurn) {
+                if (fs.valid && fs.type != "none") {
+                    autoFurnSpot = fs;
+                    furnPtr      = &autoFurnSpot;
+                    break;
+                }
             }
         }
     }
@@ -6234,8 +6246,9 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.8.0.2 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v%s initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
+         kOStimPluginVersion,
          detectModLoaderHost(),
          getHookVersion(),
          getGameVersion(),
