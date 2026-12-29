@@ -36,7 +36,7 @@ namespace ostim {
 
 struct OStimConfig {
     // ---- Keybindings (65% keyboard defaults) ----
-    DWORD keyMenuStart  = VK_OEM_1;       // ';' (Russian 'Ж') — tap menu/start, hold 1.0s solo
+    DWORD keyMenuStart  = VK_MULTIPLY;    // Numpad * (fork: ';' is VISE's console key on some keyboards) — tap menu/start, hold 1.0s solo
     DWORD keyEndScene   = VK_END;         // End
     DWORD keyFreeCam    = VK_OEM_7;       // '\'' (Russian 'Э')
     DWORD keySpeedDown  = VK_OEM_COMMA;   // ','
@@ -59,6 +59,10 @@ struct OStimConfig {
     bool  useContactTracks      = true;   // baked hand contacts (data\\contact_tracks.bin), incl. solo self-touch
     bool  enableHeadIK          = true;   // neck/head IK: lips meet their kiss/oral target
     bool  enableLegIK           = true;   // leg IK: planted feet stay planted
+    bool  upperBodyOnly         = false;  // test: alone in a scene, the player walks on and only the upper body is the scene's
+    bool  walkToScene           = true;   // everybody walks to their place before the scene starts (walk_over.h)
+    bool  endWhenDisturbed      = true;   // a hit, a fight or the police end the scene; overrides suppressWantedInScene
+    bool  enablePlannedMoves    = true;   // between poses: hips first, hands and feet one at a time, arms round bodies (move_plan.h)
     bool  enableBodyPhysics     = true;   // real-time 3D spring-damper + gravity soft-tissue physics (breasts, glutes, belly, scrotum)
     float bodyPhysicsStrength   = 1.0f;   // 0.0 .. 2.0 multiplier for body physics amplitude & gravity sag
     bool  enablePPA             = true;   // Procedural Penis Animations (3D inertia, arousal erection, spline flex, climax throb, thrust impact)
@@ -219,6 +223,10 @@ struct OStimConfig {
         useContactTracks            = def.useContactTracks;
         enableHeadIK                = def.enableHeadIK;
         enableLegIK                 = def.enableLegIK;
+        enablePlannedMoves          = def.enablePlannedMoves;
+        walkToScene                 = def.walkToScene;
+        upperBodyOnly               = def.upperBodyOnly;
+        endWhenDisturbed            = def.endWhenDisturbed;
         enableBodyPhysics           = def.enableBodyPhysics;
         bodyPhysicsStrength         = def.bodyPhysicsStrength;
         enablePPA                   = def.enablePPA;
@@ -487,6 +495,7 @@ struct OStimConfig {
     // Compact label for HUD key-hint strips (e.g. ";", "End", "'", ",", ".", "/", "-", "K")
     static std::string vkToShortLabel(DWORD vk) {
         if (vk == 0) return "-";
+        if (vk == VK_MULTIPLY) return "Num *";
         if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
             return std::string(1, static_cast<char>(vk));
         }
@@ -731,6 +740,10 @@ struct OStimConfig {
                 else if (key == "USECONTACTTRACKS")         useContactTracks         = parseBool(val, useContactTracks);
                 else if (key == "ENABLEHEADIK")             enableHeadIK             = parseBool(val, enableHeadIK);
                 else if (key == "ENABLELEGIK")              enableLegIK              = parseBool(val, enableLegIK);
+                else if (key == "UPPERBODYONLY")            upperBodyOnly            = parseBool(val, upperBodyOnly);
+                else if (key == "WALKTOSCENE")              walkToScene              = parseBool(val, walkToScene);
+                else if (key == "ENDWHENDISTURBED")         endWhenDisturbed         = parseBool(val, endWhenDisturbed);
+                else if (key == "ENABLEPLANNEDMOVES")       enablePlannedMoves       = parseBool(val, enablePlannedMoves);
                 else if (key == "ENABLEBODYPHYSICS")        enableBodyPhysics        = parseBool(val, enableBodyPhysics);
                 else if (key == "BODYPHYSICSSTRENGTH")      bodyPhysicsStrength      = parseFloat(val, bodyPhysicsStrength, 0.0f, 2.0f);
                 else if (key == "ENABLEPPA")                enablePPA                = parseBool(val, enablePPA);
@@ -904,7 +917,7 @@ struct OStimConfig {
         f << "; Key values accept VK_* names (VK_OEM_1, VK_END, ...), single letters (K, L, P), or hex codes (0xBA).\n\n";
 
         f << "[Keys]\n";
-        f << "keyMenuStart="  << vkToIniToken(keyMenuStart)  << " ; ';' (RU 'Ж') - tap: menu/2P start, hold 1.0s: solo\n";
+        f << "keyMenuStart="  << vkToIniToken(keyMenuStart)  << " ; tap: menu/2P start, hold 1.0s: solo\n";
         f << "keyEndScene="   << vkToIniToken(keyEndScene)   << " ; End - end active scene\n";
         f << "keyFreeCam="    << vkToIniToken(keyFreeCam)    << " ; ''' (RU 'Э') - toggle FreeCam\n";
         f << "keySpeedDown="  << vkToIniToken(keySpeedDown)  << " ; ',' - decrease animation speed\n";
@@ -930,6 +943,10 @@ struct OStimConfig {
         f << "useContactTracks="      << bstr(useContactTracks)   << "\n";
         f << "enableHeadIK="          << bstr(enableHeadIK)       << "\n";
         f << "enableLegIK="           << bstr(enableLegIK)        << "\n";
+        f << "enablePlannedMoves="    << bstr(enablePlannedMoves) << "\n";
+        f << "upperBodyOnly="         << bstr(upperBodyOnly) << "\n";
+        f << "walkToScene="           << bstr(walkToScene) << "\n";
+        f << "endWhenDisturbed="      << bstr(endWhenDisturbed) << "\n";
         f << "enableBodyPhysics="     << bstr(enableBodyPhysics)  << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(bodyPhysicsStrength, 0.0f, 2.0f));
         f << "bodyPhysicsStrength="   << fbuf << "\n";

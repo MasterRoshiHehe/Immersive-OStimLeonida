@@ -532,13 +532,14 @@ namespace bodyik {
 inline float crossfadeAlpha(const ActorPoseSlot& a, double nowSec) {
     if (!a.prevClip || !(a.fadeDurationSec > 1e-4f)) return 1.0f;
     const float x = static_cast<float>(nowSec - a.fadeStartQpcSec) / a.fadeDurationSec;
-    return (x >= 0.0f && x < 1.0f) ? x : 1.0f;
+    return x < 1.0f ? blend::ease(x) : 1.0f;
 }
 
 // Pose of the clip that fades in (prev = false) or out, not the mixture.
 inline void samplePhase(const ActorPoseSlot& a, double nowSec, bool prev, ContactPose& pose) {
-    if (prev && a.prevClip) a.prevClip->sampleInto(a.prevClipTime, pose, a.prevClip->isLooping());
-    else                    a.clip->sampleInto(evalActorClipTime(a, nowSec), pose, a.looping);
+    if (prev && a.from)          oldMovement(a, nowSec, pose);
+    else if (prev && a.prevClip) a.prevClip->sampleInto(a.prevClipTime, pose, a.prevClip->isLooping());
+    else                         a.clip->sampleInto(evalActorClipTime(a, nowSec), pose, a.looping);
     applyActorTilt(a, pose);
 }
 

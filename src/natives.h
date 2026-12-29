@@ -45,6 +45,10 @@ constexpr uint64_t SET_ENTITY_AS_MISSION_ENTITY          = 0xF7D1A79123E63D77ull
 constexpr uint64_t SET_ENTITY_AS_NO_LONGER_NEEDED        = 0xE9D4698BB68E2D07ull;
 
 // ---- Positioning & Locking ----
+constexpr uint64_t SET_HIGHLIGHT_FOR_ENTITY              = 0xD770CEF9B796C4AFull;  // fork: "h,b,v3->", not seen in the game
+constexpr uint64_t TASK_LOOK_AT_ENTITY                   = 0x794E332BFAC1C285ull;  // fork
+constexpr uint64_t IK_REQUEST_LOOK_AT                    = 0xCBD44B3A990614BBull;  // fork: _INVERSE_KINEMATICS_REQUEST_LOOK_AT(ped, struct*)
+constexpr uint64_t TASK_GO_STRAIGHT_TO_COORD             = 0xB0E190742894A84Bull;  // fork: takes a packed struct by value
 constexpr uint64_t GET_ENTITY_COORDS                     = 0x6C660BB25792A0F9ull;
 constexpr uint64_t SET_ENTITY_COORDS                     = 0xF9F5FD94F97BC258ull;
 constexpr uint64_t GET_ENTITY_HEADING                    = 0x91D0AAF83DCF226Aull;
@@ -61,6 +65,14 @@ constexpr uint64_t SET_BLOCKING_OF_NON_TEMPORARY_EVENTS  = 0x9268240B607556B2ull
 constexpr uint64_t SET_PED_KEEP_TASK                     = 0xF043FD1068E2C789ull;
 constexpr uint64_t CLEAR_PED_TASKS                       = 0xE9500D321E10C3EDull;
 constexpr uint64_t CLEAR_PED_TASKS_IMMEDIATELY           = 0x834CDF67555CB075ull;
+constexpr uint64_t TASK_ACHIEVE_HEADING                  = 0x6780E0C26C46C5C8ull;  // fork, down to CLEAR_ENTITY_LAST_DAMAGE_ENTITY
+constexpr uint64_t IS_EXPLOSION_IN_SPHERE                = 0x27D3446F29D227B9ull;
+constexpr uint64_t IS_PED_IN_COMBAT                      = 0x9959D871B7A60E03ull;
+constexpr uint64_t _IS_PED_A_COP                         = 0xCC532654BF7AE433ull;
+constexpr uint64_t IS_PLAYER_BEING_ARRESTED              = 0x9C3A7C8B37E7C516ull;
+constexpr uint64_t HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED    = 0xD2AD278166CB163Bull;
+constexpr uint64_t HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE = 0x219A3BDC96A283D9ull;
+constexpr uint64_t CLEAR_ENTITY_LAST_DAMAGE_ENTITY       = 0xB23102F044E65382ull;
 constexpr uint64_t TASK_STAND_STILL                      = 0x126CE6A66E641EC1ull;
 constexpr uint64_t SET_PED_DESIRED_HEADING               = 0xD557018F55A58131ull;
 constexpr uint64_t FORCE_ALL_HEADING_VALUES_TO_ALIGN     = 0x4E2FDF60E29312C1ull;
@@ -565,6 +577,77 @@ inline void taskClearLookAt(Ped ped) {
 }
 
 // ---- Camera & Focus ----
+// ---- Fork (immersive-ostim): furniture that lights up, a head that turns to it, walking over ----
+inline void setHighlight(Entity e, bool on) {
+    if (nativeExists(nid::SET_HIGHLIGHT_FOR_ENTITY)) vh::invoke<void>(nid::SET_HIGHLIGHT_FOR_ENTITY, e, on, Vector3{0.95f, 0.35f, 0.60f});
+}
+inline void taskLookAtEntity(Ped p, Entity at, int ms) {
+    if (nativeExists(nid::TASK_LOOK_AT_ENTITY)) vh::invoke<void>(nid::TASK_LOOK_AT_ENTITY, p, at, ms, false, 3, uint64_t{0});
+}
+// A place in the world to turn the head to. The game's own scripts fill it like this (read from them and from the
+// native, 1.0.2.1); with no entity the point is in world space. Asked again and again, it follows.
+struct alignas(16) LookAt {
+    float    at[4] = {};
+    uint64_t entity[2] = {};
+    int32_t  bone = -1, flags = 64 | 32, unused = 0, holdMs = 0, priority = 4;
+    int32_t  how[16] = {1, 1, 1, 0, 3, 2, 2, 3, 0, 0, 3, 2, 3, 3, 0, 0};
+    int32_t  pad[3] = {};
+};
+static_assert(offsetof(LookAt, bone) == 0x20 && offsetof(LookAt, holdMs) == 0x2C && offsetof(LookAt, how) == 0x34 && sizeof(LookAt) == 0x80);
+inline void lookAtPoint(Ped p, Vector3 at, int ms) {
+    if (!nativeExists(nid::IK_REQUEST_LOOK_AT)) return;
+    LookAt l;
+    l.at[0] = at.x; l.at[1] = at.y; l.at[2] = at.z; l.holdMs = ms;
+    vh::invoke<void>(nid::IK_REQUEST_LOOK_AT, p, &l);
+}
+// Layout: github.com/letilav0/VISE, docs/re-deep/ped-flags-anims-tasks-1.0.2.1.md, 5.3
+struct GoStraight {
+    float    x, y, z, pad0;
+    float    speed;        // 1 = walk
+    int32_t  timeoutMs;    // 0 would do nothing
+    uint8_t  stopAtEnd, pad1[3];
+    float    slide;
+    float    headingRad;
+    uint32_t lookAt[4], pad2[3];
+    float    lookX, lookY, lookZ, pad3;
+};
+static_assert(sizeof(GoStraight) == 0x50);
+inline bool taskGoStraight(Ped p, Vector3 to, float headingRad, float speed, int timeoutMs) {
+    if (!nativeExists(nid::TASK_GO_STRAIGHT_TO_COORD)) return false;
+    GoStraight g{};
+    g.x = to.x; g.y = to.y; g.z = to.z; g.speed = speed; g.timeoutMs = timeoutMs; g.stopAtEnd = 1; g.headingRad = headingRad;
+    uint64_t c[10];
+    std::memcpy(c, &g, sizeof(c));
+    vh::invoke<void>(nid::TASK_GO_STRAIGHT_TO_COORD, p, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]);
+    return true;
+}
+
+// ---- fork: Immersive OStim ----
+inline void taskAchieveHeading(Ped p, float headingRad, int timeoutMs) {
+    if (p.valid() && nativeExists(nid::TASK_ACHIEVE_HEADING)) vh::invoke<void>(nid::TASK_ACHIEVE_HEADING, p, headingRad, timeoutMs);
+}
+inline bool isExplosionNear(Vector3 at, float radius) {
+    return nativeExists(nid::IS_EXPLOSION_IN_SPHERE) && vh::invoke<BOOL>(nid::IS_EXPLOSION_IN_SPHERE, -1, at, radius) != FALSE;
+}
+inline bool isPedInCombatWith(Ped p, Ped target) {
+    return nativeExists(nid::IS_PED_IN_COMBAT) && vh::invoke<BOOL>(nid::IS_PED_IN_COMBAT, p, target) != FALSE;
+}
+inline bool isPedACop(Ped p) { return nativeExists(nid::_IS_PED_A_COP) && vh::invoke<BOOL>(nid::_IS_PED_A_COP, p) != FALSE; }
+inline bool isBeingArrested(Ped p) {
+    return nativeExists(nid::IS_PLAYER_BEING_ARRESTED) && vh::invoke<BOOL>(nid::IS_PLAYER_BEING_ARRESTED, p, TRUE) != FALSE;
+}
+inline int wantedLevelOf(Ped player) {
+    return player.valid() && nativeExists(nid::GET_PLAYER_WANTED_LEVEL) ? vh::invoke<int>(nid::GET_PLAYER_WANTED_LEVEL, player) : 0;
+}
+inline bool wasDamaged(Entity e) {
+    for (const uint64_t id : {nid::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED, nid::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE})
+        if (nativeExists(id) && vh::invoke<BOOL>(id, e) != FALSE) return true;
+    return false;
+}
+inline void forgetDamage(Entity e) {
+    if (nativeExists(nid::CLEAR_ENTITY_LAST_DAMAGE_ENTITY)) vh::invoke<void>(nid::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, e);
+}
+
 inline Cam createCamera(Hash camHash, bool active = true) {
     return vh::invoke<Cam>(nid::CREATE_CAMERA, camHash, active ? TRUE : FALSE);
 }

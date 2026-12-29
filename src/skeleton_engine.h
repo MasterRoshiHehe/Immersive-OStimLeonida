@@ -26,6 +26,7 @@
 #include "diag_switch.h"
 #include "natives.h"
 #include "oanim.h"
+#include "walk_math.h"
 
 namespace ostim::skel {
 
@@ -1965,6 +1966,9 @@ struct ActorPoseSlot {
     float     prevClipTime     = 0.0f;
     double    fadeStartQpcSec  = 0.0;
     float     fadeDurationSec  = 0.0f;
+    const blend::Source* from  = nullptr;  // the movement that runs on while clip fades in (pose_blend.h)
+    const plan::Plan*   plan   = nullptr;  // hands, feet and hips on the way there (move_plan.h); null = the bare blend
+    float     stageOff[4]      = {0.0f, 0.0f, 0.0f, 0.0f};  // the stage's own offset x y z and turn in the scene, for from
     float     speed            = 1.0f;
     bool      looping          = true;
     bool      playing          = true;
@@ -2065,6 +2069,17 @@ inline void computeTargetPelvChar(const ActorPoseSlot& a,
     out[2] = rootPos[2] * worldSc + pivChar[2];
 }
 
+inline blend::Frame blendFrame(const ActorPoseSlot& a) {
+    blend::Frame f;
+    if (a.useEntityRootPos) { f.piv[0] = a.entityRootChar[0]; f.piv[1] = a.entityRootChar[1]; }
+    std::memcpy(f.off, a.sceneLocalOff, 12);
+    f.yaw = a.sceneLocalYawRad;
+    std::memcpy(f.stage, a.stageOff, 12);
+    f.stageYaw = a.stageOff[3];
+    return f;
+}
+inline float blendScale(const ActorPoseSlot& a) { return a.sceneScale * a.actorScale * a.alignScale; }
+
 struct ActivePoseState {
     uint32_t      publishGen = 0;
     int           actorCount = 0;
@@ -2100,6 +2115,7 @@ inline void clearAllActors() {
         buf->actors[i].skelObj = 0;
         buf->actors[i].clip = nullptr;
         buf->actors[i].prevClip = nullptr;
+        buf->actors[i].from = nullptr;
     }
     for (auto& sp : buf->keepAlive) sp.reset();
     publishState(buf);
@@ -3958,7 +3974,27 @@ inline bool calcGtaSpineShift(const ActorPoseSlot& a, const PoseT& pose, float o
 }
 
 template <typename PoseT>
-__declspec(noinline) inline void blendPrevClipPose(const ActorPoseSlot& actor, float alpha, PoseT& pose) {
+__declspec(noinline) inline void blendPrevClipPose(const ActorPoseSlot& actor, float alpha, float sinceSwitch, PoseT& pose) {
+    if (actor.from) {
+        const blend::Source& s = *actor.from;
+        const bool slides = pose.hasSpine0Off || s.spine0;
+        float slide[3];
+        calcSpine0Slide(pose, slide);
+        if (actor.plan) {
+            const float x = sinceSwitch / actor.fadeDurationSec;
+            blend::mixEach(s, sinceSwitch, blendFrame(actor), blendScale(actor), [x](int slot) { return plan::slotAlpha(slot, x); }, pose);
+            plan::apply(*actor.plan, x, pose);
+            alpha = plan::slotAlpha(SLOT_SPINE0, x);
+        } else {
+            blend::mix(s, sinceSwitch, blendFrame(actor), blendScale(actor), alpha, pose);
+        }
+        if (slides) {
+            guessSpine0Off(pose, pose.spine0Off);
+            for (int k = 0; k < 3; ++k) pose.spine0Off[k] += s.slide[k] + alpha * (slide[k] - s.slide[k]);
+            pose.hasSpine0Off = true;
+        }
+        return;
+    }
     PoseT prevPose{};
     actor.prevClip->sampleInto(actor.prevClipTime, prevPose, actor.prevClip->isLooping());
 
@@ -4013,7 +4049,17 @@ inline void applyActorTilt(const ActorPoseSlot& actor, PoseT& pose) {
 }
 
 template <typename PoseT>
-inline void sampleActorPoseInto(const ActorPoseSlot& actor, double nowSec, PoseT& pose) {
+inline void oldMovement(const ActorPoseSlot& actor, double nowSec, PoseT& pose) {
+    const blend::Source& s = *actor.from;
+    blend::source(s, static_cast<float>(nowSec - actor.fadeStartQpcSec), blendFrame(actor), blendScale(actor), pose);
+    if (!s.spine0) return;
+    guessSpine0Off(pose, pose.spine0Off);
+    for (int k = 0; k < 3; ++k) pose.spine0Off[k] += s.slide[k];
+    pose.hasSpine0Off = true;
+}
+
+template <typename PoseT>
+inline void sampleActorPoseInto(const ActorPoseSlot& actor, double nowSec, PoseT& pose, bool tilt = true) {
     if (!actor.clip) return;
     const float curTime = evalActorClipTime(actor, nowSec);
     actor.clip->sampleInto(curTime, pose, actor.looping);
@@ -4021,12 +4067,11 @@ inline void sampleActorPoseInto(const ActorPoseSlot& actor, double nowSec, PoseT
     // Optional smooth SLERP crossfade from previous clip during scene transitions (noinline keeps hot stack tiny)
     if (actor.prevClip && actor.fadeDurationSec > 1e-4f) {
         const float elapsed = static_cast<float>(nowSec - actor.fadeStartQpcSec);
-        if (elapsed >= 0.0f && elapsed < actor.fadeDurationSec) {
-            const float alpha = std::clamp(elapsed / actor.fadeDurationSec, 0.0f, 1.0f);
-            blendPrevClipPose(actor, alpha, pose);
+        if (elapsed < actor.fadeDurationSec) {  // before the switch: the old pose, not the new clip
+            blendPrevClipPose(actor, blend::ease(elapsed / actor.fadeDurationSec), elapsed, pose);
         }
     }
-    applyActorTilt(actor, pose);
+    if (tilt) applyActorTilt(actor, pose);
 }
 
 inline void sampleActorPoseAt(const ActorPoseSlot& actor, double nowSec, SampledPose& pose) {
@@ -5921,6 +5966,7 @@ inline bool querySceneMinBodyZ(float& outMinZ) {
 }
 
 // Separate noinline pass so curObjQ[96][4] (1.5 KB) never overlaps solveActorContactIK's stack frame!
+inline bool lowerSlot(int s);  // walk_pose.h
 __declspec(noinline) inline int applyRetargetedBonesPass(const ActorPoseSlot& actor,
                                                          int actorIdx,
                                                          const SampledPose& pose,
@@ -5935,7 +5981,8 @@ __declspec(noinline) inline int applyRetargetedBonesPass(const ActorPoseSlot& ac
                                                          bool syncFrame,
                                                          uintptr_t frame,
                                                          uintptr_t map,
-                                                         ActorFrameSync* fs) {
+                                                         ActorFrameSync* fs,
+                                                         bool upper) {
     float curObjQ[kMaxMappedBones][4];
     bool  wroteBone[kMaxMappedBones] = {};
     int   authoredQCount = 0;
@@ -6057,6 +6104,7 @@ __declspec(noinline) inline int applyRetargetedBonesPass(const ActorPoseSlot& ac
         qmath::normalize(qGtaObj);
         std::memcpy(curObjQ[i], qGtaObj, 16);
         wroteBone[i] = true;
+        if (upper && lowerSlot(e.oanimSlotA)) continue;  // the game's
 
         // Compute parent object-space orientation from nearest mapped ancestor (NEVER read stale objSlot()!)
         float qParObj[4];
@@ -6567,6 +6615,8 @@ inline bool computeOcumZonePose(const ActorPoseSlot& actor, uintptr_t skelObj, i
                          outUp[0]    + outUp[1]    + outUp[2]);
 }
 
+#include "walk_pose.h"  // standing up, walking hand in hand, sitting down, turning the head
+
 inline void applyPoseToActor(const ActivePoseState* state,
                              int actorIdx,
                              const ActorPoseSlot& actor,
@@ -6585,6 +6635,18 @@ inline void applyPoseToActor(const ActivePoseState* state,
     float qIkClav[2][4], qIkUArm[2][4], qIkFArm[2][4], qIkFinger[2][5][4];
     solveActorContactIKCached(state, actorIdx, nowSec, pose, qIkClav, qIkUArm, qIkFArm, qIkFinger);
     if (!diag::off(diag::kIk)) applyBodyIK(state, actorIdx, nowSec, pose, qIkUArm, qIkFArm);  // after the hand IK, which expects the authored pose
+
+    WalkPod walkPod;
+    getWalkPod(skelObj, walkPod);
+    const float ours   = actorIdx >= 0 && actorIdx < kMaxActors ? walkWeight(walkPod, nowSec) : 1.0f;
+    const bool  mixing = ours < 0.999f;
+    const bool  upper  = upperMode(walkPod.mode);  // hips and legs stay as the game has posed them
+    if (mixing) walkKeepGame(actor, actorIdx, buf, n);
+    if (walkPod.lookW > 0.001f && pose.hasSlot[SLOT_SPINE2] && pose.hasSlot[SLOT_NECK] && pose.hasSlot[SLOT_HEAD]) {
+        float dir[3];
+        math::qrot(actor.qBasisInv, walkPod.look, dir);
+        walk::turnHead(dir, walkPod.lookW, pose.qDelta[SLOT_SPINE2], pose.qDelta[SLOT_NECK], pose.qDelta[SLOT_HEAD]);
+    }
 
     auto localSlot = [&](int slotIdx) -> float* {
         return reinterpret_cast<float*>(buf + static_cast<size_t>(slotIdx) * 48);
@@ -6632,7 +6694,7 @@ inline void applyPoseToActor(const ActivePoseState* state,
     //    When useEntityRootPos is active, CPed itself is already placed at entityRootChar*sceneScale so
     //    strand hair, cloth, and shadows stay glued to the head/body, and SKEL_ROOT only carries the tiny
     //    sub-frame residual (typically < 1cm) for silky 60+ FPS interpolation!
-    if (actor.rootSlot >= 0 && actor.rootSlot < n) {
+    if (!upper && actor.rootSlot >= 0 && actor.rootSlot < n) {
         const float S    = (actor.entityScale > 0.25f) ? actor.entityScale : 1.0f;
         const float invS = 1.0f / S;
         float targetPelvChar[3];
@@ -6697,6 +6759,8 @@ inline void applyPoseToActor(const ActivePoseState* state,
         math::qmul(qSpParInv, qSpRootObj, qSpRootLocal);
         qmath::normalize(qSpRootLocal);
 
+        wroteSpRoot = true;
+        if (!upper) {
         float* sr = localSlot(actor.spineRootSlot);
         sr[0] = qSpRootLocal[0];
         sr[1] = qSpRootLocal[1];
@@ -6714,7 +6778,6 @@ inline void applyPoseToActor(const ActivePoseState* state,
             math::qrot(qSpParInv, shObj, shLocal);
             for (int k = 0; k < 3; ++k) sr[4 + k] += shLocal[k] * invS;
         }
-        wroteSpRoot = true;
         if (fs) {
             fs->spineRootBoneIdx = actor.spineRootBoneIdx;
             std::memcpy(fs->spineRootQ, sr, 16);
@@ -6731,8 +6794,9 @@ inline void applyPoseToActor(const ActivePoseState* state,
                 g_authDiag.spRootTAuth = wt;
             }
         }
+        }
     }
-    if (actor.pelvisSlot >= 0 && actor.pelvisSlot < n) {
+    if (!upper && actor.pelvisSlot >= 0 && actor.pelvisSlot < n) {
         float* pelv = localSlot(actor.pelvisSlot);
         pelv[4] = actor.pelvisBindT[0];
         pelv[5] = actor.pelvisBindT[1];
@@ -6755,7 +6819,8 @@ inline void applyPoseToActor(const ActivePoseState* state,
     // 2. Retarget all mapped bones in topological order (noinline keeps curObjQ off stack during Contact IK!)
     const int authoredQCount = applyRetargetedBonesPass(
         actor, actorIdx, pose, qIkClav, qIkUArm, qIkFArm, qIkFinger,
-        qSpRootObj, wroteSpRoot, buf, n, syncFrame, frame, map, fs);
+        qSpRootObj, wroteSpRoot, buf, n, syncFrame, frame, map, fs, upper);
+    if (mixing) walkMix(actor, actorIdx, walkPod, ours, buf, n, syncFrame, frame, map, fs);
 
     if (syncFrame && actorIdx == 1) {
         g_frameAuthoredLast.store(static_cast<uint32_t>(authoredQCount), std::memory_order_relaxed);
@@ -7868,6 +7933,28 @@ inline void applyPoseToActor(const ActivePoseState* state,
     }
 }
 
+// A body mod that hooks the same function under us sees the game's own pose, before the scene's pose is written. If it
+// exports vi_body_after_pose(skeleton), it hears here that the finished pose is there. Looked up on the script thread.
+using AfterPoseFn = void(__cdecl*)(uintptr_t);
+inline std::atomic<AfterPoseFn> g_afterPose{nullptr};
+inline std::atomic<bool>        g_afterPoseBad{false};
+inline void findAfterPose() {
+    if (g_afterPoseBad.load(std::memory_order_relaxed)) return;
+    const HMODULE m = GetModuleHandleW(L"vi_body.asi");
+    g_afterPose.store(m ? reinterpret_cast<AfterPoseFn>(reinterpret_cast<void*>(GetProcAddress(m, "vi_body_after_pose"))) : nullptr,
+                      std::memory_order_release);
+}
+inline void tellAfterPose(uintptr_t skelObj) {
+    const AfterPoseFn f = g_afterPose.load(std::memory_order_acquire);
+    if (!f) return;
+    __try {
+        f(skelObj);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_afterPoseBad.store(true, std::memory_order_relaxed);
+        g_afterPose.store(nullptr, std::memory_order_release);
+    }
+}
+
 inline void poseHookDispatch(uintptr_t skelObj, uintptr_t frame, uintptr_t map) {
     const ActivePoseState* st = g_liveState.load(std::memory_order_acquire);
     if (!st || st->actorCount <= 0 || skelObj < 0x10000) return;
@@ -7880,8 +7967,10 @@ inline void poseHookDispatch(uintptr_t skelObj, uintptr_t frame, uintptr_t map) 
     for (int i = 0; i < count; ++i) {
         if (st->actors[i].active && st->actors[i].skelObj == skelObj) {
             diag::scan(0, i, buf, n);
-            if (!diag::off(diag::kBones)) applyPoseToActor(st, i, st->actors[i], skelObj, buf, n, frame, map);
+            if (!diag::off(diag::kBones) && !walkGameOnly(st->actors[i], i, skelObj, buf, n, frame, map))
+                applyPoseToActor(st, i, st->actors[i], skelObj, buf, n, frame, map);
             diag::scan(1, i, buf, n);
+            tellAfterPose(skelObj);
             return;
         }
     }
@@ -8149,7 +8238,8 @@ public:
                       float speed,
                       bool looping,
                       bool crossfade,
-                      const contacts::Track* contactTrack = nullptr) {
+                      const contacts::Track* contactTrack = nullptr,
+                      const float* stageOff = nullptr) {
         if (!isReady() || !ped.valid() || !clip || !clip->valid()) return false;
         if (actorSlot < 0 || actorSlot >= kMaxActors) return false;
 
@@ -8197,6 +8287,9 @@ public:
             prevClip = ma.clip;
             prevTime = evalActorClipTime(ma.pose, nowSec);
         }
+        const blend::Source* from = nullptr;
+        float fadeSec = 0.0f;
+        if (prevClip) from = keepMovement(ma.pose, *clip, phaseSec, nowSec, fadeSec);
 
         if (needBind) {
             CalibratedBasis basis{};
@@ -8233,7 +8326,12 @@ public:
         ma.pose.anchorClipTime = std::max(0.0f, phaseSec);
         ma.pose.prevClipTime   = prevTime;
         ma.pose.fadeStartQpcSec = nowSec;
-        ma.pose.fadeDurationSec = ma.prevClip ? 0.25f : 0.0f;
+        ma.pose.fadeDurationSec = fadeSec;
+        ma.pose.from            = from;
+        ma.pose.plan            = nullptr;
+        planDue_                = from != nullptr;
+        for (int k = 0; k < 4; ++k) ma.pose.stageOff[k] = stageOff ? stageOff[k] : 0.0f;
+        if (from) sameFadeForAll(nowSec, fadeSec);
         ma.pose.speed          = std::max(0.05f, speed);
         ma.pose.looping        = looping;
         ma.pose.playing        = true;
@@ -8257,6 +8355,73 @@ public:
         publishAll();
         return true;
     }
+
+    // Once after a switch, when everybody has the new clip and place: thinks the way there through (move_plan.h)
+    void planMoves(bool wanted) {
+        if (!planDue_) return;
+        planDue_ = false;
+        if (!wanted) return;
+        static plan::Person  people[plan::kMaxPeople];
+        static plan::Scratch scratch;
+        static ContactPose   pose;  // script fiber only; its stack is small
+        static_assert(kMaxActors <= plan::kMaxPeople);
+        plan::Person* all[plan::kMaxPeople];
+        ManagedActor* who[plan::kMaxPeople];
+        const double nowSec = math::qpcSeconds();
+        double start = 0.0;
+        for (const ManagedActor& m : slots_) if (m.occupied && m.clip && m.pose.from) start = std::max(start, m.pose.fadeStartQpcSec);
+        if (nowSec - start > 0.15) return;
+        const auto switched = [&](const ManagedActor& m) { return m.pose.from && m.prevClip && start - m.pose.fadeStartQpcSec < 0.05; };
+        float dur = 0.0f, most = plan::kLongest;
+        int   n = 0;
+        for (ManagedActor& m : slots_) {
+            if (!m.occupied || !m.clip || !m.pose.active) continue;
+            who[n] = &m;
+            all[n] = &people[n];
+            ++n;
+            if (!switched(m)) continue;
+            dur = std::max(dur, m.pose.fadeDurationSec);
+            if (!m.pose.looping) most = std::min(most, 0.7f * m.clip->duration());  // a made transition is not to be covered up
+        }
+        if (dur < 0.42f) return;  // hardly anything moves
+        dur = std::clamp(1.4f * dur, std::min(0.6f, std::max(dur, most)), std::max(dur, most));
+        for (int i = 0; i < n; ++i) {
+            ActorPoseSlot& a = who[i]->pose;
+            plan::Person&  p = people[i];
+            p.plan  = nullptr;
+            p.yaw   = a.sceneLocalYawRad;
+            p.scale = a.actorScale > 0.25f ? a.actorScale : 1.0f;
+            if (switched(*who[i])) {
+                p.plan = plan::fresh();
+                p.plan->dur = dur;
+                a.fadeStartQpcSec = start;
+                a.fadeDurationSec = dur;
+                a.plan = p.plan;     // still empty: the blend with its order of joints
+            }
+            for (int k = 0; k < plan::kKnots; ++k) {
+                const double t = start + static_cast<double>(dur) * k / (plan::kKnots - 1);
+                pose = ContactPose{};
+                a.clip->sampleInto(evalActorClipTime(a, t), pose, a.looping);
+                planBody(a, pose, p.to[k]);
+                if (k == plan::kKnots - 1 && p.plan) { p.mix[k] = p.to[k]; continue; }
+                pose = ContactPose{};
+                sampleActorPoseInto(a, t, pose, false);
+                planBody(a, pose, p.mix[k]);
+            }
+        }
+        plan::build(all, n, scratch);
+        blend::g_lastFade = dur;
+        int moved = 0;
+        for (int i = 0; i < n; ++i) if (people[i].plan) for (const bool b : people[i].plan->moves) moved += b;
+        lastPlanMs = static_cast<float>((math::qpcSeconds() - nowSec) * 1000.0);
+        lastPlanLimbs = moved;
+        lastPlanSec = dur;
+        ++plansMade;
+        publishAll();
+    }
+    float    lastPlanMs = 0.0f, lastPlanSec = 0.0f;  // for the log
+    int      lastPlanLimbs = 0;
+    uint32_t plansMade = 0;
 
     // Returns the actor's static clip-mean target pelvis in char space (already scaled & hip-pivot
     // compensated) and world-scaled SKEL_ROOT bind translation (rootBindT * entityScale).
@@ -8545,6 +8710,10 @@ public:
                 const float              prevClipTime     = ma.pose.prevClipTime;
                 const double             fadeStartQpcSec  = ma.pose.fadeStartQpcSec;
                 const float              fadeDurationSec  = ma.pose.fadeDurationSec;
+                const blend::Source*     from             = ma.pose.from;
+                const plan::Plan*        planned          = ma.pose.plan;
+                float                    stageOff[4];
+                std::memcpy(stageOff, ma.pose.stageOff, 16);
                 const float              speed            = ma.pose.speed;
                 const bool               looping          = ma.pose.looping;
                 const bool               playing          = ma.pose.playing;
@@ -8579,6 +8748,9 @@ public:
                 scratchPose_.prevClipTime     = prevClipTime;
                 scratchPose_.fadeStartQpcSec  = fadeStartQpcSec;
                 scratchPose_.fadeDurationSec  = fadeDurationSec;
+                scratchPose_.from             = from;
+                scratchPose_.plan             = planned;
+                std::memcpy(scratchPose_.stageOff, stageOff, 16);
                 scratchPose_.speed            = speed;
                 scratchPose_.looping          = looping;
                 scratchPose_.playing          = playing;
@@ -8839,6 +9011,173 @@ public:
         hair::clearTargets();
     }
 
+    // Where the root bone is in the world, as last posed; how the entity is scaled
+    bool rootWorld(Ped ped, float pos[3], float q[4], float& scale) const {
+        const int i = findByPed(ped);
+        if (i < 0 || !slots_[i].occupied || !slots_[i].pose.active) return false;
+        scale = slots_[i].pose.entityScale;
+        return guardedWorldPos(slots_[i].pose.skelObj, slots_[i].pose.rootBoneIdx, pos) &&
+               guardedWorldRot(slots_[i].pose.skelObj, slots_[i].pose.rootBoneIdx, q);
+    }
+    int walkIndex(Ped ped) const { return findByPed(ped); }
+
+    // ---- From the game's own pose into the scene and back (fork) ----
+    // The pose that is on the screen, whoever made it, as turns of the scene's character in the world.
+    struct StandPose {
+        float   turn[SLOT_COUNT][4];
+        uint8_t has[SLOT_COUNT];
+        float   pelvis[3];             // the bone, in the world
+        float   at[3], heading;        // the entity then
+    };
+    __declspec(noinline) bool keepStand(Ped ped, Vector3 at, float heading, StandPose& s) const {
+        const int i = findByPed(ped);
+        if (i < 0 || !slots_[i].occupied || !slots_[i].pose.active) return false;
+        const ActorPoseSlot& a = slots_[i].pose;
+        std::memset(s.has, 0, sizeof(s.has));
+        if (!guardedWorldPos(a.skelObj, a.pelvisBoneIdx, s.pelvis)) return false;
+        float off[SLOT_COUNT];
+        for (float& o : off) o = 1.0f;
+        for (int b = 0; b < a.boneCount; ++b) {
+            const MappedBoneEntry& e = a.bones[b];
+            // the spine has more bones than slots: the one that lies nearest to the slot speaks for it
+            const bool  second = e.oanimSlotA != e.oanimSlotB && e.blendT > 0.5f;
+            const int   slot   = second ? e.oanimSlotB : e.oanimSlotA;
+            const float o      = e.oanimSlotA == e.oanimSlotB ? 0.0f : second ? 1.0f - e.blendT : e.blendT;
+            float w[4], back[4], t[4], u[4];
+            if (slot >= SLOT_COUNT || (s.has[slot] && o >= off[slot]) || !guardedWorldRot(a.skelObj, e.boneIdx, w)) continue;
+            math::qconj(e.qBindObj, back);
+            math::qmul(w, back, t);
+            math::qmul(a.qBasisInv, t, u);
+            math::qmul(u, a.qBasis, s.turn[slot]);
+            qmath::normalize(s.turn[slot]);
+            if (!std::isfinite(s.turn[slot][0] + s.turn[slot][1] + s.turn[slot][2] + s.turn[slot][3])) continue;
+            s.has[slot] = 1;
+            off[slot]   = o;
+        }
+        s.at[0] = at.x; s.at[1] = at.y; s.at[2] = at.z;
+        s.heading = heading;
+        return s.has[SLOT_PELVIS] && s.has[SLOT_SPINE2] && s.has[SLOT_L_THIGH] && s.has[SLOT_R_THIGH] &&
+               std::isfinite(s.pelvis[0] + s.pelvis[1] + s.pelvis[2]);
+    }
+    // The same pose somewhere else
+    __declspec(noinline) static void moveStand(StandPose& s, Vector3 to, float heading, const ActorPoseSlot& a) {
+        static constexpr float kUp[3] = {0.0f, 0.0f, 1.0f};
+        float q[4], c[4], t[4], d[3] = {s.pelvis[0] - s.at[0], s.pelvis[1] - s.at[1], s.pelvis[2] - s.at[2]}, r[3];
+        blend::toQuat(kUp, heading - s.heading, q);
+        math::qrot(q, d, r);
+        s.pelvis[0] = to.x + r[0]; s.pelvis[1] = to.y + r[1]; s.pelvis[2] = to.z + r[2];
+        math::qmul(a.qBasisInv, q, t);
+        math::qmul(t, a.qBasis, c);
+        for (int i = 0; i < SLOT_COUNT; ++i) if (s.has[i]) { math::qmul(c, s.turn[i], t); std::memcpy(s.turn[i], t, 16); }
+        s.at[0] = to.x; s.at[1] = to.y; s.at[2] = to.z;
+        s.heading = heading;
+    }
+    // As the clip pose of a character whose entity is at `at`. moves: which heading the way from there to it is turned by
+    __declspec(noinline) static void standAsClip(const ActorPoseSlot& a, const StandPose& s, Vector3 at, float heading, float moves, SampledPose& o) {
+        static constexpr float kUp[3] = {0.0f, 0.0f, 1.0f};
+        const float S = a.entityScale > 0.25f ? a.entityScale : 1.0f;
+        float q[4], t[4], c[4], v[3], bind[3];
+        blend::toQuat(kUp, -heading, q);
+        math::qmul(a.qBasisInv, q, t);
+        math::qmul(t, a.qBasis, c);
+        for (int i = 0; i < SLOT_COUNT; ++i) {
+            o.hasSlot[i] = s.has[i];
+            if (s.has[i]) { math::qmul(c, s.turn[i], o.qDelta[i]); qmath::normalize(o.qDelta[i]); }
+        }
+        std::memcpy(o.rootRotDelta, o.qDelta[SLOT_PELVIS], 16);
+        o.hasSpine0Off = false;
+        // Where the root bone would be if it had put the pelvis there
+        const float d[3] = {s.pelvis[0] - at.x, s.pelvis[1] - at.y, s.pelvis[2] - at.z};
+        blend::toQuat(kUp, -moves, q);
+        math::qrot(q, d, v);
+        math::qrot(a.rootBindRot, a.pelvisBindT, bind);
+        for (int k = 0; k < 3; ++k) bind[k] += a.rootBindT[k];
+        float turned[3];
+        blend::toQuat(kUp, heading - moves, q);
+        math::qrot(q, bind, turned);
+        for (int k = 0; k < 3; ++k) v[k] = v[k] / S - turned[k];
+        float r[3], pelv[3], htp[3] = {a.hipToPelvChar[0] * S, a.hipToPelvChar[1] * S, a.hipToPelvChar[2] * S}, piv[3];
+        math::qrot(a.qBasisInv, v, r);
+        for (int k = 0; k < 3; ++k) pelv[k] = r[k] * S + a.entityRootChar[k];
+        math::qrot(o.rootRotDelta, htp, piv);
+        const float w = blendScale(a) > 0.25f ? blendScale(a) : 1.0f;
+        for (int k = 0; k < 3; ++k) o.rootPos[k] = (pelv[k] - piv[k]) / w;
+        if (a.hasTilt) {  // the scene leans everything over later
+            float back[4];
+            math::qconj(a.tiltQ, back);
+            math::qmul(back, o.rootRotDelta, t); std::memcpy(o.rootRotDelta, t, 16);
+            for (int i = 0; i < SLOT_COUNT; ++i) if (o.hasSlot[i]) { math::qmul(back, o.qDelta[i], t); std::memcpy(o.qDelta[i], t, 16); }
+        }
+    }
+    __declspec(noinline) static std::shared_ptr<const OAnimClip> stillClip(const SampledPose& p) {
+        auto c = std::make_shared<OAnimClip>();
+        c->name = "standing";
+        c->header.numFrames = 1;
+        c->header.fps = 30.0f;
+        c->header.duration = 1.0f;
+        c->header.flags = OANIM_FLAG_LOOPING;
+        c->rootPos.assign(p.rootPos, p.rootPos + 3);
+        c->rootRotDelta.assign(p.rootRotDelta, p.rootRotDelta + 4);
+        for (uint32_t i = 0; i < SLOT_COUNT; ++i) {
+            if (!p.hasSlot[i]) continue;
+            int16_t q[4];
+            qmath::quantizeI16Quat(p.qDelta[i], q);
+            c->boneSlots.push_back(i);
+            c->qDelta.insert(c->qDelta.end(), q, q + 4);
+        }
+        c->header.numBones = static_cast<uint32_t>(c->boneSlots.size());
+        return c;
+    }
+    // After the scene has got everybody: they come from that pose. at, heading: the entity's now
+    __declspec(noinline) bool comeFrom(Ped ped, const StandPose& s, Vector3 at, float heading) {
+        const int i = findByPed(ped);
+        if (i < 0 || !slots_[i].occupied || !slots_[i].clip || !slots_[i].pose.active) return false;
+        ManagedActor& ma = slots_[i];
+        static SampledPose now, before;  // script fiber only; its stack is small
+        now = SampledPose{};
+        standAsClip(ma.pose, s, at, heading, heading, now);
+        if (!std::isfinite(now.rootPos[0] + now.rootPos[1] + now.rootPos[2])) return false;
+        before = now;
+        const double nowSec = math::qpcSeconds();
+        std::shared_ptr<const OAnimClip> still = stillClip(now);
+        float sec = 0.0f;
+        const blend::Source* from = keepMovement(ma.pose, now, before, *ma.clip, evalActorClipTime(ma.pose, nowSec), sec);
+        ma.prevClip              = std::move(still);
+        ma.pose.prevClip         = ma.prevClip.get();
+        ma.pose.prevClipTime     = 0.0f;
+        ma.pose.prevContactTrack = nullptr;
+        ma.pose.prevSceneSlot    = -1;
+        ma.pose.from             = from;
+        ma.pose.plan             = nullptr;
+        ma.pose.fadeStartQpcSec  = nowSec;
+        ma.pose.fadeDurationSec  = sec;
+        planDue_ = true;
+        sameFadeForAll(nowSec, sec);
+        publishAll();
+        return true;
+    }
+    // Out of the scene into a standing pose at a place. at, heading: the entity's now
+    __declspec(noinline) bool goTo(int actorSlot, Ped ped, StandPose s, Vector3 at, float heading, Vector3 to, float toHeading) {
+        const int i = findByPed(ped);
+        if (i < 0 || !slots_[i].occupied || !slots_[i].clip || !slots_[i].pose.active) return false;
+        const ActorPoseSlot& a = slots_[i].pose;
+        moveStand(s, to, toHeading, a);
+        static SampledPose p;
+        p = SampledPose{};
+        standAsClip(a, s, at, heading, heading - a.sceneLocalYawRad, p);
+        if (!std::isfinite(p.rootPos[0] + p.rootPos[1] + p.rootPos[2])) return false;
+        const float stage[4] = {a.stageOff[0], a.stageOff[1], a.stageOff[2], a.stageOff[3]};
+        return setActorAnim(actorSlot, ped, stillClip(p), 0.0f, 1.0f, true, true, nullptr, stage);
+    }
+    static float fadeSeconds() { return blend::g_lastFade; }
+    void setWalk(Ped ped, WalkPod p) {
+        const int i = findByPed(ped);
+        if (i < 0 || !slots_[i].occupied) return;
+        p.skel = slots_[i].pose.skelObj;
+        setWalkPod(i, p);
+    }
+    static void clearWalk() { for (int i = 0; i < kMaxActors; ++i) setWalkPod(i, WalkPod{}); }
+
     void clearActor(Ped ped) {
         const int idx = findByPed(ped);
         if (idx < 0) return;
@@ -8894,6 +9233,59 @@ private:
             prevClip.reset();
         }
     };
+
+    // What is on the screen now and how it moves, and how long the way to the new clip should take
+    static const blend::Source* keepMovement(const ActorPoseSlot& a, const OAnimClip& clip, float phaseSec, double nowSec, float& fadeSec) {
+        constexpr float kDt = 1.0f / 60.0f;
+        static SampledPose now, before;  // script fiber only; its stack is small
+        now = SampledPose{}; before = SampledPose{};
+        sampleActorPoseInto(a, nowSec, now, false);
+        sampleActorPoseInto(a, nowSec - kDt, before, false);
+        return keepMovement(a, now, before, clip, phaseSec, fadeSec);
+    }
+    __declspec(noinline) static const blend::Source* keepMovement(const ActorPoseSlot& a, SampledPose& now, SampledPose& before, const OAnimClip& clip, float phaseSec, float& fadeSec) {
+        constexpr float kDt = 1.0f / 60.0f;
+        static SampledPose to;
+        to = SampledPose{};
+        clip.sampleInto(std::max(0.0f, phaseSec), to, clip.isLooping());
+        blend::Source& s = *blend::freshSource();
+        s.spine0 = now.hasSpine0Off;
+        calcSpine0Slide(now, s.slide);
+        s.frame      = blendFrame(a);
+        s.worldScale = blendScale(a);
+        computeTargetPelvChar(a, now.rootPos, now.rootRotDelta, s.pelv);
+        static float was[kContactJointCount][3], will[kContactJointCount][3];
+        reconstructSkyrimPose(now, 1.0f, nullptr, 0.0f, was);
+        reconstructSkyrimPose(to, 1.0f, nullptr, 0.0f, will);
+        float most = 0.0f;
+        for (int j = 0; j < kContactJointCount; ++j) {
+            const float d[3] = {will[j][0] - was[j][0], will[j][1] - was[j][1], will[j][2] - was[j][2]};
+            most = std::max(most, math::vlen(d));
+        }
+        blend::keep(now, before, kDt, to, s);  // turns the three poses into local space
+        fadeSec = std::isfinite(most) ? blend::seconds(most) : blend::kShort;
+        return &s;
+    }
+
+    static void planBody(const ActorPoseSlot& a, const ContactPose& pose, plan::Body& b) {
+        static float j[kContactJointCount][3];
+        bodyik::reconstructInScene(a, pose, j);
+        std::memcpy(b.p, j, sizeof(b.p));
+        float qYaw[4];
+        bodyik::yawQuat(a, qYaw);
+        const float* pelvis = pose.hasSlot[SLOT_PELVIS] ? pose.qDelta[SLOT_PELVIS] : pose.rootRotDelta;
+        for (int s = 0; s < plan::kJoints; ++s) math::qmul(qYaw, pose.hasSlot[s] ? pose.qDelta[s] : pelvis, b.q[s]);
+    }
+
+    // Everybody in the scene arrives together: those who switched in this tick take the longest time of them.
+    void sameFadeForAll(double nowSec, float sec) {
+        const auto together = [&](const ManagedActor& m) {
+            return m.occupied && m.pose.from && nowSec - m.pose.fadeStartQpcSec < 0.05;
+        };
+        for (const ManagedActor& m : slots_) if (together(m)) sec = std::max(sec, m.pose.fadeDurationSec);
+        for (ManagedActor& m : slots_) if (together(m)) m.pose.fadeDurationSec = sec;
+        blend::g_lastFade = sec;
+    }
 
     static void recomputeEntityRootMean(ManagedActor& ma) {
         if (!ma.clip || !ma.clip->valid()) {
@@ -8969,6 +9361,7 @@ private:
         publishState(state);
     }
 
+    bool          planDue_ = false;
     ManagedActor  slots_[kMaxActors];
     ActorPoseSlot scratchPose_{};
 };

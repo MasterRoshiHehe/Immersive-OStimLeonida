@@ -17,6 +17,7 @@
 
 #include "config.h"
 #include "i18n.h"
+#include "menu_link_state.h"
 #include "natives.h"
 #include "ostim_alignment.h"
 #include "ostim_furniture.h"
@@ -177,6 +178,7 @@ struct ThreadActorState {
 struct ActorSnapshot {
     std::string name;
     bool        isPlayer      = false;
+    Ped         ped{};
     bool        isFemale      = true;
     float       excitement    = 0.0f;
     float       maxExcitement = 100.0f;
@@ -237,6 +239,108 @@ public:
     static constexpr float kRadToDeg = 180.0f / kPi;
 
     bool isActive() const { return active_; }
+
+    // ---- Standing up and walking somewhere else (fork: Immersive OStim) ----
+    // The scene goes on being one (people, clothes, excitement), but the game has their bodies.
+    struct Stand { Vector3 pos{}; float headingRad = 0.0f; };
+    bool isWalking() const { return walking_; }
+    bool releaseForWalk(const std::vector<Stand>& at) {
+        if (!active_ || walking_ || at.size() != actors_.size()) return false;
+        walking_ = true;
+        leaving_ = false;
+        nodeQueue_.clear();
+        if (autoMode_) toggleAutoMode();
+        for (size_t i = 0; i < actors_.size(); ++i) {
+            const Ped p = actors_[i].ped;
+            nat::setEntityCoords(p, at[i].pos, false, false, false, false, -1.0f);
+            nat::setEntityHeading(p, at[i].headingRad);
+            nat::setPedDesiredHeading(p, at[i].headingRad);
+            nat::forceAllHeadingValuesToAlign(p);
+            nat::freezeEntityPosition(p, false);
+            nat::setEntityCollision(p, true, true, false);
+            nat::setEntityVelocity(p, {0.0f, 0.0f, 0.0f});
+        }
+        publishSnapshot();
+        return true;
+    }
+    // same: the scene they came for, whatever the furniture
+    bool resumeAt(const FurnitureSpot& spot, bool same = false) {
+        if (!active_ || !walking_ || !graph_ || !spot.valid) return false;
+        walking_ = false;
+        for (ThreadActorState& a : actors_) {
+            // leaving the scene later puts them back here, beside it
+            a.savedPos     = nat::getEntityCoords(a.ped);
+            a.savedHeading = nat::getEntityHeading(a.ped);
+            lockPedForScene(a.ped, /*soft=*/true);
+            a.hasAppliedPos     = false;
+            a.coordsZCalibrated = false;
+            a.coordsZShift      = a.originZOffset;
+        }
+        furniture_            = spot;
+        anchorPos_            = {spot.pos.x, spot.pos.y, spot.surfaceZ};
+        anchorHeadingRad_     = spot.headingRad;
+        baseAnchorPos_        = anchorPos_;
+        baseAnchorHeadingRad_ = anchorHeadingRad_;
+        sceneShiftRotDeg_     = 0.0f;
+        const SceneNode* node = currentNode_;
+        if (!same && (!node || node->isTransition || !strutil::furnitureMatches(node->furnitureType, spot.type))) {
+            if (const SceneNode* fits = graph_->getRandomStartNode(actorCount(), spot.type)) node = fits;
+        }
+        autoFloorLiftZ_ = 0.0f;  // measured for the old place
+        enterNode(node, false);
+        publishSnapshot();
+        return true;
+    }
+    // Where the scene will put someone. Good once enterNode() has run, also before anybody is moved.
+    bool placeOf(int slot, Vector3& pos, float& headingRad) const {
+        if (!currentNode_ || !align_ || slot < 0 || slot >= static_cast<int>(actors_.size())) return false;
+        const ThreadActorState& a = actors_[static_cast<size_t>(slot)];
+        const ActorAlign al = align_->get(comboKey_, currentNode_->id, slot);
+        SceneOffset ao{};
+        if (slot < static_cast<int>(currentNode_->actors.size())) ao = currentNode_->actors[static_cast<size_t>(slot)].offset;
+        float target[3] = {0.0f, 0.0f, a.originZOffset}, bindT[3] = {0.0f, 0.0f, 0.056f};
+        if (!cb_.onQueryActorRoot || !cb_.onQueryActorRoot(a.ped, target, bindT)) return false;
+        const auto turn = [](float h, float x, float y, Vector3& o) {
+            o.x += std::cos(h) * x - std::sin(h) * y;
+            o.y += std::sin(h) * x + std::cos(h) * y;
+        };
+        pos = anchorPos_;
+        turn(anchorHeadingRad_, -currentNode_->offset.x, -currentNode_->offset.y, pos);
+        const float scene = anchorHeadingRad_ - currentNode_->offset.rot * kDegToRad;
+        turn(scene, -(target[0] + ao.x + al.x) - bindT[0], -(target[1] + ao.y + al.y) - bindT[1], pos);
+        headingRad = scene - ao.rot * kDegToRad + al.rotDeg * kDegToRad;
+        return std::isfinite(pos.x + pos.y + pos.z + headingRad);
+    }
+    // While they still stand around: the scene on the ground goes here
+    void setGround(Vector3 pos, float headingRad) {
+        if (!walking_) return;
+        furniture_.pos = pos; furniture_.surfaceZ = pos.z; furniture_.headingRad = headingRad;
+        anchorPos_ = baseAnchorPos_ = pos;
+        anchorHeadingRad_ = baseAnchorHeadingRad_ = headingRad;
+    }
+    // The scene is over, they get up: nothing goes on but holding everybody in place
+    bool isLeaving() const { return leaving_; }
+    void leave() {
+        nodeQueue_.clear();
+        if (autoMode_) toggleAutoMode();
+        leaving_ = true;
+    }
+    void holdPlaces() { applyAllActorTransforms(); }
+    // The game may do with them what it wants, at once
+    void letGo() {
+        reacted_ = true;
+        for (const ThreadActorState& a : actors_) {
+            nat::setEntityInvincible(a.ped, false);
+            nat::setPedCanRagdoll(a.ped, true);
+            nat::setPedCanRagdollFromPlayerImpact(a.ped, true);
+            nat::setBlockingOfNonTemporaryEvents(a.ped, false);
+            nat::setPedKeepTask(a.ped, false);
+            nat::hidePedWeaponForCutscene(a.ped, false);
+            nat::clearPedTasks(a.ped, true, true);
+        }
+    }
+    void keepTasks() { reacted_ = true; }  // whatever they are doing goes on after the scene
+    bool wantsEnd() const { return wantsEnd_; }  // it has come to its own end
     bool isPaused() const { return paused_; }
     void setPaused(bool p) { paused_ = active_ && p; }
     void stepPausedTime(float deltaSec) {
@@ -403,7 +507,8 @@ public:
                const SceneNode* startNode,
                GraphTable& graph,
                AlignmentDB& align,
-               const ThreadCallbacks& cb) {
+               const ThreadCallbacks& cb,
+               bool onFoot = false) {  // they stay where they stand until resumeAt()
         if (active_) {
             stop(true);
         }
@@ -478,8 +583,14 @@ public:
 
         // Lock & prepare peds cleanly
         for (const ThreadActorState& a : actors_) {
-            lockPedForScene(a.ped);
+            if (!onFoot) { lockPedForScene(a.ped); continue; }
+            nat::setBlockingOfNonTemporaryEvents(a.ped, true);
+            nat::setPedKeepTask(a.ped, true);
+            nat::forcePedUnarmed(a.ped);
+            nat::clearPedTasks(a.ped, true, true);
         }
+        walking_ = onFoot;
+        leaving_ = reacted_ = wantsEnd_ = false;
 
         active_              = true;
         sceneElapsedSec_     = 0.0f;
@@ -500,7 +611,7 @@ public:
         enterNode(initial, false);
 
         // Optional undress immediately at scene start (if undressAtStart is enabled)
-        if (undressAtStart_ && (cb_.onUndress || cb_.onUndressVsu)) {
+        if (undressAtStart_ && !menu_link::hosted() && (cb_.onUndress || cb_.onUndressVsu)) {
             const bool bottomOnly = (vsuMode_ == vsu::VsuMode::BottomOnly);
             for (int i = 0; i < static_cast<int>(actors_.size()); ++i) {
                 const bool noStrip = (currentNode_ && i < static_cast<int>(currentNode_->actors.size())) &&
@@ -551,6 +662,9 @@ public:
 
     void stop(bool redress = true) {
         if (!active_ && actors_.empty()) return;
+        const bool onFoot = walking_;  // they stand somewhere already: leave them there
+        const bool reacted = reacted_;
+        walking_ = leaving_ = reacted_ = wantsEnd_ = false;
 
         for (ThreadActorState& a : actors_) {
             if (nat::doesEntityExist(a.ped)) {
@@ -564,7 +678,7 @@ public:
                     if (redress && cb_.onRedress) {
                         cb_.onRedress(a.ped);
                     }
-                    unlockPedAfterScene(a, resetPositionOnEnd_, furniture_);
+                    unlockPedAfterScene(a, resetPositionOnEnd_ && !onFoot, onFoot ? FurnitureSpot{} : furniture_, onFoot, reacted);
                 }
             }
         }
@@ -607,6 +721,17 @@ public:
                 stop(redressOnEnd_);
                 return;
             }
+        }
+
+        if (walking_) {  // the game moves them
+            publishSnapshot();
+            return;
+        }
+
+        if (leaving_) {
+            applyAllActorTransforms();
+            publishSnapshot();
+            return;
         }
 
         // 1b. One-shot Auto Ground-Floor Lift (measured once after all transitions + pose crossfade settle, then locked!)
@@ -1556,6 +1681,8 @@ public:
 private:
     bool                          active_           = false;
     bool                          paused_           = false;
+    bool                          walking_          = false;
+    bool                          leaving_          = false, reacted_ = false, wantsEnd_ = false;
     GraphTable*                   graph_            = nullptr;
     AlignmentDB*                  align_            = nullptr;
     ThreadCallbacks               cb_{};
@@ -1795,8 +1922,8 @@ private:
         return std::max(0.1f, currentNode_->speeds[static_cast<size_t>(idx)].displaySpeed);
     }
 
-    static void lockPedForScene(Ped ped) {
-        nat::clearPedTasksImmediately(ped, false, true);
+    static void lockPedForScene(Ped ped, bool soft = false) {  // soft: they stand still already, no jump to another pose
+        if (!soft) nat::clearPedTasksImmediately(ped, false, true);
         nat::taskClearLookAt(ped);
         nat::setPedCanUseAutoConversationLookat(ped, false);
         nat::setBlockingOfNonTemporaryEvents(ped, true);
@@ -1812,7 +1939,7 @@ private:
         nat::taskStandStill(ped, -1);
     }
 
-    static void unlockPedAfterScene(const ThreadActorState& a, bool resetPosition, const FurnitureSpot& furn) {
+    static void unlockPedAfterScene(const ThreadActorState& a, bool resetPosition, const FurnitureSpot& furn, bool onFoot = false, bool reacted = false) {
         // Restore ped to standing height at savedPos before re-enabling collision & gravity
         // (origBodySize has already been restored, so use original pre-scene originZOffset)
         const std::string fType = strutil::canonicalFurniture(furn.type);
@@ -1878,6 +2005,8 @@ private:
         nat::hidePedWeaponForCutscene(a.ped, false);
         // Immediately abort infinite TASK_STAND_STILL(-1) so contextual game prompts
         // (phone, safehouse sleep/bed, world interactions) are never left task-locked.
+        if (reacted) return;  // they are busy with what ended the scene
+        if (onFoot) { nat::clearPedTasks(a.ped, true, true); return; }
         nat::clearPedTasksImmediately(a.ped, false, true);
         nat::setEntityVelocity(a.ped, {0.0f, 0.0f, 0.0f});
     }
@@ -2022,7 +2151,7 @@ private:
     }
 
     void applyActorTransform(int slot) {
-        if (!currentNode_ || !align_ || slot < 0 || slot >= static_cast<int>(actors_.size())) return;
+        if (walking_ || !currentNode_ || !align_ || slot < 0 || slot >= static_cast<int>(actors_.size())) return;
         ThreadActorState& a = actors_[static_cast<size_t>(slot)];
         const ActorAlign al = align_->get(comboKey_, currentNode_->id, slot);
 
@@ -2192,7 +2321,7 @@ private:
     // stage is HELD while the clips cross-fade (0.25 s) and settle, then the new stage is measured once and the lift
     // EASES to the new value. Before, it dropped to 0 at the switch and popped to the new value 0.40 s later: two hard
     // jerks of the whole scene on every switch.
-    static constexpr float kAutoFloorSettleSec = 0.40f;  // 0.25 s pose crossfade + 0.15 s settle (as before)
+    static float autoFloorSettleSec() { return blend::g_lastFade + 0.15f; }  // the fade between the poses + 0.15 s settle
     static constexpr float kAutoFloorEaseSec   = 0.50f;  // smoothstep, no velocity step at either end
 
     void holdAutoFloorLift() {
@@ -2232,7 +2361,7 @@ private:
 
         // Wait for the skeleton crossfade + settle margin so all actors are in the final scene pose before measuring
         autoFloorWarmupSec_ += dtSec;
-        if (autoFloorWarmupSec_ < kAutoFloorSettleSec) {
+        if (autoFloorWarmupSec_ < autoFloorSettleSec()) {
             return;
         }
 
@@ -2252,7 +2381,7 @@ private:
         autoFloorLocked_   = true;
         char logBuf[160];
         std::snprintf(logBuf, sizeof(logBuf), "[OStimGTA] FloorLift: held=%.3f -> target=%.3f (ease %.2fs after %.2fs settle)",
-                      held, autoFloorTargetZ_, autoFloorEasing_ ? kAutoFloorEaseSec : 0.0f, kAutoFloorSettleSec);
+                      held, autoFloorTargetZ_, autoFloorEasing_ ? kAutoFloorEaseSec : 0.0f, autoFloorSettleSec());
         logLine(logBuf);
     }
 
@@ -2655,6 +2784,12 @@ private:
         sig.wantsFullStrip  = wantFull;
         sig.excitement      = a.excitement;
         sig.currentStage    = a.vsu.currentStage;
+        if (menu_link::hosted()) {  // Immersive OStim: clothes come off for what is being done, not for the mood or a kiss
+            sig.undressAtStart = false;
+            sig.excitement     = 0.0f;
+            sig.isKissing = sig.isForeplay = false;
+            sig.isIdlePose = !sig.isSexualAction && !sig.isOral && !sig.wantsTorsoStrip && !sig.wantsLowerStrip && !sig.wantsFullStrip;
+        }
         return sig;
     }
 
@@ -2691,7 +2826,7 @@ private:
     }
 
     void startAnimationsForCurrentSpeed(bool crossfade) {
-        if (!currentNode_ || !graph_) return;
+        if (!currentNode_ || !graph_ || leaving_) return;
 
         const float playSpeed = currentPlaybackSpeed();
         const bool  loopNode  = !currentNode_->isTransition;
@@ -2721,7 +2856,7 @@ private:
     }
 
     void enterNode(const SceneNode* node, bool crossfade) {
-        if (!node) return;
+        if (!node || leaving_) return;
         currentNode_                = node;
         const int maxSpdIdx         = std::max(0, static_cast<int>(node->speeds.size()) - 1);
         speedIdx_                   = std::clamp(node->defaultSpeed, 0, maxSpdIdx);
@@ -2991,7 +3126,7 @@ private:
                     a.climaxTimer = 0.0f;
                     a.excitement  = postOrgasmExcitement_;
                     if (endOnPlayerOrgasm_ && a.isPlayer) {
-                        stop(redressOnEnd_);
+                        wantsEnd_ = true;
                         return;
                     }
                     if (endOnAllOrgasm_) {
@@ -3003,7 +3138,7 @@ private:
                             }
                         }
                         if (allClimaxed) {
-                            stop(redressOnEnd_);
+                            wantsEnd_ = true;
                             return;
                         }
                     }

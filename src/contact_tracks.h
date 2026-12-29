@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "move_plan.h"
+
 namespace ostim::contacts {
 
 enum Effector : uint8_t { EFF_L_HAND = 0, EFF_R_HAND = 1, EFF_MOUTH = 2, EFF_L_FOOT = 3, EFF_R_FOOT = 4, EFF_COUNT = 5 };
@@ -230,7 +232,10 @@ inline int gatherHandTargets(const StateT& st, int actorIdx, int actorCount, int
     float alpha = 1.0f;  // same clip crossfade as sampleActorPoseInto
     if (me.prevClip && me.fadeDurationSec > 1e-4f) {
         const float elapsed = static_cast<float>(nowSec - me.fadeStartQpcSec);
-        if (elapsed >= 0.0f && elapsed < me.fadeDurationSec) alpha = elapsed / me.fadeDurationSec;
+        if (elapsed < me.fadeDurationSec) {
+            const float x = elapsed / me.fadeDurationSec;
+            alpha = me.plan && me.plan->moves[hand] ? plan::limbAt(*me.plan, hand, x) : blend::ease(x);  // lets go when it lifts
+        }
     }
     add(me.contactTrack, me.sceneSlot, clipSec, me.looping, alpha, 2, false);
     if (alpha < 1.0f) add(me.prevContactTrack, me.prevSceneSlot, me.prevClipTime, false, 1.0f - alpha, 1, true);

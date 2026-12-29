@@ -60,6 +60,8 @@
 #include "ostim_thread.h"
 #include "freecam.h"
 #include "cinematic_cam.h"
+#include "menu_cam.h"
+#include "person_cam.h"
 #include "cam_perframe_hook.h"
 #include "scene_lighting.h"
 #include "photomode.h"
@@ -71,6 +73,7 @@
 #include "facial_expressions.h"
 #include "audio_engine.h"
 #include "ui_overlay.h"
+#include "menu_link.h"
 #include "external_api.h"
 
 namespace {
@@ -90,7 +93,7 @@ static std::atomic<bool>    g_hudVisible{true};
 
 // Atomic copies of configured keybindings for lock-free keyboardHandler / kb_filter access
 struct AtomicKeyMap {
-    std::atomic<DWORD> menuStart{VK_OEM_1};
+    std::atomic<DWORD> menuStart{VK_MULTIPLY};
     std::atomic<DWORD> endScene{VK_END};
     std::atomic<DWORD> freeCam{VK_OEM_7};
     std::atomic<DWORD> speedDown{VK_OEM_COMMA};
@@ -164,6 +167,9 @@ static OStimThread                  g_thread;
 static FreeCam                      g_freeCam;
 static SceneZoomCam                 g_sceneZoomCam;
 static CinematicCam                 g_cineCam;
+static PersonCam                    g_personCam;    // the game's camera, around another person of the scene
+static MenuCam                      g_menuCam;      // beside the host's menu, while the game's camera is chosen
+static MenuCam::Stick               g_menuStick;
 static SceneLighting                g_lighting;
 static PhotoMode                    g_photoMode;
 static FacialEngine                 g_facial;
@@ -1188,8 +1194,11 @@ static ThreadCallbacks makeThreadCallbacks() {
             clip = s_fallback;
         }
         const SceneNode* node = g_thread.currentNode();
+        if (!crossfade) blend::g_lastFade = 0.25f;
         const contacts::Track* track = node ? contacts::find(node->id, g_thread.speedIndex()) : nullptr;
-        if (!g_skelMgr.setActorAnim(actorSlot, ped, clip, phaseSec, speed, looping, crossfade, track)) {
+        const float stage[4] = {node ? node->offset.x : 0.0f, node ? node->offset.y : 0.0f, node ? node->offset.z : 0.0f,
+                                node ? -node->offset.rot * FreeCam::kDeg2Rad : 0.0f};
+        if (!g_skelMgr.setActorAnim(actorSlot, ped, clip, phaseSec, speed, looping, crossfade, track, stage)) {
             logf("WARN: setActorAnim failed for slot=%d clip=%s", actorSlot, animStem.c_str());
         }
     };
@@ -2083,6 +2092,8 @@ static void stopActiveScene(bool redress) {
 
 static void publishUiViewState();
 
+namespace walk_over { static void comeTogether(); static void finish(); static bool upperOnly(); }
+
 static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitNode, bool preserveSlotOrder = false) {
     if (!g_engineReady) {
         setBanner(i18n::tr(i18n::Str::MsgEngineRequired), 4500ULL, true);
@@ -2157,13 +2168,17 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
         stopActiveScene(false);
     }
 
-    const bool ok = g_thread.start(peds, furnPtr, startNode, g_graph, g_alignDB, makeThreadCallbacks());
+    skel::findAfterPose();
+    skel::g_walkHold.store(true, std::memory_order_release);  // nothing of the scene is drawn before walk_over::tick()
+    const bool ok = g_thread.start(peds, furnPtr, startNode, g_graph, g_alignDB, makeThreadCallbacks(), true);
     if (!ok) {
+        skel::g_walkHold.store(false, std::memory_order_release);
         return false;
     }
+    walk_over::comeTogether();
 
     g_sceneActive.store(true, std::memory_order_relaxed);
-    if (!g_scriptedSceneCamMode) {
+    if (!g_scriptedSceneCamMode && !walk_over::upperOnly()) {
         nat::setScriptedSceneMode(true);
         g_scriptedSceneCamMode = true;
     }
@@ -2192,6 +2207,11 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
         if (g_cineCam.startDirector(buildCineShotContext(), g_freeCam.rotIsDegrees())) {
             g_cineCamActive.store(true, std::memory_order_relaxed);
         }
+    } else if (menu_link::hosted()) {
+        // With another plugin as the menu a scene keeps the camera the player is in.
+        if (g_sceneZoomCam.isActive()) {
+            g_sceneZoomCam.disable();
+        }
     } else {
         // Default on scene start: First-Person POV on Actor 0 (POV 1)
         if (g_sceneZoomCam.isActive()) {
@@ -2218,6 +2238,9 @@ static bool startSceneWithPeds(std::vector<Ped> peds, const SceneNode* explicitN
          startNode->id.c_str(), peds.size(), furnType.c_str());
     return true;
 }
+
+static void pauseSequenceForUser();
+#include "walk_over.h"  // L2: furniture, standing up and walking over
 
 static bool start1PSolo(const SceneNode* explicitNode = nullptr) {
     const Ped player = nat::playerPedId();
@@ -2943,7 +2966,7 @@ static void processUiCommands() {
             }
 
             case ui::UiCommandType::END_SCENE:
-                stopActiveScene(g_cfg.redressOnEnd);
+                walk_over::finish();
                 break;
 
             case ui::UiCommandType::NAVIGATE_SCENE: {
@@ -3372,6 +3395,7 @@ static void processUiCommands() {
             case ui::UiCommandType::TOGGLE_FREECAM:
                 if (g_freeCam.isActive()) {
                     g_freeCam.disable();
+                    logf("Camera: free off");
                     g_freeCamActive.store(false, std::memory_order_relaxed);
                     setBanner(i18n::tr(i18n::Str::MsgFreeCamOff), 2000ULL, false);
                 } else {
@@ -3392,7 +3416,9 @@ static void processUiCommands() {
                     const float hdg = g_thread.isActive()
                                           ? g_thread.anchorHeadingRad()
                                           : (nat::getEntityHeading(nat::playerPedId()) * FreeCam::kDeg2Rad);
-                    if (g_freeCam.enable(center, hdg)) {
+                    const bool freeOn = g_freeCam.enable(center, hdg);
+                    logf("Camera: free %s", freeOn ? "on" : "not possible");
+                    if (freeOn) {
                         g_freeCam.setOrbit(g_cfg.freeCamStartOrbit);
                         g_freeCamActive.store(true, std::memory_order_relaxed);
                         g_ui.closeMenu();
@@ -3421,6 +3447,7 @@ static void processUiCommands() {
                     const int dir = (cmd.intValue < 0) ? -1 : +1;
                     const CineMode nextMode = g_cineCam.cycleMode(ctx, g_freeCam.rotIsDegrees(), dir);
                     g_cineCamActive.store(nextMode != CineMode::Off, std::memory_order_relaxed);
+                    logf("Camera: %s", nextMode == CineMode::Director ? "Director" : nextMode == CineMode::FirstPersonPOV ? "first person" : "the game's");
                     if (nextMode == CineMode::Director) {
                         setBanner(i18n::tr(i18n::Str::MsgCineDirectorOn), 2800ULL, false);
                     } else if (nextMode == CineMode::FirstPersonPOV) {
@@ -3626,6 +3653,10 @@ static void processUiCommands() {
                 g_cfg.useContactTracks            = p.useContactTracks;
                 g_cfg.enableHeadIK                = p.enableHeadIK;
                 g_cfg.enableLegIK                 = p.enableLegIK;
+                g_cfg.enablePlannedMoves          = p.enablePlannedMoves;
+                g_cfg.walkToScene                 = p.walkToScene;
+                g_cfg.upperBodyOnly               = p.upperBodyOnly;
+                g_cfg.endWhenDisturbed            = p.endWhenDisturbed;
                 g_cfg.enableBodyPhysics           = p.enableBodyPhysics;
                 g_cfg.bodyPhysicsStrength         = std::clamp(p.bodyPhysicsStrength, 0.0f, 2.0f);
                 g_cfg.enablePPA                   = p.enablePPA;
@@ -4821,6 +4852,7 @@ static void publishUiViewState() {
             hv.label       = as.name + " (" +
                              i18n::tr(as.isFemale ? i18n::Str::GenderShortF : i18n::Str::GenderShortM) + ")";
             hv.isPlayer    = as.isPlayer;
+            hv.ped         = as.ped;
             hv.isFemale    = as.isFemale;
             hv.excitement  = as.excitement;
             hv.isClimaxing = as.isClimaxing;
@@ -5009,6 +5041,12 @@ static void onKey(DWORD key, WORD /*repeats*/, BYTE scanCode, BOOL isExtended,
         }
     }
 
+    // Another plugin's menu is up: what is typed or chosen there is no hotkey here.
+    if (menu_link::menuUp()) {
+        g_menuKeyDownTick.store(0, std::memory_order_relaxed);
+        return;
+    }
+
     const bool inScene  = g_sceneActive.load(std::memory_order_relaxed);
     const bool menuOpen = g_ui.isMenuOpen();
 
@@ -5050,7 +5088,7 @@ static void onKey(DWORD key, WORD /*repeats*/, BYTE scanCode, BOOL isExtended,
     const DWORD kAutoLight    = g_keys.autoLight.load(std::memory_order_relaxed);
 
     // ---- 0b. Master Hide/Show ALL UI key (default 'H'; works even when a menu is open) ----
-    if (!isUpNow && !wasDownBefore && kHideAllUi != 0 && key == kHideAllUi &&
+    if (!isUpNow && !wasDownBefore && kHideAllUi != 0 && key == kHideAllUi && !menu_link::hosted() &&
         g_ui.rebindCaptureIndex() < 0) {
         g_ui.toggleAllUiHidden();
         syncKbFilterMode();
@@ -5279,7 +5317,7 @@ static int       g_savedMaxWantedLevel    = 5;
 static ULONGLONG g_lastWantedApplyMs      = 0;
 
 static void tickWantedSuppression(bool sceneActive, ULONGLONG nowMs) {
-    const bool wantSuppress = sceneActive && g_cfg.suppressWantedInScene;
+    const bool wantSuppress = sceneActive && g_cfg.suppressWantedInScene && !g_cfg.endWhenDisturbed;
     const Ped  player       = nat::playerPedId();
     if (wantSuppress) {
         if (!g_wantedSuppressedActive) {
@@ -5304,11 +5342,129 @@ static void tickWantedSuppression(bool sceneActive, ULONGLONG nowMs) {
     }
 }
 
+// The game's idle camera is thrown out during a scene, its cinematic camera stays when the player turned it on. The game
+// may report that one as idle, too; but an idle camera only comes after a long time without any input.
+static uint64_t g_lastPadInputMs = 0;
+static void guardGameCinematicCam(uint64_t nowMs) {
+    static int s_was = 0;
+    static bool s_keep = false;
+    const int now = (nat::isCinematicCamRendering() ? 1 : 0) | (nat::isCinematicIdleCamRendering() ? 2 : 0);
+    if (now != s_was) {
+        uint64_t since = g_lastPadInputMs ? nowMs - g_lastPadInputMs : ~0ULL;
+        LASTINPUTINFO li{sizeof(li), 0};
+        if (GetLastInputInfo(&li)) since = std::min<uint64_t>(since, static_cast<DWORD>(GetTickCount() - li.dwTime));
+        if (now == 0) s_keep = false;
+        else if (s_was == 0) s_keep = since < 10000ULL;
+        logf("Game camera: cinematic=%d idle=%d last input %llu ms ago -> %s", now & 1, now >> 1,
+             static_cast<unsigned long long>(since), now == 0 ? "off" : (s_keep || !(now & 2)) ? "stays" : "ended");
+        s_was = now;
+    }
+    if ((now & 2) && !s_keep) nat::triggerCinematicCamExit();
+}
+
+// The stick would turn the player's frozen ped, and the scene turn it back: she shakes, and so does what hangs on her.
+static void holdPlayerStill() {
+    if (walk_over::upperOnly()) return;
+    const Ped player = nat::playerPedId();
+    for (const auto& a : g_thread.actors()) {
+        if (a.ped != player) continue;
+        nat::disableControlActionHash(0, 0x4D8FB4C1u);  // INPUT_MOVE_LR
+        nat::disableControlActionHash(0, 0xFDA83190u);  // INPUT_MOVE_UD
+        return;
+    }
+}
+
+// Who the camera and the menus are about: chosen with D-pad right, or by looking through somebody's eyes. Always the
+// player again when the scene is over. Returns the place among the actors, `me` the player's (-1: not in it).
+static int tickPerson(Ped player, int& me) {
+    static Ped s_who{};
+    me = -1;
+    const int want = menu_link::g_personWanted.exchange(-1);
+    if (!g_thread.isActive()) {
+        if (s_who.valid()) logf("Person: the player again, the scene is over");
+        s_who = {};
+        menu_link::g_person.store(0);
+        return 0;
+    }
+    const auto& actors = g_thread.actors();
+    int at = -1;
+    for (int i = 0; i < static_cast<int>(actors.size()); ++i) {
+        if (actors[static_cast<size_t>(i)].ped == player) me = i;
+        if (s_who.valid() && actors[static_cast<size_t>(i)].ped == s_who) at = i;
+    }
+    if (at < 0) at = std::max(0, me);
+    const bool pov = g_cineCam.isActive() && g_cineCam.mode() == CineMode::FirstPersonPOV;
+    if (want >= 0 && want < static_cast<int>(actors.size())) {
+        if (pov && g_cineCam.povActorIdx() != want) {
+            g_freeCam.ensureRotationUnits();
+            g_cineCam.startPOV(want, buildCineShotContext(), g_freeCam.rotIsDegrees());
+        }
+        if (want != at) { logf("Person: %d of %d%s", want + 1, static_cast<int>(actors.size()), want == me ? ", the player" : ""); g_viewDirty = true; }
+        at = want;
+    } else if (pov) {
+        at = std::clamp(g_cineCam.povActorIdx(), 0, std::max(0, static_cast<int>(actors.size()) - 1));  // chosen in the menu
+    }
+    s_who = at == me || actors.empty() ? Ped{} : actors[static_cast<size_t>(at)].ped;
+    menu_link::g_person.store(at);
+    return at;
+}
+
 static void tickGamepad(uint64_t nowMs) {
     g_gamepadCamAxes = {};
-    const gamepad::GamepadFrame gf = g_gamepad.poll(
+    g_menuStick = {};
+    const bool directorOn = g_cineCam.isActive() && g_cineCam.mode() == CineMode::Director;
+    menu_link::g_hints.store((g_thread.isActive() ? OML_HINT_SCENE : 0) | (directorOn ? OML_HINT_DIRECTOR : 0), std::memory_order_relaxed);
+    if (menu_link::prompts() && !menu_link::menuUp() && !g_thread.isActive()) {
+        // The prompts' buttons are not for jumping and hitting now
+        for (uint32_t h : {0xD9D0E1C0u, 0xB2F377E8u, 0xE30CD707u, 0x06052D11u}) nat::disableControlActionHash(0, h);
+    }
+    gamepad::GamepadFrame gf = g_gamepad.poll(
         nowMs, g_cfg.gamepadEnabled, g_cfg.gamepadMenuChord,
         g_cfg.gamepadDeadzone, g_cfg.gamepadInvertY, g_cfg.gamepadEndSceneBind);
+    {
+        std::lock_guard<std::mutex> lk(menu_link::g_padMtx);
+        OmlPad& p = menu_link::g_pad;
+        p.ticks++; p.connected = gf.connected; p.held = gf.connected ? gf.held : 0u;
+        p.lx = gf.lx; p.ly = gf.ly; p.rx = gf.rx; p.ry = gf.ry; p.lt = gf.lt; p.rt = gf.rt;
+    }
+    if (menu_link::wheel() && !menu_link::menuUp()) {
+        // The game's own wheel is up with our entries: it needs its controls, OStim's buttons wait
+        if (cam_hook::isInstalled()) cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+        if (!gf.menuChordJustPressed) return;
+    }
+
+    if ((gf.held & gamepad::kBtnB) && !(gf.held & (gamepad::kBtnLeftShoulder | gamepad::kBtnRightShoulder | gamepad::kBtnDpadDown))) {
+        menu_link::g_hints.fetch_or(OML_HINT_B, std::memory_order_relaxed);
+    }
+    // L1 / R1 change no camera while the other plugin has the menu: the cameras are there and in the D-pad down list
+    const auto camBind = [&](int bind) {
+        if (menu_link::hosted() && (bind == gamepad::kBindLB || bind == gamepad::kBindRB)) return false;
+        return gamepad::isActionBindPressed(gf, bind);
+    };
+
+    if (gf.held || gf.lx != 0.0f || gf.ly != 0.0f || gf.rx != 0.0f || gf.ry != 0.0f || gf.lt > 0.0f || gf.rt > 0.0f) {
+        g_lastPadInputMs = nowMs;
+    }
+
+    if (menu_link::menuUp()) {  // the pad's buttons belong to the other plugin's menu, its sticks to our cameras
+        const bool pov = g_cineCam.isActive() && g_cineCam.mode() == CineMode::FirstPersonPOV;
+        g_gamepadCamAxes.sens = g_cfg.gamepadStickSensitivity;
+        if (gf.connected) g_menuStick = {gf.lx, gf.ly, gf.rx, gf.ry};
+        if (gf.connected && (g_freeCam.isActive() || pov)) {
+            g_gamepadCamAxes.active = true;
+            g_gamepadCamAxes.lookX  = gf.rx;
+            g_gamepadCamAxes.lookY  = gf.ry;
+            if (g_freeCam.isActive()) {
+                g_gamepadCamAxes.moveFwd  = gf.ly;
+                g_gamepadCamAxes.moveSide = gf.lx;
+            }
+        }
+        if (cam_hook::isInstalled()) {
+            cam_hook::publishGamepadAxes(g_gamepadCamAxes.active, g_gamepadCamAxes.moveFwd, g_gamepadCamAxes.moveSide, 0.0f,
+                                         g_gamepadCamAxes.lookX, g_gamepadCamAxes.lookY, 0.0f, g_gamepadCamAxes.sens);
+        }
+        return;
+    }
 
     const bool menuOpen = g_ui.isMenuOpen();
     const bool inScene  = g_thread.isActive();
@@ -5458,6 +5614,50 @@ static void tickGamepad(uint64_t nowMs) {
         return;
     }
 
+    // Holding D-pad down is the game's camera menu: what is pressed meanwhile is for the game. Our own D-pad down action
+    // comes when it is let go after a short press with nothing else.
+    if (!s_gpQuickAlignActive) {
+        static uint64_t s_downMs = 0;
+        static bool     s_downAlone = false;
+        if (gf.justPressed & gamepad::kBtnDpadDown) { s_downMs = nowMs; s_downAlone = true; }
+        if (gf.held & gamepad::kBtnDpadDown) {
+            if (gf.held & ~gamepad::kBtnDpadDown) s_downAlone = false;
+            if (nowMs - s_downMs >= 250ULL) menu_link::g_hints.fetch_or(OML_HINT_CAMERA_LIST, std::memory_order_relaxed);
+            // One of the game's own cameras is chosen there: ours would hide it
+            if ((g_cineCam.isActive() || g_freeCam.isActive()) && (gf.justPressed & (gamepad::kBtnA | gamepad::kBtnB | gamepad::kBtnX | gamepad::kBtnY))) {
+                ui::MenuLink::setCamera(OML_CAM_GAME);
+            }
+            if (cam_hook::isInstalled()) {
+                cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+            }
+            return;
+        }
+        if ((gf.justReleased & gamepad::kBtnDpadDown) && s_downAlone && nowMs - s_downMs < 300ULL) {
+            gf.justPressed |= gamepad::kBtnDpadDown;
+        }
+    }
+
+    // D-pad right is the game's button for changing characters: held, it is about who of the scene it is (the host shows
+    // the game's boxes). A short press still makes the scene faster.
+    if (!s_gpQuickAlignActive && menu_link::hosted() && g_thread.actorCount() >= 2 && !g_freeCam.isActive() &&
+        !(menu_link::g_look.load(std::memory_order_relaxed) & (OML_LOOK_WALKING | OML_LOOK_HELD))) {
+        static uint64_t s_rightMs = 0;
+        static bool     s_rightAlone = false;
+        if (gf.justPressed & gamepad::kBtnDpadRight) { s_rightMs = nowMs; s_rightAlone = true; }
+        if ((gf.held & gamepad::kBtnDpadRight) && s_rightMs) {
+            if (gf.held & ~gamepad::kBtnDpadRight) s_rightAlone = false;
+            if (nowMs - s_rightMs >= 200ULL || !s_rightAlone) menu_link::g_hints.fetch_or(OML_HINT_PEOPLE, std::memory_order_relaxed);
+            if (cam_hook::isInstalled()) {
+                cam_hook::publishGamepadAxes(false, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, g_cfg.gamepadStickSensitivity);
+            }
+            return;
+        }
+        if ((gf.justReleased & gamepad::kBtnDpadRight) && s_rightMs) {
+            if (s_rightAlone && nowMs - s_rightMs < 200ULL) gf.justPressed |= gamepad::kBtnDpadRight;
+            s_rightMs = 0;
+        }
+    }
+
     // Deliberate End Scene: LB+B chord OR View/Back hold >= 0.8s
     if (gf.endSceneChordPressed || gf.backHoldFired) {
         s_gpQuickAlignActive = false;
@@ -5535,7 +5735,7 @@ static void tickGamepad(uint64_t nowMs) {
     }
 
     // Speed Down / Up (or frame step in frozen PhotoMode)
-    if (gamepad::isSpeedDownPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam)) {
+    if (gamepad::isSpeedDownPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam || menu_link::hosted())  /* L2 looks for furniture then; the D-pad stays */) {
         if (g_photoFrozen.load(std::memory_order_relaxed)) {
             ui::UiCommand cmd{};
             cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
@@ -5546,7 +5746,7 @@ static void tickGamepad(uint64_t nowMs) {
         }
         g_viewDirty = true;
     }
-    if (gamepad::isSpeedUpPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam)) {
+    if (gamepad::isSpeedUpPressed(gf, g_cfg.gamepadBindSpeed, inFreeCam || menu_link::hosted())) {
         if (g_photoFrozen.load(std::memory_order_relaxed)) {
             ui::UiCommand cmd{};
             cmd.type     = ui::UiCommandType::PHOTO_STEP_FRAME;
@@ -5587,17 +5787,17 @@ static void tickGamepad(uint64_t nowMs) {
             g_viewDirty = true;
         }
         if ((gf.justPressed & gamepad::kBtnB) ||
-            gamepad::isActionBindPressed(gf, g_cfg.gamepadBindFreeCam)) {
+            camBind(g_cfg.gamepadBindFreeCam)) {
             g_ui.pushCommand({ui::UiCommandType::TOGGLE_FREECAM});
             g_viewDirty = true;
         }
     } else {
         // Normal Scene / Cinematic / POV mode
-        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindFreeCam)) {
+        if (camBind(g_cfg.gamepadBindFreeCam)) {
             g_ui.pushCommand({ui::UiCommandType::TOGGLE_FREECAM});
             g_viewDirty = true;
         }
-        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindCineCam)) {
+        if (camBind(g_cfg.gamepadBindCineCam)) {
             ui::UiCommand cmd{};
             cmd.type     = ui::UiCommandType::TOGGLE_CINEMATIC_CAM;
             cmd.intValue = +1;
@@ -5608,7 +5808,7 @@ static void tickGamepad(uint64_t nowMs) {
             g_ui.pushCommand({ui::UiCommandType::SWAP_ROLES, +1});
             g_viewDirty = true;
         }
-        if (gamepad::isActionBindPressed(gf, g_cfg.gamepadBindSearchMenu)) {
+        if (!menu_link::prompts() && gamepad::isActionBindPressed(gf, g_cfg.gamepadBindSearchMenu)) {
             g_sigToggleSearchMenu.store(true, std::memory_order_relaxed);
             g_viewDirty = true;
         }
@@ -5994,6 +6194,9 @@ static void scriptMainImpl() {
         const ULONGLONG nowMs  = GetTickCount64();
 
         // ---- 0. On-demand GTA VI language refresh when menu opens (zero background polling) ----
+        if (menu_link::g_langRefresh.exchange(false)) {
+            g_needLangRefresh.store(true, std::memory_order_relaxed);
+        }
         if (g_needLangRefresh.exchange(false, std::memory_order_acq_rel)) {
             refreshDetectedLanguageFromGame();
         }
@@ -6129,11 +6332,15 @@ static void scriptMainImpl() {
                     face_driver::updateActorSkelPtr(i, g_skelMgr.getActorSkelObj(actors[static_cast<size_t>(i)].ped));
                 }
             }
-            if (nat::isCinematicIdleCamRendering() || nat::isCinematicCamRendering()) {
-                nat::triggerCinematicCamExit();
-            }
+            guardGameCinematicCam(nowMs);
+            holdPlayerStill();
             g_thread.tick(dtSec);
             tickSequences(dtSec);
+            g_skelMgr.planMoves(g_cfg.enablePlannedMoves);
+            if (static uint32_t said = 0; said != g_skelMgr.plansMade) {
+                said = g_skelMgr.plansMade;
+                logf("Planned move %u: %.2f s, %d hands and feet, thought out in %.1f ms", said, g_skelMgr.lastPlanSec, g_skelMgr.lastPlanLimbs, g_skelMgr.lastPlanMs);
+            }
             g_audio.tick();
             if (!g_thread.isActive()) {
                 // Scene stopped internally (e.g., an actor died/despawned)
@@ -6148,6 +6355,8 @@ static void scriptMainImpl() {
                 }
             }
         }
+
+        walk_over::tick(nowMs, dtSec);
 
         if (!g_thread.isActive() && (g_seqPlayer.active() || g_seqRecorder.active())) tickSequences(0.0f);
 
@@ -6412,7 +6621,8 @@ static void scriptMainImpl() {
         const ui::UiPanel curPanel = g_ui.currentPanel();
         const bool menuOpen        = (curPanel != ui::UiPanel::NONE && curPanel != ui::UiPanel::HUD_ONLY);
         const bool typingOrRebind  = g_ui.isTextInputActive() || (g_ui.rebindCaptureIndex() >= 0);
-        const int  wheelDelta      = hooks::kb_filter::consumeWheelDelta();
+        const int  wheelTurned     = hooks::kb_filter::consumeWheelDelta();
+        const int  wheelDelta      = menu_link::menuUp() ? 0 : wheelTurned;  // the other plugin's menu scrolls with it
         if (g_engineReady && !camHookAttempted && (g_freeCam.isActive() || g_cineCam.isActive())) {
             camHookAttempted = true;
             const bool ok = cam_hook::install(gameBase);
@@ -6463,6 +6673,21 @@ static void scriptMainImpl() {
                 s_gpFbKey  = -1;
             }
         }
+        int meIdx = -1;
+        const int personIdx = tickPerson(curPlayerPed, meIdx);
+        const bool ownCam = g_freeCam.isActive() || g_cineCam.isActive();
+        cine_math::Vec3 meAt{}, personAt{};
+        bool personCam = g_thread.isActive() && !ownCam && !menu_link::menuUp() && meIdx >= 0 && personIdx != meIdx &&
+                         !nat::isCinematicCamRendering();
+        if (personCam) {
+            const auto& people = g_thread.actors();
+            Vector3 a{}, b{};
+            personCam = g_skelMgr.getActorBoneWorldPos(people[static_cast<size_t>(meIdx)].ped, SLOT_SPINE2, a) &&
+                        g_skelMgr.getActorBoneWorldPos(people[static_cast<size_t>(personIdx)].ped, SLOT_SPINE2, b);
+            meAt = {a.x, a.y, a.z}; personAt = {b.x, b.y, b.z};
+        }
+        if (ownCam || !menu_link::menuUp() || !curPlayerPed.valid()) g_menuCam.stop(ownCam || personCam);
+        if (!personCam) g_personCam.stop(ownCam || (menu_link::menuUp() && curPlayerPed.valid()));
         if (g_freeCam.isActive()) {
             if (g_cineCam.isActive()) {
                 g_cineCam.stop();
@@ -6566,7 +6791,23 @@ static void scriptMainImpl() {
             if (!g_sceneZoomCam.isActive()) {
                 g_freeCam.learnRotationUnits();
             }
-            if (g_thread.isActive()) {
+            if (menu_link::menuUp() && curPlayerPed.valid()) {
+                if (g_sceneZoomCam.isActive()) g_sceneZoomCam.disable();
+                g_freeCam.ensureRotationUnits();
+                cine_math::ShotContext ctx = buildCineShotContext();
+                if (!g_thread.isActive()) {  // the game answers in radians; RaceMenu reads it so
+                    const float h = nat::getEntityHeading(curPlayerPed);
+                    if (std::fabs(h) < 6.4f) ctx.sceneHeadingRad = h;
+                }
+                const bool was = g_menuCam.isActive();
+                g_menuCam.tick(dtSec, ctx, g_thread.isActive(), curPlayerPed, g_menuStick, g_freeCam.rotIsDegrees());
+                if (was != g_menuCam.isActive()) logf("Menu camera: on, %d people", ctx.actorCount);
+            } else if (personCam) {
+                if (g_sceneZoomCam.isActive()) g_sceneZoomCam.disable();
+                const bool was = g_personCam.isActive();
+                g_personCam.tick(dtSec, meAt, personAt, curPlayerPed);
+                if (was != g_personCam.isActive()) logf("Person camera: on");
+            } else if (g_thread.isActive()) {
                 if (wheelDelta != 0) {
                     g_freeCam.ensureRotationUnits();
                     g_sceneZoomCam.onWheelDelta(wheelDelta, camCenter, g_freeCam.rotIsDegrees());
@@ -6702,7 +6943,7 @@ static void scriptMainImpl() {
         tickWantedSuppression(g_thread.isActive(), nowMs);
 
         // ---- 8. Refresh nearby NPC distance & count while START_MENU is open ----
-        if (!g_thread.isActive() && g_ui.currentPanel() == ui::UiPanel::START_MENU &&
+        if (!g_thread.isActive() && (g_ui.currentPanel() == ui::UiPanel::START_MENU || menu_link::menuUp()) &&
             (nowMs - lastNpcScanMs) >= 500ULL) {
             refreshNearestAdultNpc(g_cfg.npcSearchRadius);
             lastNpcScanMs = nowMs;
@@ -6710,7 +6951,7 @@ static void scriptMainImpl() {
         }
 
         // ---- 9. Publish thread-safe UiViewState to uiScriptMain (20 Hz active / 4 Hz idle) ----
-        const ULONGLONG uiInterval = (g_thread.isActive() || g_ui.isMenuOpen()) ? 50ULL : 250ULL;
+        const ULONGLONG uiInterval = (g_thread.isActive() || g_ui.isMenuOpen() || menu_link::menuUp()) ? 50ULL : 250ULL;
         if (g_viewDirty || (nowMs - lastUiPushMs) >= uiInterval) {
             publishUiViewState();
             lastUiPushMs = nowMs;
@@ -6725,6 +6966,8 @@ static void scriptMainImpl() {
         nat::setScriptedSceneMode(false);
         g_scriptedSceneCamMode = false;
     }
+    g_menuCam.shutdown();
+    g_personCam.shutdown();
     g_phys.shutdown();
     g_gamepad.shutdown();
     g_audio.stopAll();
@@ -6762,6 +7005,12 @@ static void uiScriptMain() {
 // ============================================================================
 //  Entry Points (Windows DllMain / PengVIn Native Linux attach & detach)
 // ============================================================================
+// Another plugin as the menu (sdk/ostim_menu_link.h). Null when this build doesn't have the wanted version.
+extern "C" __declspec(dllexport) const OmlApi* OStimGTA_GetMenuLink(uint32_t version) {
+    ostim::ui::MenuLink::ui = &g_ui;
+    return ostim::ui::MenuLink::api(version);
+}
+
 // External integration API (sdk/ostim_external_api.h). Null when this build doesn't have the wanted version.
 #if defined(_WIN32)
 extern "C" __declspec(dllexport) const OStimExternalApi* OSTIM_API_CALL OStimGTA_GetExternalApi(uint32_t wantedVersion) {

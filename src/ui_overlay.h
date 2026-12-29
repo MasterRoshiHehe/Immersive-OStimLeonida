@@ -32,6 +32,7 @@
 #include "config.h"
 #include "i18n.h"
 #include "main.h"
+#include "menu_link_state.h"  // another plugin can be the menu
 #include "ostim_graph.h"  // scene_search (SEARCH_MENU word matching)
 #include "saved_characters.h"
 #include "vsu_undress.h"
@@ -192,6 +193,7 @@ struct ActorHudView {
     int              slotIndex   = 0;
     std::string      label;                  // e.g. "Актёр 0 (М)" / "Игрок"
     bool             isPlayer    = false;
+    Ped              ped{};
     bool             isFemale    = false;
     float            excitement  = 0.0f;     // 0.0 .. 100.0
     bool             isClimaxing = false;
@@ -701,6 +703,7 @@ private:
 //  UiOverlay — Complete OStimGTA 2D UI State Machine & Renderer
 // ============================================================================
 class UiOverlay {
+    friend struct MenuLink;
 public:
     static constexpr int kMaxVisibleRows = 12;
 
@@ -715,7 +718,9 @@ public:
         view_ = std::move(st);
         // Auto-transition panels cleanly when a scene starts or ends
         if (!wasActive && view_.sceneActive) {
-            if (!view_.autoModeActive) {
+            if (menu_link::hosted()) {
+                panel_ = UiPanel::NONE;  // the host shows what there is
+            } else if (!view_.autoModeActive) {
                 // Auto-Mode is OFF: open/keep SCENE_MENU immediately so user can pick transitions right away
                 // (setPanelLocked calls leaveSearchPanelLocked to preserve SEARCH_MENU pack/query/scroll state).
                 setPanelLocked(UiPanel::SCENE_MENU);
@@ -1476,7 +1481,7 @@ public:
 
         {
             std::lock_guard<std::mutex> lk(stateMtx_);
-            if (allUiHidden_) {
+            if (allUiHidden_ || menu_link::hosted()) {
                 return view_.sceneActive;  // Master Hide-All-UI active: render nothing
             }
             const bool hasBanner = (!view_.statusBanner.empty() && nowMs < view_.statusBannerUntilMs);
@@ -1666,6 +1671,10 @@ private:
             {Str::SetContactIK,        SettingKind::Bool,        &OStimConfig::enableContactIK,         nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetHeadIK,           SettingKind::Bool,        &OStimConfig::enableHeadIK,            nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetLegIK,            SettingKind::Bool,        &OStimConfig::enableLegIK,             nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetPlannedMoves,     SettingKind::Bool,        &OStimConfig::enablePlannedMoves,      nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetWalkToScene,      SettingKind::Bool,        &OStimConfig::walkToScene,             nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetEndDisturbed,     SettingKind::Bool,        &OStimConfig::endWhenDisturbed,        nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetUpperOnly,        SettingKind::Bool,        &OStimConfig::upperBodyOnly,           nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetBodyPhysics,      SettingKind::Bool,        &OStimConfig::enableBodyPhysics,       nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetBodyPhysStrength, SettingKind::FloatMult,   nullptr, &OStimConfig::bodyPhysicsStrength,     0.0f,  2.0f, 0.1f},
             {Str::SetPPA,              SettingKind::Bool,        &OStimConfig::enablePPA,               nullptr, 0.0f, 0.0f, 0.0f},
@@ -2251,6 +2260,14 @@ private:
     }
 
     void setPanelLocked(UiPanel p) {
+        if (menu_link::hosted() && p != UiPanel::NONE && p != UiPanel::HUD_ONLY) {
+            menu_link::g_openRequest.store(p == UiPanel::START_MENU || p == UiPanel::SCENE_MENU ? OML_OPEN_MAIN
+                                           : p == UiPanel::SEARCH_MENU                          ? OML_OPEN_ANIMATIONS
+                                           : p == UiPanel::ALIGN_MENU                           ? OML_OPEN_POSITION
+                                           : p == UiPanel::PHOTO_STUDIO_MENU                    ? OML_OPEN_PHOTO
+                                                                                                : OML_OPEN_OTHER);
+            p = UiPanel::NONE;
+        }
         leaveSearchPanelLocked();
         setRenamingSavedLocked(false);
         panel_ = p;

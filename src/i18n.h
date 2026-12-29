@@ -411,6 +411,10 @@ enum class Str : uint16_t {
     SetContactIK,
     SetHeadIK,
     SetLegIK,
+    SetPlannedMoves,
+    SetWalkToScene,
+    SetEndDisturbed,
+    SetUpperOnly,
     SetBodyPhysics,
     SetBodyPhysStrength,
     SetHairBaldFix,
@@ -1357,6 +1361,14 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Head & neck tracking", "IK tête et cou", "Kopf- & Nacken-IK", "IK testa e collo", "IK de cabeza y cuello", "IK de cabeça e pescoço", "IK głowy i szyi", "Поворот головы и шеи", "머리·목 IK", "頭・首IK", "头颈IK", "頭頸IK"},
     /* SetLegIK */
     {"Planted feet on floor", "IK des pieds au sol", "Fuß-Boden-IK", "IK piedi a terra", "IK de pies apoyados", "IK de pés apoiados", "IK stóp na podłożu", "Упор ног на пол", "발 고정 IK", "接地足IK", "脚部着地IK", "腳部著地IK"},
+    /* SetPlannedMoves */
+    {"Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes", "Natural pose changes"},
+    /* SetWalkToScene */
+    {"Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first"},
+    /* SetEndDisturbed */
+    {"Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene"},
+    /* SetUpperOnly */
+    {"Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone"},
     /* SetBodyPhysics */
     {"Body physics", "Physique du corps", "Körperphysik", "Fisica del corpo", "Física corporal", "Física corporal", "Fizyka ciała", "Физика тел", "바디 물리", "ボディ物理", "身体物理", "身體物理"},
     /* SetBodyPhysStrength */
@@ -3805,6 +3817,14 @@ inline const char* settingDesc(Str id) {
         case Str::SetLegIK:
             return ru ? "Фиксирует ступни на полу в стоячих позах, убирая скольжение."
                       : "Plants feet onto the floor in standing poses to prevent sliding.";
+        case Str::SetPlannedMoves:
+            return "Between poses the hips lead, hands and feet stay where they rest until it is their turn, and arms go round bodies. Also from standing into the first pose and back. Off: everything moves at once.";
+        case Str::SetWalkToScene:
+            return "Everybody walks to where they are needed, and the scene starts when all are there. Off: it starts from where they stand.";
+        case Str::SetEndDisturbed:
+            return "A hit, an attack, an explosion, a car coming at them or the police end the scene at once, and the game takes over. While this is on, the police are not held back.";
+        case Str::SetUpperOnly:
+            return "Start a scene for one person: she keeps walking on her own legs and only her upper body plays it. Works from the next start on.";
         case Str::SetBodyPhysics:
             return ru ? "Реалистичная физика груди, ягодиц, живота и мошонки при движении."
                       : "Real-time breast, glute, belly, and scrotum physics during motion.";
