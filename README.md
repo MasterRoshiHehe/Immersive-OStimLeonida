@@ -85,6 +85,15 @@ The first two leave body and hair movement to Immersive Bodies and the game. The
 **Build:** `immersive/patch/build.sh` builds `OStimGTA.asi` from that branch with clang-cl and the Windows SDK. `immersive/plugin/build.sh` builds the
 plugin with MinGW and VISE's headers. The paths in both are those of the machine they were made on. The tests ran under Wine.
 
+## Settings for mods by others
+
+The version is the one it is played with. Others may work too. Close the game before you change an `.ini`.
+
+| Mod | What happens | Settings |
+|---|---|---|
+| [VISE](https://github.com/letilav0/VISE) (1.2.1) | It draws the bars. | In `vise.ini`: `enable_overlay=true` |
+| [OStimGTA](https://github.com/charleskleinman/OStimGTA) (5.8.0.1) | This is a changed version of it. | In `OStimGTA.ini`: `enableBodyPhysics=false`, `hairClothFix=0` and `gamepadMenuChord=LB+BACK`, explained under Install |
+
 ## Works together with
 
 - **[Open RaceMenu Port](https://github.com/MasterRoshiHehe/Open-RaceMenu-Port)**: OStim's menu opens in RaceMenu's layout. Without it OStim shows its own window.
