@@ -61,6 +61,7 @@ struct OStimConfig {
     bool  enableLegIK           = true;   // leg IK: planted feet stay planted
     bool  upperBodyOnly         = false;  // test: alone in a scene, the player walks on and only the upper body is the scene's
     bool  walkToScene           = true;   // everybody walks to their place before the scene starts (walk_over.h)
+    bool  voiceLines            = true;   // people with lines in OStimGTA.voices.txt say them in scenes (voice_lines.h)
     bool  endWhenDisturbed      = true;   // a hit, a fight or the police end the scene; overrides suppressWantedInScene
     bool  enablePlannedMoves    = true;   // between poses: hips first, hands and feet one at a time, arms round bodies (move_plan.h)
     bool  enableBodyPhysics     = true;   // real-time 3D spring-damper + gravity soft-tissue physics (breasts, glutes, belly, scrotum)
@@ -227,6 +228,7 @@ struct OStimConfig {
         walkToScene                 = def.walkToScene;
         upperBodyOnly               = def.upperBodyOnly;
         endWhenDisturbed            = def.endWhenDisturbed;
+        voiceLines                  = def.voiceLines;
         enableBodyPhysics           = def.enableBodyPhysics;
         bodyPhysicsStrength         = def.bodyPhysicsStrength;
         enablePPA                   = def.enablePPA;
@@ -742,6 +744,7 @@ struct OStimConfig {
                 else if (key == "ENABLELEGIK")              enableLegIK              = parseBool(val, enableLegIK);
                 else if (key == "UPPERBODYONLY")            upperBodyOnly            = parseBool(val, upperBodyOnly);
                 else if (key == "WALKTOSCENE")              walkToScene              = parseBool(val, walkToScene);
+                else if (key == "VOICELINES")               voiceLines               = parseBool(val, voiceLines);
                 else if (key == "ENDWHENDISTURBED")         endWhenDisturbed         = parseBool(val, endWhenDisturbed);
                 else if (key == "ENABLEPLANNEDMOVES")       enablePlannedMoves       = parseBool(val, enablePlannedMoves);
                 else if (key == "ENABLEBODYPHYSICS")        enableBodyPhysics        = parseBool(val, enableBodyPhysics);
@@ -947,6 +950,7 @@ struct OStimConfig {
         f << "upperBodyOnly="         << bstr(upperBodyOnly) << "\n";
         f << "walkToScene="           << bstr(walkToScene) << "\n";
         f << "endWhenDisturbed="      << bstr(endWhenDisturbed) << "\n";
+        f << "voiceLines="            << bstr(voiceLines) << "\n";
         f << "enableBodyPhysics="     << bstr(enableBodyPhysics)  << "\n";
         std::snprintf(fbuf, sizeof(fbuf), "%.2f", std::clamp(bodyPhysicsStrength, 0.0f, 2.0f));
         f << "bodyPhysicsStrength="   << fbuf << "\n";

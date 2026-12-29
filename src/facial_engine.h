@@ -263,6 +263,32 @@ struct alignas(64) ActorLipSyncSlot {
     uint8_t               funnel[kMaxFrames]{};
 };
 
+// A spoken line. While it lasts the mouth is the game's own (its lip clip for that recording is already in the
+// frame when we get it) and the rest of the face keeps ours, with the expression that goes with the words.
+struct SpeechSlot {
+    std::atomic<uint64_t> startMs{0}, endMs{0};
+    std::atomic<uint8_t>  look{0};
+    std::atomic<uint32_t> game{0}, all{0};
+    // pose thread only
+    static constexpr int kN = 28;
+    float    seen[kN]{}, wrote[kN]{};
+    bool     haveSeen = false, haveWrote = false;
+    uint64_t movedMs = 0, lastMs = 0, forStart = 0;
+    float    w = 0.0f;
+};
+inline SpeechSlot             g_speech[kMaxActors];
+
+struct SpeechCount { uint32_t game = 0, all = 0; };
+inline void beginSpeech(int i, uint8_t look) {
+    if (i < 0 || i >= kMaxActors) return;
+    SpeechSlot& s = g_speech[i];
+    s.look.store(look, std::memory_order_relaxed);
+    s.game.store(0, std::memory_order_relaxed);
+    s.all.store(0, std::memory_order_relaxed);
+    s.endMs.store(0, std::memory_order_relaxed);
+    s.startMs.store(GetTickCount64(), std::memory_order_release);
+}
+
 inline ActorFaceSlot          g_slots[kMaxActors];
 inline ActorLipSyncSlot       g_lipSync[kMaxActors];
 inline std::atomic<bool>      g_enabled{false};
@@ -1090,13 +1116,73 @@ inline bool isValidUserPtr(uintptr_t p) {
     return p >= 0x10000ULL && p < 0x00007FFFFFFFFFFFULL;
 }
 
+// 0..1: how much of the expression that goes with the words is on the face.
+inline float speechLook(const SpeechSlot& s, uint64_t nowMs) {
+    const uint64_t a = s.startMs.load(std::memory_order_acquire), e = s.endMs.load(std::memory_order_relaxed);
+    if (!a || nowMs < a) return 0.0f;
+    const float in = smoothstep01(static_cast<float>(nowMs - a) / 260.0f);
+    return e && nowMs > e ? in * (1.0f - smoothstep01(static_cast<float>(nowMs - e) / 700.0f)) : in;
+}
+
+// voice_book::Face: 1 smile, 2 pleased, 3 intense, 4 tease, 5 spent, 6 tender
+inline void applySpeechLook(FacePose& p, uint8_t look, float w) {
+    if (w <= 0.001f || look == 0) return;
+    // Goes towards the look, never past what the scene already has.
+    auto up = [w](float& v, float to) { if (to > v) v += (to - v) * w; };
+    auto lid = [w](float& v, float to) { if (to < v) v += (to - v) * w; };
+    switch (look) {
+    case 1: up(p.lip_smile, 0.42f); up(p.cheek_lift, 0.32f); up(p.eye_squint, 0.22f); break;
+    case 2: up(p.lip_smile, 0.18f); up(p.brow_inner, 0.42f); up(p.cheek_lift, 0.28f); up(p.eye_squint, 0.28f); lid(p.eye_lid, -0.42f); break;
+    case 3: up(p.brow_inner, 0.52f); up(p.brow_furrow, 0.44f); up(p.eye_squint, 0.44f); up(p.nose_tension, 0.24f); lid(p.eye_lid, -0.55f); break;
+    case 4: up(p.lip_smile, 0.34f); up(p.mouth_stretch_l, 0.26f); up(p.eye_squint, 0.30f); up(p.brow_inner, 0.18f); lid(p.eye_lid, -0.24f); break;
+    case 5: up(p.brow_inner, 0.30f); up(p.lip_smile, 0.12f); lid(p.eye_lid, -0.48f); break;
+    case 6: up(p.brow_inner, 0.38f); up(p.lip_smile, 0.26f); up(p.cheek_lift, 0.20f); lid(p.eye_lid, -0.24f); break;
+    default: break;
+    }
+}
+
+// The mouth channels of a line: jaw, lips and mouth corners, not the smile (that belongs to the look).
+inline bool isMouthScalar(int i) { return i >= 12 && i != 24 && i != 25; }
+
+// Takes what the game has put in the frame and says how much of it to keep (0 ours .. 1 the game's).
+// Reading back our own values of the last frame does not count, nor does a mouth that stands still.
+inline float speechMouth(SpeechSlot& s, const float* now, const bool* there, int n, uint64_t nowMs) {
+    const uint64_t start = s.startMs.load(std::memory_order_acquire), end = s.endMs.load(std::memory_order_relaxed);
+    if (s.forStart != start) { s.forStart = start; s.haveSeen = s.haveWrote = false; s.movedMs = 0; s.w = 0.0f; s.lastMs = nowMs; }
+    const bool talking = start && nowMs >= start && (!end || nowMs < end);
+    if (!talking && s.w <= 0.001f) return s.w = 0.0f;
+    const float dt = std::clamp(static_cast<float>(nowMs - s.lastMs), 0.0f, 100.0f);
+    bool own = s.haveWrote;
+    for (int i = 0; i < n && own; ++i) own = !there[i] || now[i] == s.wrote[i];
+    if (own && dt <= 3.0f) return 1.0f;  // the same frame a second time: leave it as it is
+    s.lastMs = nowMs;
+    float moved = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        if (!there[i]) continue;
+        if (s.haveSeen) moved += std::fabs(now[i] - s.seen[i]);
+        s.seen[i] = now[i];
+    }
+    if (talking) {
+        s.all.fetch_add(1, std::memory_order_relaxed);
+        if (!own && s.haveSeen && moved > 0.0006f * std::max(dt, 4.0f)) s.movedMs = nowMs;
+        if (s.movedMs && !own) s.game.fetch_add(1, std::memory_order_relaxed);
+    }
+    s.haveSeen = !own;
+    const float to = talking && !own && s.movedMs && nowMs - s.movedMs < 400u ? 1.0f : 0.0f;
+    const float step = dt / 110.0f;
+    s.w = to > s.w ? std::min(to, s.w + step) : std::max(to, s.w - step);
+    return own ? 0.0f : s.w;
+}
+
 // Pure-C SEH inner writer (ZERO C++ destructors inside __try!).
 inline uint32_t writeDofsToFrame(uintptr_t frameProxy,
                                  const FacePose& pose,
                                  float enableWeight,
                                  bool writeEyeGaze = false,
                                  float eyeYaw = 0.0f,
-                                 float eyePitch = 0.0f) {
+                                 float eyePitch = 0.0f,
+                                 SpeechSlot* speech = nullptr,
+                                 uint64_t nowMs = 0) {
     const uintptr_t crFrame = *reinterpret_cast<const uintptr_t*>(frameProxy + 0x20);
     if (!isValidUserPtr(crFrame)) return 0;
 
@@ -1120,12 +1206,49 @@ inline uint32_t writeDofsToFrame(uintptr_t frameProxy,
         }
     }
 
+    FacePose::DofVal scalars[41];
+    pose.fillScalars(scalars);
+
+    // 1b) A spoken line: how much of the game's mouth stays
+    float mouth[SpeechSlot::kN]{};
+    bool  there[SpeechSlot::kN]{};
+    float keep = 0.0f, jawX = 0.0f;
+    if (speech) {
+        int n = 0;
+        if (const CrFrameDofEntry* e = findDof(entries, numEntries, kTrackFacialTranslation, kDofJawVec2)) {
+            const float* src = reinterpret_cast<const float*>(dofValues + static_cast<size_t>(e->dwordOffset) * 4u);
+            there[0] = e->format == 3 || e->format == 4;
+            if (e->format == 3) { jawX = src[0]; mouth[0] = src[1]; }
+            else if (e->format == 4) mouth[0] = src[0];
+        }
+        n = 1;
+        for (int i = 0; i < 41; ++i) {
+            if (!isMouthScalar(i)) continue;
+            const CrFrameDofEntry* e = findDof(entries, numEntries, kTrackFacialTranslation, scalars[i].id);
+            there[n] = e && (e->format == 4 || e->format == 3);
+            if (there[n])
+                mouth[n] = *reinterpret_cast<const float*>(dofValues + static_cast<size_t>(e->dwordOffset) * 4u);
+            if (!std::isfinite(mouth[n])) mouth[n] = 0.0f;
+            ++n;
+        }
+        if (!std::isfinite(mouth[0])) mouth[0] = 0.0f;
+        if (!std::isfinite(jawX)) jawX = 0.0f;
+        keep = speechMouth(*speech, mouth, there, n, nowMs);
+    }
+    int mouthAt = 0;
+    auto mixed = [&](float ours) {
+        const float v = std::clamp(ours + (mouth[mouthAt] - ours) * keep, -1.0f, 1.0f);
+        if (speech) speech->wrote[mouthAt] = v;
+        ++mouthAt;
+        return v;
+    };
+
     // 2) Jaw Vec2 (0xFFA72C3E, format 3: [0.0f, jaw_y])
+    const float jy = mixed(pose.jaw_y);
     if (const CrFrameDofEntry* e = findDof(entries, numEntries, kTrackFacialTranslation, kDofJawVec2)) {
         float* dst = reinterpret_cast<float*>(dofValues + static_cast<size_t>(e->dwordOffset) * 4u);
-        const float jy = std::clamp(pose.jaw_y, -1.0f, 1.0f);
         if (e->format == 3) {
-            const float vec2[2] = {0.0f, jy};
+            const float vec2[2] = {jawX * keep, jy};
             std::memcpy(dst, vec2, sizeof(vec2));
             ++written;
         } else if (e->format == 4) {
@@ -1152,17 +1275,16 @@ inline uint32_t writeDofsToFrame(uintptr_t frameProxy,
     }
 
     // 3) All 41 unified FacialTranslation scalar DOFs (format 4)
-    FacePose::DofVal scalars[41];
-    pose.fillScalars(scalars);
     for (int i = 0; i < 41; ++i) {
+        const float v = isMouthScalar(i) ? mixed(scalars[i].val) : std::clamp(scalars[i].val, -1.0f, 1.0f);
         const CrFrameDofEntry* e = findDof(entries, numEntries, kTrackFacialTranslation, scalars[i].id);
         if (e && (e->format == 4 || e->format == 3)) {
             float* dst = reinterpret_cast<float*>(dofValues + static_cast<size_t>(e->dwordOffset) * 4u);
-            const float v = std::clamp(scalars[i].val, -1.0f, 1.0f);
             std::memcpy(dst, &v, sizeof(float));
             ++written;
         }
     }
+    if (speech) speech->haveWrote = true;
     return written;
 }
 
@@ -1210,8 +1332,12 @@ inline void dispatchExprProcessAll(uintptr_t frameProxy) {
         if (!ok) return;
 
         const uint64_t nowMs = GetTickCount64();
-        const FacePose pose  = evaluateActorPose(i, slot, snap, nowMs);
-        const uint32_t dofs  = writeDofsToFrame(frameProxy, pose, 1.0f, snap.eyeGazeActive, snap.eyeYaw, snap.eyePitch);
+        FacePose pose = evaluateActorPose(i, slot, snap, nowMs);
+        SpeechSlot& speech = g_speech[i];
+        const float look = speechLook(speech, nowMs);
+        applySpeechLook(pose, speech.look.load(std::memory_order_relaxed), look);
+        const uint32_t dofs  = writeDofsToFrame(frameProxy, pose, 1.0f, snap.eyeGazeActive, snap.eyeYaw, snap.eyePitch,
+                                                look > 0.0f || speech.w > 0.0f ? &speech : nullptr, nowMs);
         slot.hits.fetch_add(1, std::memory_order_relaxed);
         slot.lastDofs.store(dofs, std::memory_order_relaxed);
         return;
@@ -1406,6 +1532,17 @@ inline void clearActorLipSync(int actorIdx) {
     ls.carryFunnel = 0.0f;
     ls.carrySpeech = 0.0f;
     ls.seq.store(s + 2u, std::memory_order_release);
+}
+
+// The line is over (or was cut off). Returns in how many frames the mouth was the game's.
+inline SpeechCount endSpeech(int i) {
+    if (i < 0 || i >= kMaxActors) return {};
+    SpeechSlot& s = g_speech[i];
+    if (s.startMs.load(std::memory_order_relaxed) && !s.endMs.load(std::memory_order_relaxed)) {
+        s.endMs.store(GetTickCount64(), std::memory_order_release);
+        clearActorLipSync(i);  // the guessed mouth must not outlast the words
+    }
+    return {s.game.load(std::memory_order_relaxed), s.all.load(std::memory_order_relaxed)};
 }
 
 inline void clearActor(int actorIdx) {

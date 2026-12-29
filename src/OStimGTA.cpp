@@ -1181,6 +1181,8 @@ static void safeDeleteSpawnedPed(Ped ped) {
     }
 }
 
+#include "voice_lines.h"  // the game's own recorded lines
+
 static ThreadCallbacks makeThreadCallbacks() {
     ThreadCallbacks cb{};
 
@@ -1564,6 +1566,8 @@ static ThreadCallbacks makeThreadCallbacks() {
                     bestExc    = a.excitement;
                 }
             }
+            // Not over her own words
+            if (isVocalEvent && category != "kiss" && voice_lines::talking(bestIdx)) return;
             if (g_cfg.enableFacial && bestIdx >= 0) {
                 const Ped targetPed = actors[static_cast<size_t>(bestIdx)].ped;
                 if (category == "moan" || category == "moan_muffled" || category == "spank" || category == "climax") {
@@ -3657,6 +3661,7 @@ static void processUiCommands() {
                 g_cfg.walkToScene                 = p.walkToScene;
                 g_cfg.upperBodyOnly               = p.upperBodyOnly;
                 g_cfg.endWhenDisturbed            = p.endWhenDisturbed;
+                g_cfg.voiceLines                  = p.voiceLines;
                 g_cfg.enableBodyPhysics           = p.enableBodyPhysics;
                 g_cfg.bodyPhysicsStrength         = std::clamp(p.bodyPhysicsStrength, 0.0f, 2.0f);
                 g_cfg.enablePPA                   = p.enablePPA;
@@ -6357,6 +6362,7 @@ static void scriptMainImpl() {
         }
 
         walk_over::tick(nowMs, dtSec);
+        voice_lines::tick(nowMs);
 
         if (!g_thread.isActive() && (g_seqPlayer.active() || g_seqRecorder.active())) tickSequences(0.0f);
 

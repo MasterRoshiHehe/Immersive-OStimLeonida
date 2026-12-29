@@ -414,6 +414,7 @@ enum class Str : uint16_t {
     SetPlannedMoves,
     SetWalkToScene,
     SetEndDisturbed,
+    SetVoiceLines,
     SetUpperOnly,
     SetBodyPhysics,
     SetBodyPhysStrength,
@@ -1367,6 +1368,8 @@ inline constexpr const char* kTable[kStrCount][kLangCount] = {
     {"Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first", "Walk to their places first"},
     /* SetEndDisturbed */
     {"Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene", "Trouble ends the scene"},
+    /* SetVoiceLines */
+    {"Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines", "Spoken lines"},
     /* SetUpperOnly */
     {"Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone", "Test: upper body only, alone"},
     /* SetBodyPhysics */
@@ -3823,6 +3826,8 @@ inline const char* settingDesc(Str id) {
             return "Everybody walks to where they are needed, and the scene starts when all are there. Off: it starts from where they stand.";
         case Str::SetEndDisturbed:
             return "A hit, an attack, an explosion, a car coming at them or the police end the scene at once, and the game takes over. While this is on, the police are not held back.";
+        case Str::SetVoiceLines:
+            return "Lucia says lines of her own from the game, picked for the moment and for who she is with. Which ones, when and how often: OStimGTA.voices.txt.";
         case Str::SetUpperOnly:
             return "Start a scene for one person: she keeps walking on her own legs and only her upper body plays it. Works from the next start on.";
         case Str::SetBodyPhysics:

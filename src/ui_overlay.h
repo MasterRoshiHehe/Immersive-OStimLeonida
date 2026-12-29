@@ -1674,6 +1674,7 @@ private:
             {Str::SetPlannedMoves,     SettingKind::Bool,        &OStimConfig::enablePlannedMoves,      nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetWalkToScene,      SettingKind::Bool,        &OStimConfig::walkToScene,             nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetEndDisturbed,     SettingKind::Bool,        &OStimConfig::endWhenDisturbed,        nullptr, 0.0f, 0.0f, 0.0f},
+            {Str::SetVoiceLines,       SettingKind::Bool,        &OStimConfig::voiceLines,              nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetUpperOnly,        SettingKind::Bool,        &OStimConfig::upperBodyOnly,           nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetBodyPhysics,      SettingKind::Bool,        &OStimConfig::enableBodyPhysics,       nullptr, 0.0f, 0.0f, 0.0f},
             {Str::SetBodyPhysStrength, SettingKind::FloatMult,   nullptr, &OStimConfig::bodyPhysicsStrength,     0.0f,  2.0f, 0.1f},
