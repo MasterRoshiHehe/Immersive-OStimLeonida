@@ -1,4 +1,4 @@
-// src/OStimGTA.cpp — OStimGTA.asi (v5.8.0.1) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
+// src/OStimGTA.cpp — OStimGTA.asi (v5.8.0.2) for Grand Theft Auto VI (1.0.2.1 / VODKA / ViceHook)
 //
 // Architecture:
 //   - Fiber 1 (scriptMain): Config/Graph/Audio/Alignment loading, OStimThread simulation,
@@ -86,6 +86,11 @@ using namespace ostim;
 // ============================================================================
 static HMODULE              g_module = nullptr;
 static std::atomic<bool>    g_stopping{false};
+static std::atomic<bool>    g_instanceOwned{false};
+#if !defined(OSTIM_PENGVIN)
+static std::atomic<bool>    g_semAcquired{false};
+static HANDLE               g_instanceSem = nullptr;
+#endif
 static std::atomic<bool>    g_sceneActive{false};
 static std::atomic<bool>    g_freeCamActive{false};
 static std::atomic<bool>    g_cineCamActive{false};
@@ -5241,6 +5246,7 @@ static void tickDiag(uint64_t nowMs) {
 static void onKey(DWORD key, WORD /*repeats*/, BYTE scanCode, BOOL isExtended,
                   BOOL isWithAlt, BOOL wasDownBefore, BOOL isUpNow) {
     if (g_stopping.load(std::memory_order_relaxed)) return;
+    if (!g_instanceOwned.load(std::memory_order_acquire)) return;
 
     // Our dedicated GamepadController pipeline owns all controller input when enabled,
     // and when disabled controller input must stay ignored. Always drop ViceHook's raw
@@ -5890,6 +5896,55 @@ static void tickGamepad(uint64_t nowMs) {
 #include "external_api_engine.inc"
 
 static void scriptMainImpl() {
+#if !defined(OSTIM_PENGVIN)
+    // Acquire a fiber-safe, process-scoped binary semaphore before initializing any hooks.
+    // Unlike a Win32 mutex (which is thread-reentrant across ViceHook fibers on the same thread)
+    // or aborting permanently in DllMain (which breaks Insert hot-reload when the previous copy
+    // is still finishing a background shader compile for ~1-2s), waiting here guarantees:
+    //   1) Hot-reload seamlessly takes over the instant the old copy finishes unloading.
+    //   2) True duplicate .asi files (mods/ + plugins/) stay harmlessly in standby without
+    //      clobbering hooks, camera, or menus.
+    {
+        wchar_t semName[64] = {};
+        std::swprintf(semName, 64, L"Local\\OStimGTA_InstanceSem_%lu", GetCurrentProcessId());
+        HANDLE hSem = CreateSemaphoreW(nullptr, 1, 1, semName);
+        if (hSem) {
+            g_instanceSem = hSem;
+            bool waited = false;
+            bool loggedStandby = false;
+            const ULONGLONG waitStartMs = GetTickCount64();
+            while (!g_stopping.load(std::memory_order_acquire)) {
+                if (WaitForSingleObject(hSem, 0) == WAIT_OBJECT_0) {
+                    g_semAcquired.store(true, std::memory_order_release);
+                    if (waited) {
+                        // Give the unloading previous DLL a brief margin to finish CRT cleanup & unmap.
+                        WAIT(150);
+                        if (g_stopping.load(std::memory_order_acquire)) {
+                            if (g_semAcquired.exchange(false, std::memory_order_acq_rel)) {
+                                ReleaseSemaphore(hSem, 1, nullptr);
+                            }
+                            return;
+                        }
+                        logf("Previous OStimGTA instance unloaded; taking over cleanly.");
+                    }
+                    g_instanceOwned.store(true, std::memory_order_release);
+                    break;
+                }
+                waited = true;
+                if (!loggedStandby && (GetTickCount64() - waitStartMs) >= 3000ULL) {
+                    loggedStandby = true;
+                    logf("Another OStimGTA instance is already active in this process — standing by (if not hot-reloading, delete the duplicate .asi).");
+                }
+                WAIT(loggedStandby ? 250 : 50);
+            }
+            if (!g_instanceOwned.load(std::memory_order_acquire)) {
+                return;
+            }
+        } else {
+            g_instanceOwned.store(true, std::memory_order_release);
+        }
+    }
+#endif
     g_gameDir = dirOfModule(GetModuleHandleW(nullptr));
     g_dllDir  = normalizePluginDir(dirOfModule(g_module));
 
@@ -6179,7 +6234,7 @@ static void scriptMainImpl() {
     applyAllConfigToEngines();
 
     const auto& ls = g_graph.loadStats();
-    logf("OStimGTA v5.8.0.1 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
+    logf("OStimGTA v5.8.0.2 initialized: host=%s hookVer=0x%06X ver=%u base=0x%llX engineOk=%d kbFilter=%d llMouse=%d forceFallback=%d dllDir='%s' dataDir='%s' "
          "scenes=%zu(playable=%zu) actions=%zu anims=%zu(manifest=%zu disk=%zu missing=%zu) trans=%zu audio=%d(%zu wavs, %zu voicepacks)",
          detectModLoaderHost(),
          getHookVersion(),
@@ -6274,8 +6329,7 @@ static void scriptMainImpl() {
             showNotification("OStimGTA: Duplicate OStimGTA.asi detected (mods/ + plugins/)! Delete the old copy.");
         }
     };
-    const ULONGLONG dupRecheckAtMs = GetTickCount64() + 4000ULL;
-    checkDuplicateOStimModules();
+    const ULONGLONG dupRecheckAtMs = GetTickCount64() + 3000ULL;
 #endif
 
     double    lastTickSec    = skel::math::qpcSeconds();
@@ -7053,6 +7107,10 @@ static void scriptMain() {
 static void uiScriptMain() {
     bool active = true;
     while (!g_stopping.load(std::memory_order_relaxed)) {
+        if (!g_instanceOwned.load(std::memory_order_acquire)) {
+            WAIT(50);
+            continue;
+        }
         WAIT(active ? 0 : 25);
         if (g_stopping.load(std::memory_order_relaxed)) break;
         pollNavAutoRepeat();  // own accelerated menu scroll while a key is held
@@ -7082,6 +7140,7 @@ extern "C" void ostim_pengvin_attach(void* modHandle) {
     HMODULE hModule = static_cast<HMODULE>(modHandle);
     g_module = hModule;
     g_stopping.store(false, std::memory_order_relaxed);
+    g_instanceOwned.store(true, std::memory_order_release);
     scriptRegister(hModule, scriptMain);
     scriptRegister(hModule, uiScriptMain);
     keyboardHandlerRegister(onKey);
@@ -7107,33 +7166,35 @@ extern "C" void ostim_pengvin_detach(void* modHandle, bool processTerminating) {
     }
 }
 #else
-static HANDLE g_instanceMutex    = nullptr;
-static bool   g_duplicateAborted = false;
-
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
-        wchar_t mtxName[64] = {};
-        std::swprintf(mtxName, 64, L"Local\\OStimGTA_Instance_%lu", GetCurrentProcessId());
-        HANDLE hMtx = CreateMutexW(nullptr, FALSE, mtxName);
-        if (hMtx && GetLastError() == ERROR_ALREADY_EXISTS) {
-            CloseHandle(hMtx);
-            g_duplicateAborted = true;
-            return TRUE;
-        }
-        g_instanceMutex    = hMtx;
-        g_duplicateAborted = false;
         g_module = hModule;
         g_stopping.store(false, std::memory_order_relaxed);
+        g_instanceOwned.store(false, std::memory_order_release);
+        g_semAcquired.store(false, std::memory_order_release);
+        g_instanceSem = nullptr;
         scriptRegister(hModule, scriptMain);
         scriptRegister(hModule, uiScriptMain);
         keyboardHandlerRegister(onKey);
     } else if (reason == DLL_PROCESS_DETACH) {
-        if (g_duplicateAborted) {
-            return TRUE;
-        }
         const bool processTerminating = (lpReserved != nullptr);
         g_stopping.store(true, std::memory_order_release);
+        const bool wasOwner = g_instanceOwned.exchange(false, std::memory_order_acq_rel);
+        if (!wasOwner) {
+            if (!processTerminating) {
+                keyboardHandlerUnregister(onKey);
+                scriptUnregister(hModule);
+            }
+            if (g_instanceSem) {
+                if (g_semAcquired.exchange(false, std::memory_order_acq_rel)) {
+                    ReleaseSemaphore(g_instanceSem, 1, nullptr);
+                }
+                CloseHandle(g_instanceSem);
+                g_instanceSem = nullptr;
+            }
+            return TRUE;
+        }
         if (!processTerminating) ostim::extapi::hub().shutdown();
 
         // Atomically detach persistent trampoline callbacks & wait for inFlight == 0
@@ -7159,9 +7220,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
             keyboardHandlerUnregister(onKey);
             scriptUnregister(hModule);
         }
-        if (g_instanceMutex) {
-            CloseHandle(g_instanceMutex);
-            g_instanceMutex = nullptr;
+        if (g_instanceSem) {
+            if (g_semAcquired.exchange(false, std::memory_order_acq_rel)) {
+                ReleaseSemaphore(g_instanceSem, 1, nullptr);
+            }
+            CloseHandle(g_instanceSem);
+            g_instanceSem = nullptr;
         }
     }
     return TRUE;
