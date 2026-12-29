@@ -1,0 +1,182 @@
+# Lucia's spoken lines in Immersive OStim scenes
+#
+# Edit this file with Notepad. It is read again within two seconds after you save it, also during a scene.
+# The words, voice and lip movement are the game's own recordings, and none of them are in here.
+# This file only says which one, when.
+#
+# One line per row:
+#   when | with whom | face | which recording | the words
+#
+#   when       start, slow, fast, near (close to climax), climax, after, change (new pose), faster, slower.
+#              Several are fine: slow after
+#   with whom  anyone, alone, partner, jason, man, woman
+#              A line that says "Jay" is only ever said to Jason, whatever stands here.
+#   face       none, smile, pleased, intense, tease, spent, tender
+#   recording  the code from the game, do not change it.
+#   the words  left empty here. You can write a note for yourself, such as what she says. It does not change what she says.
+#
+# Put # in front of a row to switch that line off.
+# A line comes back only after the others that fit the same moment have had their turn.
+
+[settings]
+# seconds of quiet between two lines: at least, at most
+gap = 10 20
+# how long after her climax she says the "after" lines
+after_seconds = 25
+# how likely she says something when the moment is there, in percent
+chance start = 60
+chance slow = 70
+chance fast = 70
+chance near = 80
+chance climax = 90
+chance after = 80
+chance change = 35
+chance faster = 35
+chance slower = 25
+
+[lucia]
+person = D058819F
+voice = 2FE5AF54
+
+# When it starts
+start | anyone | smile | 5AA15EB7:3 |
+start | anyone | smile | CAA0454D:1 |
+start | partner | tease | 707FA66A:4 |
+start | partner | tease | C69770D7:2 |
+start | partner | tease | 7F6857A3:1 |
+start | jason | tease | 554C7796:5 |
+start | partner | pleased | 37513D26:1 |
+start | anyone | smile | 0579AA03:1 |
+start | partner | smile | 42B48D26:3 |
+start | partner | tender | 0B0E29F0:1 |
+start slow | anyone | pleased | 61668416:1 |
+start | anyone | smile | 75C49FD0:2 |
+start | anyone | tease | FD2D1F70:1 |
+start | anyone | tease | B82A0F5C:2 |
+start change | anyone | smile | 373D9807:1 |
+start change | anyone | smile | C311D4B5:1 |
+start change | anyone | tease | 9C59F191:1 |
+start | anyone | smile | BC55609A:3 |
+start slow | anyone | pleased | 07BC4C98:1 |
+start | jason | tease | 7EE934C8:1 |
+start | jason | tender | 086866D6:2 |
+start slow | jason | tease | 059EB0C8:1 |
+start | partner | tease | F9BF3293:1 |
+start slow | partner | pleased | F3E21A59:3 |
+start | man | smile | 858F65F3:3 |
+start | partner | smile | AFE55B95:5 |
+start | alone | tease | 4D207C21:2 |
+start | alone | tease | B4BD1712:2 |
+start | alone | tease | BA185B87:1 |
+start | alone | smile | B32E2699:2 |
+
+# Slow and gentle
+slow | anyone | pleased | 7081AB5C:1 |
+slow | anyone | pleased | 5E18E042:2 |
+slow | anyone | pleased | 62F504FD:3 |
+slow | anyone | pleased | 5E18E042:1 |
+slow | anyone | pleased | 428653A7:1 |
+slow | anyone | pleased | 0DE2F864:1 |
+slow | anyone | pleased | D4955187:3 |
+slow after | anyone | pleased | 2FF818AB:4 |
+slow after | anyone | pleased | 6D4A492B:1 |
+slow | anyone | pleased | 4881FDF0:1 |
+slow | anyone | pleased | 92DDDB67:2 |
+slow | anyone | pleased | 09DFFAF9:2 |
+slow | anyone | pleased | BE1AA69D:2 |
+slow | anyone | pleased | BD88F645:1 |
+slow | anyone | pleased | DE88C783:5 |
+slow change | anyone | pleased | 947A61EC:3 |
+slow change | anyone | smile | 4EF41DD1:2 |
+slow | partner | pleased | 34E7EABB:1 |
+slow | partner | pleased | 75257FB8:1 |
+slow | partner | pleased | 91AD032E:1 |
+slow | partner | tease | 214416F4:3 |
+slow | partner | tease | 6F362690:4 |
+slow | partner | tease | 1AAB334C:1 |
+slow | partner | tease | 67C2C971:1 |
+slow | partner | tease | 2FD2E34D:1 |
+slow | partner | tease | DCF6B723:1 |
+slow | jason | tease | 2949FE31:1 |
+slow | partner | tender | C492AEC2:2 |
+slow | partner | tender | 08232AE9:1 |
+slow | anyone | tease | CFA1CB52:2 |
+slow | anyone | pleased | 7BB4D2C2:1 |
+slow | anyone | pleased | 3BE2C48A:1 |
+slow | anyone | tease | E4C77AF5:5 |
+slow | alone | pleased | 23C151A6:1 |
+slow | alone | tease | D933EEB4:3 |
+slow | partner | intense | 8CE3CCED:4 |
+slow | partner | tender | EDCB840D:3 |
+
+# When it slows down
+slower | partner | tender | 54AEA354:10 |
+slower | partner | tender | B12B97EE:3 |
+slower | anyone | pleased | E627AA2C:2 |
+
+# When it speeds up
+faster | partner | intense | 26DA3BF9:3 |
+faster | partner | smile | EB221D39:2 |
+faster | partner | intense | 72F51BAB:1 |
+faster | anyone | intense | 6959D1DE:4 |
+faster fast | anyone | intense | 29EBD18C:1 |
+
+# Fast
+fast | partner | intense | 5FCE7CE0:11 |
+fast | partner | intense | C64440C7:1 |
+fast | anyone | intense | 24EFA754:1 |
+fast | anyone | intense | 5D3F8015:3 |
+fast | anyone | intense | 1C8D3A86:1 |
+fast near | anyone | intense | E2BDA173:1 |
+fast near | partner | intense | 74342317:3 |
+fast | partner | pleased | F99B4E36:7 |
+fast near | partner | intense | 253BFC67:5 |
+fast | anyone | intense | 90B48E2D:1 |
+fast near | anyone | intense | E2BDAD42:2 |
+fast | anyone | intense | B9608E8F:1 |
+fast near | anyone | intense | 29CA6734:1 |
+fast near | anyone | intense | 1B0D3969:3 |
+
+# Close to climax
+near | partner | intense | C0560964:3 |
+near climax | anyone | intense | E4F5A24F:3 |
+near | partner | intense | 26DA3BF9:5 |
+
+# Climax
+climax | anyone | intense | A2C2F2F0:4 |
+climax | anyone | intense | AA06B827:1 |
+climax | anyone | intense | 90B48E2D:1 |
+climax | anyone | intense | 29CA6734:1 |
+
+# A new pose
+change | anyone | tease | E7FD7FF6:4 |
+change | partner | tease | F2AE1DEB:5 |
+change | partner | tease | FD344C41:1 |
+
+# Afterwards
+after | anyone | spent | C519CCC4:1 |
+after | anyone | spent | 7171C2B2:2 |
+after | anyone | spent | 3EA74E61:1 |
+after | anyone | spent | 7A36F551:1 |
+after | anyone | spent | 3EA74E61:6 |
+after | anyone | spent | AB9D61FF:2 |
+after | anyone | spent | 0BCA4A40:2 |
+after | anyone | spent | 571BA401:2 |
+after | anyone | spent | 8CF247B3:2 |
+after | anyone | spent | 201043FC:3 |
+after | anyone | smile | 50756699:3 |
+after | anyone | smile | 59FA74D4:1 |
+after | anyone | spent | D2B9057B:1 |
+after | anyone | tease | A50DF466:1 |
+after | anyone | smile | 802C6743:3 |
+after | partner | tease | 629B231D:2 |
+after | partner | tease | 6D0AF931:3 |
+after | partner | tender | FCF069C1:3 |
+after | partner | tender | 3A737D0E:2 |
+after | partner | tender | FEF2A8AC:1 |
+after | partner | tease | 28B3EFE2:2 |
+after | partner | tease | 9D93F8DD:1 |
+after | partner | tease | 94D1D28A:1 |
+after | woman | spent | 8ACA2A9D:4 |
+after | jason | tease | 20B5F124:1 |
+after | alone | tease | DB7B4DB9:1 |

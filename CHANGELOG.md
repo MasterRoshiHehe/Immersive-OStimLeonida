@@ -2,6 +2,10 @@
 
 These are the changes of Immersive OStim. For OStimGTA's own, see its page.
 
+## 0.8.0
+
+- Lucia says some of her own lines from the game in scenes, with a face that fits. `OStimGTA.voices.txt` says which line comes when. Not played yet.
+
 ## 0.7.0
 
 First public version, on OStimGTA 5.8.0.1.

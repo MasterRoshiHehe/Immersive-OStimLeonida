@@ -9,7 +9,7 @@ mkdir -p "$out"
 (cd release/plugins && sha256sum --check --quiet ../SHA256SUMS)
 mkdir "$out/plugins" "$out/where your OStimGTA.asi is"
 cp release/plugins/immersive_ostim.asi "$out/plugins/"
-cp release/plugins/OStimGTA.asi "$out/where your OStimGTA.asi is/"
+cp release/plugins/OStimGTA.asi release/OStimGTA.voices.txt "$out/where your OStimGTA.asi is/"
 cp -r immersive/scripts README.md CHANGELOG.md LICENSE NOTICE.md "$out/"
 (cd "dist/$name" && zip -qr "../$name.zip" .)
 rm -r "$out"

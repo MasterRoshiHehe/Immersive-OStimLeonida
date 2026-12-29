@@ -22,6 +22,7 @@ This is a fork. It only has the files that were changed, so you need the origina
 - **Planned moves between poses.** Hips lead, hands and feet stay where they rest until it is their turn, and bodies go round each other.
 - **Furniture.** Hold **L2** and look at a bed or a chair. **Square** goes there, **R2** goes there hand in hand.
 - **Switch between people.** Hold **D-pad right** in a scene and press **R1**, as when you change between Jason and Lucia. A short press still makes the scene faster.
+- **Lucia talks.** In scenes she says some of her own lines from the game, with a face that fits. Which line comes when is in a text file you can change.
 - **Trouble ends the scene.** A hit, a fight or the police, and the game takes over again.
 - **Everybody starts dressed.** Clothes only come off when the scene needs it.
 - **Excitement bars** stand under the game's own bars, in the same style.
@@ -34,7 +35,7 @@ This is a fork. It only has the files that were changed, so you need the origina
 | Leonida, Xbox Series version, running on PC through a runtime | **1.0.2.1** |
 | [VISE](https://github.com/letilav0/VISE), with `enable_overlay=true` in `vise.ini` | played on **1.2.1** |
 | [OStimGTA](https://github.com/charleskleinman/OStimGTA/releases/tag/v5.8.0.1), installed with its installer and at least its base animation pack | **5.8.0.1** |
-| [Open RaceMenu Port](https://github.com/MasterRoshiHehe/Open-RaceMenu-Port), which needs [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) | **0.22.5** |
+| [Open RaceMenu Port](https://github.com/MasterRoshiHehe/Open-RaceMenu-Port), which needs [Immersive Bodies](https://github.com/MasterRoshiHehe/Immersive-Bodies) | **0.22.5** or newer |
 | [Immersive Mod Wheel](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel) | **0.3.0** |
 | A controller | |
 
@@ -45,13 +46,19 @@ No animation packs are included. Get them through OStimGTA's installer, and mind
 1. Close the game and back up your save.
 2. Install everything from the table, and check that OStimGTA works.
 3. Find the folder your `OStimGTA.asi` is in now (`mods` or `plugins`) and keep a copy of that file.
-4. Download the zip from this page's **Releases**. Copy `OStimGTA.asi` over yours in that folder, and keep the `OStimGTA` folder beside it.
+4. Download the zip from this page's **Releases**. Copy `OStimGTA.asi` over yours in that folder, put `OStimGTA.voices.txt` beside it, and keep the `OStimGTA` folder beside it.
 5. Copy `immersive_ostim.asi` into `plugins`, and what is in `scripts` into `scripts`, in your VISE folder (the folder with `vise_core.dll` in it).
 
 `OStimGTA.asi` and `immersive_ostim.asi` belong together. Don't mix versions, and don't let OStimGTA's installer put its own `OStimGTA.asi` back.
 
-To remove it, put your copy of `OStimGTA.asi` back and delete `plugins\immersive_ostim.asi`, `scripts\immersive_ostim.luau` and the folder
+To remove it, put your copy of `OStimGTA.asi` back and delete `OStimGTA.voices.txt`, `plugins\immersive_ostim.asi`, `scripts\immersive_ostim.luau` and the folder
 `scripts\immersive_ostim`.
+
+### Her lines
+
+`OStimGTA.voices.txt` has one row for each line: when, with whom, which face, and the code of the recording in the game. How to edit it is written at its
+top. It is read again within two seconds after you save it. Put `#` in front of a row to switch that line off. **Spoken lines** in OStim's settings turns
+all of them off. Only Lucia has lines so far, and what she says is not written in the file.
 
 ### Settings that go well with it
 
@@ -67,7 +74,8 @@ The first two leave body and hair movement to Immersive Bodies and the game. The
 
 ## Good to know
 
-- **State:** the menu, OStim mode, the wheel, furniture and the planned moves work in game. New in 0.7.0 and **not played yet**: switching between people with D-pad right, and L2 without lock-on.
+- **State:** the menu, OStim mode, the wheel, furniture and the planned moves work in game. **Not confirmed in play yet:** the spoken lines (0.8.0), switching between people with
+  D-pad right, and L2 without lock-on (0.7.0).
 - OStim's menu key on the keyboard is now **Numpad \***. You can change it in the menu.
 - Without RaceMenu, OStim shows its own window again.
 - People walk in a straight line. If something is in the way, they are put in place after a while.
@@ -110,7 +118,7 @@ The version is the one it is played with. Others may work too. Close the game be
 - [Immersive Hair Growth](https://github.com/MasterRoshiHehe/Immersive-Hair-Growth): hair that grows with time
 - [Immersive Gym Training](https://github.com/MasterRoshiHehe/Immersive-Gym-Training): each exercise trains its own muscles
 - [Immersive Needs](https://github.com/MasterRoshiHehe/Immersive-Needs): hunger and thirst
-- [Immersive Showers](https://github.com/MasterRoshiHehe/Immersive-Showers): a free camera in the shower, and a towel afterwards
+- [Immersive Showers](https://github.com/MasterRoshiHehe/Immersive-Showers): a free camera in the shower, her own spoken lines, and a towel afterwards
 - [Immersive Shop Hours](https://github.com/MasterRoshiHehe/Immersive-Shop-Hours): shops close at night
 - [Immersive Mod Wheel](https://github.com/MasterRoshiHehe/Immersive-Mod-Wheel): a MODS tab in the game's own wheel
 - [Immersive Skate](https://github.com/MasterRoshiHehe/Immersive-Skate): Skate 3 skateboarding, with the board as a weapon too
