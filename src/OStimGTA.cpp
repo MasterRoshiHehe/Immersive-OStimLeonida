@@ -2571,6 +2571,9 @@ struct SeqHost {
                     const auto& act = acts[static_cast<size_t>(ev.actor)];
                     setPedClothSlotStripped(act.ped, static_cast<vsu::ClothSlot>(ev.zone), ev.flag,
                                             g_cfg.applyAnatomy, &act.femaleApp, &act.maleApp);
+                    uint16_t aWorn = 0, aStrip = 0;
+                    queryPedSlotMasks(act.ped, aWorn, aStrip);
+                    g_thread.syncActorManualUndress(ev.actor, aWorn, aStrip);
                 }
                 break;
             case seq::EventKind::UndressMask:
@@ -2578,6 +2581,9 @@ struct SeqHost {
                     const auto& act = acts[static_cast<size_t>(ev.actor)];
                     applyPedUndressMask(act.ped, static_cast<uint16_t>(ev.value & 0xFFFF),
                                         g_cfg.applyAnatomy, &act.femaleApp, &act.maleApp);
+                    uint16_t aWorn = 0, aStrip = 0;
+                    queryPedSlotMasks(act.ped, aWorn, aStrip);
+                    g_thread.syncActorManualUndress(ev.actor, aWorn, aStrip);
                 }
                 break;
             case seq::EventKind::FluidApply:
@@ -3081,6 +3087,13 @@ static void processUiCommands() {
                 if (cmd.intArg < 0 || cmd.intArg >= static_cast<int>(acts.size())) break;
                 if (cmd.intValue < 0 || cmd.intValue >= vsu::kClothSlotCount) break;
                 const auto& act = acts[static_cast<size_t>(cmd.intArg)];
+                const bool ru   = (i18n::getLang() == i18n::Lang::RU);
+                if (vicepeds::isCustomPed(act.ped)) {
+                    setBanner(ru ? "VicePeds: персонажи не раздеваются — нужна раздетая модель (.character)"
+                                 : "VicePeds: custom characters cannot be undressed — use a nude .character model",
+                              4500ULL, false);
+                    break;
+                }
                 const auto slot = static_cast<vsu::ClothSlot>(cmd.intValue);
                 uint16_t wornM = 0, stripM = 0;
                 queryPedSlotMasks(act.ped, wornM, stripM);
@@ -3088,15 +3101,29 @@ static void processUiCommands() {
                 const bool currentlyWorn = (wornM & bit) != 0;
                 const bool currentlyStripped = (stripM & bit) != 0;
                 if (currentlyWorn) {
-                    setPedClothSlotStripped(act.ped, slot, /*strip=*/true, g_cfg.applyAnatomy,
-                                            &act.femaleApp, &act.maleApp);
-                    if (g_seqRecorder.active()) {
+                    const int changed = setPedClothSlotStripped(act.ped, slot, /*strip=*/true, g_cfg.applyAnatomy,
+                                                                &act.femaleApp, &act.maleApp);
+                    uint16_t afterWornM = 0, afterStripM = 0;
+                    queryPedSlotMasks(act.ped, afterWornM, afterStripM);
+                    g_thread.syncActorManualUndress(cmd.intArg, afterWornM, afterStripM);
+                    if (changed == 0 && (afterWornM & bit) != 0) {
+                        setBanner(ru ? "Этот слот нельзя снять (у NPC нет базового тела под одеждой)"
+                                     : "Cannot strip this slot (NPC has no bare body mesh underneath)",
+                                  3000ULL, true);
+                    } else if (g_seqRecorder.active()) {
                         g_seqRecorder.recordEvent(seq::EventKind::ClothSlot, cmd.intArg, cmd.intValue, 0, /*strip=*/true);
                     }
                 } else if (currentlyStripped) {
                     setPedClothSlotStripped(act.ped, slot, /*strip=*/false, g_cfg.applyAnatomy,
                                             &act.femaleApp, &act.maleApp);
-                    if (g_seqRecorder.active()) {
+                    uint16_t afterWornM = 0, afterStripM = 0;
+                    queryPedSlotMasks(act.ped, afterWornM, afterStripM);
+                    g_thread.syncActorManualUndress(cmd.intArg, afterWornM, afterStripM);
+                    if ((afterStripM & bit) != 0) {
+                        setBanner(ru ? "Вещь не удалось вернуть сразу — попробуйте ещё раз"
+                                     : "Piece did not re-equip yet — try toggling it once more",
+                                  3000ULL, true);
+                    } else if (g_seqRecorder.active()) {
                         g_seqRecorder.recordEvent(seq::EventKind::ClothSlot, cmd.intArg, cmd.intValue, 0, /*strip=*/false);
                     }
                 }
@@ -3416,7 +3443,16 @@ static void processUiCommands() {
                 if (cmd.intValue < 0 || cmd.intValue >= static_cast<int>(allPresets.size())) break;
                 const auto& pr  = allPresets[static_cast<size_t>(cmd.intValue)];
                 const auto& act = acts[static_cast<size_t>(cmd.intArg)];
+                if (vicepeds::isCustomPed(act.ped)) {
+                    setBanner(ru ? "VicePeds: персонажи не раздеваются — нужна раздетая модель (.character)"
+                                 : "VicePeds: custom characters cannot be undressed — use a nude .character model",
+                              4500ULL, false);
+                    break;
+                }
                 applyPedUndressMask(act.ped, pr.stripMask, g_cfg.applyAnatomy, &act.femaleApp, &act.maleApp);
+                uint16_t afterWornM = 0, afterStripM = 0;
+                queryPedSlotMasks(act.ped, afterWornM, afterStripM);
+                g_thread.syncActorManualUndress(cmd.intArg, afterWornM, afterStripM);
                 if (g_seqRecorder.active()) {
                     g_seqRecorder.recordEvent(seq::EventKind::UndressMask, cmd.intArg, -1, static_cast<int>(pr.stripMask));
                 }
@@ -5021,6 +5057,7 @@ static void publishUiViewState() {
         }
 
         bool anyUndressed = false;
+        bool anyPartial   = false;
         v.actors.reserve(snap.actors.size());
         v.alignSlots.reserve(snap.actors.size());
         for (size_t i = 0; i < snap.actors.size(); ++i) {
@@ -5045,6 +5082,7 @@ static void publishUiViewState() {
                 readBodyMorphs(g_thread.actors()[i].ped, hv.bodyMorphs);
                 skel::setActorBreastLift(static_cast<int>(i), hv.bodyMorphs[kBreastLiftChannelIdx]);
                 queryPedSlotMasks(g_thread.actors()[i].ped, hv.wornSlotMask, hv.strippedSlotMask);
+                if (hv.strippedSlotMask != 0u) anyPartial = true;
             }
             v.actors.push_back(std::move(hv));
 
@@ -5061,7 +5099,8 @@ static void publishUiViewState() {
             av.sosBend  = as.effectiveSosBend;
             v.alignSlots.push_back(std::move(av));
         }
-        v.actorsUndressed = anyUndressed;
+        v.actorsUndressed        = anyUndressed;
+        v.actorsPartialUndressed = !anyUndressed && anyPartial;
 
         {
             const bool ru = (i18n::getLang() == i18n::Lang::RU);

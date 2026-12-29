@@ -347,8 +347,9 @@ struct UiViewState {
     int         cinematicPovIdx  = 0;
     std::string cinematicShotTag;
     bool        edgingActive     = false;
-    bool        actorsUndressed  = false;
-    bool        hudVisible       = true;
+    bool        actorsUndressed        = false;
+    bool        actorsPartialUndressed = false;
+    bool        hudVisible             = true;
 
     // Block 2: PhotoMode (Freeze-Frame / Roll / DoF / Facial) & Studio Lighting live state
     bool        photoFrozen          = false;
@@ -5034,9 +5035,16 @@ private:
                     }
                     case 2: {
                         label = tr(Str::SceneUndressToggle);
-                        rightTxt = std::string(st.actorsUndressed ? tr(Str::StateUndressed) : tr(Str::StateDressed)) +
+                        const char* stateLbl = st.actorsUndressed
+                                                   ? tr(Str::StateUndressed)
+                                                   : (st.actorsPartialUndressed
+                                                          ? (ru ? "ЧАСТИЧНО" : "PARTIAL")
+                                                          : tr(Str::StateDressed));
+                        rightTxt = std::string(stateLbl) +
                                    (ru ? "  |  → Слоты/Пресеты ▸" : "  |  → Slots/Presets ▸");
-                        rightCol = st.actorsUndressed ? col::kAccentPink : col::kAccentTeal;
+                        rightCol = st.actorsUndressed
+                                       ? col::kAccentPink
+                                       : (st.actorsPartialUndressed ? col::kAccentAmber : col::kAccentTeal);
                         break;
                     }
                     case 3:
